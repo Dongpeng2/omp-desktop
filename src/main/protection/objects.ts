@@ -146,6 +146,38 @@ async function read(handle: FileHandle, expected: BigIntStats, output?: Buffer |
   return hash.digest("hex")
 }
 
+export async function inspectFile(root: Root, relativePath: string, limit: number) {
+  try {
+    const { path, ids, file, parentIdentity } = locate(root, relativePath)
+    if (!file) return { parentIdentity, before: { exists: false } as const, bytes: null }
+    if (file.size > limit) throw new DesktopError("unsupported")
+    const handle = await open(path, "r")
+    try {
+      const bytes = Buffer.allocUnsafe(Number(file.size))
+      const sha256 = await read(handle, file, bytes)
+      const final = locate(root, relativePath)
+      if (!final.file || !ids.every((id, i) => id === final.ids[i]))
+        throw new DesktopError("conflict")
+      unchanged(file, final.file)
+      return {
+        parentIdentity,
+        bytes,
+        before: {
+          exists: true,
+          identity: identity(file),
+          mode: Number(file.mode),
+          sha256,
+          size: bytes.length,
+        } as const,
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch (error) {
+    failure(error)
+  }
+}
+
 export function separate(root: Root, directory: string) {
   const data = join(dirname(directory), sep).toLowerCase()
   const work = join(root.displayPath, sep).toLowerCase()

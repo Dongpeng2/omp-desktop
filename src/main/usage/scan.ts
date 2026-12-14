@@ -85,7 +85,10 @@ export async function scan(
     agent,
     async (handle, size) => {
       check()
-      await journal(handle, size, saved.storeKey, previous?.offset, undefined, { check, visit })
+      await journal(handle, size, saved.storeKey, previous?.offset, undefined, undefined, {
+        check,
+        visit,
+      })
       check()
     },
     check,

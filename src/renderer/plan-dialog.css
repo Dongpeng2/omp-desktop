@@ -1,0 +1,72 @@
+.plan-dialog[open] {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+}
+.plan-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 12px 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.plan-dialog .plan-editor,
+.plan-dialog .plan-request {
+  overflow: auto;
+  padding: 16px 20px;
+}
+.plan-dialog .plan-editor label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 20px;
+}
+.plan-dialog .plan-editor textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  resize: none;
+  font-weight: 400;
+}
+.plan-dialog .plan-editor textarea[aria-invalid="true"] {
+  border-color: var(--error);
+}
+.plan-dialog .plan-editor label textarea,
+.plan-dialog .plan-editor li,
+.plan-dialog .plan-editor > button {
+  margin-top: 8px;
+}
+.plan-dialog .plan-editor li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+.plan-dialog .plan-editor li span {
+  padding-top: 5px;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.plan-dialog .plan-editor > button {
+  margin-left: 22px;
+}
+.plan-dialog .plan-request {
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.plan-dialog > footer {
+  display: grid;
+  gap: 12px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--line);
+}
+.plan-dialog .actions {
+  justify-content: flex-end;
+}
+.plan-dialog .plan-reject {
+  margin-inline-end: auto;
+}
+.plan-dialog .plan-reject:enabled {
+  color: var(--error);
+}

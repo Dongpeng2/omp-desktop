@@ -140,7 +140,7 @@ test.each([
 })
 
 function versionFour(db: DatabaseSync) {
-  db.exec(`DROP TABLE mutations; DROP TABLE usageCursor;
+  db.exec(`DROP TABLE toolSessions; DROP TABLE mutations; DROP TABLE usageCursor;
     ALTER TABLE usage DROP COLUMN rowHash;
     ALTER TABLE usage DROP COLUMN costReason;
     ALTER TABLE usage DROP COLUMN outcome;
@@ -160,7 +160,7 @@ test("R07-AC2 v4 백업과 미확인 사용량을 보존하고 원본 검증을 
   old.close()
 
   using db = openDatabase(dir)
-  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(6)
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(7)
   expect(
     db
       .prepare(`SELECT inputTokens, rowHash, outcome, costReason, readAt FROM usage
@@ -308,7 +308,7 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   })
 
   using upgraded = openDatabase(dir)
-  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(6)
+  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(7)
   expect(
     upgraded
       .prepare(`SELECT i.title, i.revision, a.cleanExit FROM appState a

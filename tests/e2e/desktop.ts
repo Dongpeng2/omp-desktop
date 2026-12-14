@@ -6,7 +6,11 @@ import { type ElectronApplication, _electron as electron } from "playwright"
 
 export const test = base.extend<{
   home: string
-  launch: (lang?: string, env?: Record<string, string>) => Promise<ElectronApplication>
+  launch: (
+    lang?: string,
+    env?: Record<string, string>,
+    scale?: number,
+  ) => Promise<ElectronApplication>
 }>({
   home: async ({ browserName }, use) => {
     const home = await mkdtemp(join(await realpath(tmpdir()), `omp-desktop-${browserName}-`))
@@ -23,10 +27,15 @@ export const test = base.extend<{
       const profile = join(home, "profile")
       const agent = join(profile, ".omp", "agent")
       await mkdir(agent, { recursive: true })
-      await use(async (lang = "ko", env = {}) => {
+      await use(async (lang = "ko", env = {}, scale) => {
         await app?.close()
         app = await electron.launch({
-          args: [".", `--user-data-dir=${home}`, `--lang=${lang}`],
+          args: [
+            ".",
+            `--user-data-dir=${home}`,
+            `--lang=${lang}`,
+            ...(scale ? [`--force-device-scale-factor=${scale}`] : []),
+          ],
           env: {
             SystemRoot: system,
             WINDIR: system,

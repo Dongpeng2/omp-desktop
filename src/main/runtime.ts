@@ -29,6 +29,7 @@ import { readProfile } from "./omp/profile"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
 import { inspectRoot } from "./paths"
 import type { Sessions } from "./sessions"
+import { matchesTools, type ToolMode } from "./tools/registry"
 import type { OmpUpdates } from "./updates/omp"
 
 type Candidate = RuntimeStatus["candidates"][number]
@@ -115,25 +116,27 @@ function checkedProfile(cwd: string) {
   }
 }
 
-function guardFrame(frame: Frame) {
+function guardFrame(frame: Frame, controlled: boolean) {
   if (frame.type === "notice" && frame.source === "session-persistence")
     throw new DesktopError("io")
   if (
+    !controlled &&
     frame.type === "extension_ui_request" &&
     !["notify", "setStatus", "setWidget", "setTitle"].includes(String(frame.method))
   )
     throw new DesktopError("unsupported")
 }
 
-export async function checkRestricted(rpc: Rpc, management = false) {
+export async function checkRestricted(rpc: Rpc, management = false, toolMode?: ToolMode | "ask") {
   const data = await rpc.request("get_state")
   const safe = state
     .extend({
-      dumpTools: z.array(z.never()),
+      dumpTools: z.unknown(),
       model: z.object({ provider: z.string(), id: z.string() }).optional(),
     })
     .safeParse(data)
-  if (!safe.success) throw new DesktopError("unsupported")
+  if (!safe.success || !matchesTools(safe.data.dumpTools, toolMode))
+    throw new DesktopError("unsupported")
   const { model, isStreaming, isSettled } = safe.data
   if (isStreaming || !isSettled) throw new DesktopError("busy")
   if (management && (!model || `${model.provider}/${model.id}` !== inspectionModel))
@@ -344,7 +347,9 @@ export class Runtime {
     cwd: string,
     mode: ApprovalMode,
     args: string[],
-    target?: "permissions" | { onExit: (rpc: Rpc) => void; onFrame: (frame: Frame) => void },
+    target?:
+      | "permissions"
+      | { onExit: (rpc: Rpc) => void; onFrame: (frame: Frame) => void; toolMode?: ToolMode },
   ) {
     const session = target === "permissions" ? undefined : target
     const { fingerprint, agent, defaultModel, chatSafe, watched } = checkedProfile(cwd)
@@ -354,10 +359,12 @@ export class Runtime {
       target && chatSafe && selected?.protocol === 2 && verifiedChatBuild(exe)
         ? chatPolicy(this.userData)
         : undefined
-    if (target === "permissions" && !policy)
+    const controlled = session?.toolMode !== undefined
+    if ((target === "permissions" || controlled) && !policy)
       throw new DesktopError(chatSafe ? "unsupported" : "profile")
     const workspace = policy && inspectRoot(cwd)
     const environment = policy && launchSettings.map((name) => process.env[name])
+    if (controlled) args.push("--tools", "ask")
     if (policy) args.push(...policy.args)
     let started: Rpc | undefined
     const rpc = await Rpc.start(
@@ -365,7 +372,7 @@ export class Runtime {
       cwd,
       mode,
       (frame) => {
-        guardFrame(frame)
+        guardFrame(frame, controlled)
         session?.onFrame(frame)
       },
       {
@@ -394,6 +401,7 @@ export class Runtime {
         policy?.check()
       }
       check()
+      if (controlled && rpc.protocol !== 2) throw new DesktopError("unsupported")
       let chat: ChatAccess | undefined
       if (policy && rpc.protocol === 2) {
         const slash = defaultModel?.indexOf("/") ?? -1
@@ -419,11 +427,13 @@ export class Runtime {
     seed: string,
     onExit: (rpc: Rpc) => void,
     onFrame: (frame: Frame) => void,
+    toolMode?: ToolMode,
   ) {
     if (!this.selected || this.state !== "ready") throw new DesktopError("disconnected")
     return this.start(this.selected.exe, cwd, mode, [...restricted, "--session-id", seed], {
       onExit,
       onFrame,
+      toolMode,
     })
   }
 
