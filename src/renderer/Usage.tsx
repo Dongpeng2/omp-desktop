@@ -1,5 +1,6 @@
 import { ChartNoAxesColumn, RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
+import type { ModelChoice } from "../shared/chat"
 import type { Snapshot } from "../shared/session"
 import type { GroupUsage, LiveUsage, UsageReport } from "../shared/usage"
 import { Close, Modal } from "./Palette"
@@ -13,22 +14,26 @@ export type Meter = { generation: string; value: LiveUsage | null }
 export function useMeter(
   active: Snapshot,
   ready: boolean,
-  model: string | undefined,
+  model: ModelChoice | undefined,
   thinking: string | undefined,
   phase: string,
   show?: (meter: Meter | undefined) => void,
 ) {
   useEffect(() => {
     if (!show) return
+    if (!ready || phase === "unknown") return show({ generation: active.generation, value: null })
     show(undefined)
-    if (!ready || phase === "starting" || phase === "unknown") return
+    if (phase === "starting") return
     let current = true
     const apply = (value: LiveUsage | null) => {
       if (current)
         show({
           generation: active.generation,
           value:
-            value && value.model === model && (!thinking || value.thinking === thinking)
+            value &&
+            value.provider === model?.provider &&
+            value.model === model.id &&
+            (!thinking || value.thinking === thinking)
               ? value
               : null,
         })
@@ -310,7 +315,7 @@ export function UsageDialog({
             <p role="status">{ko ? "기록 확인 중…" : "Checking local history…"}</p>
           )
         )}
-        {result && <Breakdown ko={ko} data={result} projects={projects} />}
+        {connected && result && <Breakdown ko={ko} data={result} projects={projects} />}
         <h3>{ko ? "구독 한도" : "Subscription limits"}</h3>
         <p className="hint">
           {ko

@@ -261,7 +261,7 @@ export function SessionView({
   useMeter(
     active,
     connected && !!options && !chat.warning,
-    options?.model.id,
+    options?.model,
     options?.thinking,
     chat.phase,
     onMeter,
