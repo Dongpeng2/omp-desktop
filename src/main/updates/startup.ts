@@ -109,7 +109,7 @@ export function idle(db: DatabaseSync) {
     !db.isTransaction &&
     !db
       .prepare(`SELECT 1 WHERE
-    EXISTS (SELECT 1 FROM runs WHERE endedAt IS NULL OR state NOT IN ('completed','aborted','error')) OR
+    EXISTS (SELECT 1 FROM runs WHERE endedAt IS NULL OR state NOT IN ('completed','aborted','error','unknown')) OR
     EXISTS (SELECT 1 FROM recovery WHERE kind!='composer' OR itemKey!='input') OR
     EXISTS (SELECT 1 FROM requests WHERE reason IS NULL OR reason NOT IN ('removed','returned','rejected')) OR
     EXISTS (SELECT 1 FROM worktreeIntents) OR

@@ -108,6 +108,21 @@ test.each([
   ["복구 상태 소실", "DELETE FROM appState;"],
   ["신뢰 제약 소실", "DROP INDEX activeProject;"],
   [
+    "거절한 초안도 잠그는 미배포 요청 원장",
+    `DROP TABLE requests; CREATE TABLE requests (
+    id TEXT PRIMARY KEY,
+    sessionId TEXT NOT NULL,
+    runId TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'steer', 'followUp')),
+    revision INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    anchor TEXT NOT NULL,
+    reason TEXT CHECK (reason IN ('unknown', 'removed', 'returned', 'rejected')),
+    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id),
+    UNIQUE (sessionId, revision)
+  ) STRICT;`,
+  ],
+  [
     "손상된 권한",
     "PRAGMA ignore_check_constraints=ON; UPDATE projects SET approvalMode='invalid';",
   ],

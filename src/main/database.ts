@@ -189,9 +189,9 @@ const migrations = [
     body TEXT NOT NULL,
     anchor TEXT NOT NULL,
     reason TEXT CHECK (reason IN ('unknown', 'removed', 'returned', 'rejected')),
-    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id),
-    UNIQUE (sessionId, revision)
-  ) STRICT;`,
+    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id)
+  ) STRICT;
+  CREATE UNIQUE INDEX requestRevision ON requests(sessionId, revision) WHERE reason IS NOT 'rejected';`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {
