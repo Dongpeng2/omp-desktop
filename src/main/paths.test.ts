@@ -37,13 +37,8 @@ test("R02-AC5 · R03-AC1 정션은 실제 폴더로 식별하되 같은 경로�
 })
 
 test("R02-AC5 상대·장치·스트림 경로는 신뢰 후보로 쓰지 않는다", () => {
-  const { root } = folders()
-  for (const path of [
-    relative(process.cwd(), root),
-    `\\\\?\\${root}`,
-    `${root}:x`,
-    `${root}\\NUL.txt`,
-  ]) {
+  const { dir, root } = folders()
+  for (const path of [relative(dir, root), `\\\\?\\${root}`, `${root}:x`, `${root}\\NUL.txt`]) {
     expect(() => inspectRoot(path)).toThrow("invalid")
   }
   expect(() => inspectRoot(join(root, "missing"))).toThrow("io")
