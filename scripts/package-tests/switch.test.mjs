@@ -32,6 +32,12 @@ class Switch {
     var item = Path.Combine(objects,new string('a',64));
     File.WriteAllText(db,"db");
     File.WriteAllText(item,"item");
+    var acl = new System.Security.AccessControl.FileSecurity();
+    using(var user = System.Security.Principal.WindowsIdentity.GetCurrent())
+    foreach (var path in new[]{db,item}) {
+      acl.SetOwner(user.User);
+      File.SetAccessControl(path,acl);
+    }
     using(var guard = new Custody()) {
         if (guard.Source(slot) != 6 || File.ReadAllText(item) != "item") return 4;
         foreach(var name in new[]{db,item}) {

@@ -31,8 +31,16 @@ namespace OmpDesktop
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
             uint disposition, uint flags, IntPtr template);
+        [StructLayout(LayoutKind.Sequential)]
+        struct SecurityAttributes
+        {
+            internal int Size;
+            internal IntPtr Descriptor;
+            internal int InheritHandle;
+        }
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern bool CreateDirectory(string path, IntPtr security);
+        static extern bool CreateDirectory(string path, ref SecurityAttributes security);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
         [DllImport("kernel32.dll")]
@@ -98,8 +106,20 @@ namespace OmpDesktop
         internal string Reserve(string path, bool shared = false)
         {
             if (!directories.ContainsKey(Path.GetDirectoryName(path))) throw new IOException();
-            bool made = CreateDirectory(path, IntPtr.Zero);
-            if (!made && (!shared || Marshal.GetLastWin32Error() != 183)) throw new IOException();
+            // An elevated token may default to the Administrators group. Bind the owner on creation,
+            // retaining inherited access rules. Never repair or take ownership of an existing path.
+            var owner = new RawSecurityDescriptor("O:" + User.Value);
+            var descriptor = new byte[owner.BinaryLength];
+            owner.GetBinaryForm(descriptor, 0);
+            var bytes = GCHandle.Alloc(descriptor, GCHandleType.Pinned);
+            try
+            {
+                var security = new SecurityAttributes { Size = Marshal.SizeOf(typeof(SecurityAttributes)),
+                    Descriptor = bytes.AddrOfPinnedObject() };
+                bool made = CreateDirectory(path, ref security);
+                if (!made && (!shared || Marshal.GetLastWin32Error() != 183)) throw new IOException();
+            }
+            finally { bytes.Free(); }
             Hold(path, !shared);
             Private(path);
             if (!shared) created.Add(directories[path]);

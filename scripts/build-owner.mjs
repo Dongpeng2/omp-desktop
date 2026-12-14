@@ -48,7 +48,8 @@ export async function buildOwner(output) {
       ],
       {
         cwd: temp,
-        env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: temp, TMP: temp },
+        // MinGW passes temporary object names through the machine code page.
+        env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: ".", TMP: "." },
         windowsHide: true,
         timeout: 15000,
       },

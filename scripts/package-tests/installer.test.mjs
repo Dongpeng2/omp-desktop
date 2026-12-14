@@ -40,6 +40,10 @@ async function fixture(t) {
     { timeout: 5000 },
   )
   await mkdir(testRoot)
+  // Elevated Windows runners otherwise create fixtures owned by BUILTIN\Administrators.
+  execFileSync("C:\\Windows\\System32\\icacls.exe", [testRoot, "/setowner", `*${sid}`], {
+    timeout: 5000,
+  })
   await mkdir(output)
   const file = join(root, `OMP-Desktop-${version}-Installed-x64.exe`)
   await writeFile(join(root, "Sample.cs"), "class Sample { static int Main() { return 0; } }")
