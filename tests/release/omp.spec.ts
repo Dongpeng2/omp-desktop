@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto"
 import { createReadStream, existsSync } from "node:fs"
-import { copyFile, mkdir, readdir, readFile } from "node:fs/promises"
+import { copyFile, mkdir, readdir, readFile, stat } from "node:fs/promises"
 import { join } from "node:path"
+import { answer, field, prompt } from "../e2e/consent"
 import { expect, test } from "../omp/environment"
 
 async function digest(file: string) {
@@ -39,14 +40,39 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
     PI_NO_TITLE: ompEnv.PI_NO_TITLE ?? "1",
   })
   const page = await app.firstWindow()
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
-  })
   const dialog = page.getByRole("dialog")
   const click = (name: string) => dialog.getByRole("button", { name, exact: true }).click()
+  const managed = join(home, "omp", version, "omp.exe")
+  const review = async (action: "설치" | "업데이트") => {
+    const replacing = action === "업데이트"
+    await click(action)
+    const panel = await prompt(app, `OMP를 ${action}할까요?`)
+    await expect(field(panel, "출처")).toHaveText("can1357/oh-my-pi · GitHub Releases")
+    await expect(field(panel, "설치 방식")).toHaveText(replacing ? "기존 설치본" : "관리형 설치본")
+    await expect(field(panel, "현재 버전")).toHaveText("19.5.1")
+    await expect(field(panel, "대상 버전")).toHaveText(version)
+    if (!replacing) expect(await field(panel, "현재 경로").textContent()).toBe(path)
+    expect(await field(panel, "대상 경로").textContent()).toBe(replacing ? path : managed)
+    expect(await field(panel, "SHA-256").textContent()).toBe(expected)
+    await expect(field(panel, "파일 크기")).toHaveText(/^[1-9]\d{0,2}(,\d{3})+ 바이트$/)
+    await expect(panel.getByRole("alertdialog")).toContainText(
+      replacing
+        ? "이전 파일을 보관하고 선택한 경로의 실행 파일만 교체합니다."
+        : "기존 설치본과 설정을 덮어쓰지 않고 별도로 설치합니다.",
+    )
+    await expect(panel.getByRole("alertdialog")).toContainText(
+      "승인하면 열려 있는 세션의 연결을 끊고",
+    )
+    await expect(panel.getByRole("alertdialog")).toContainText("서명과 무결성, RPC-UI 연결")
+    return panel
+  }
   await page.getByRole("button", { name: "OMP 준비" }).click()
   await expect(dialog).toContainText("19.5.1")
   await click("연결 확인")
+  const connect = await prompt(app, "이 설치본으로 OMP에 연결할까요?")
+  expect(await field(connect, "대상 경로").textContent()).toBe(path)
+  expect(await field(connect, "SHA-256").textContent()).toBe(original)
+  await answer(connect, "연결")
   await expect(dialog).toContainText("RPC-UI v2")
   await click("업데이트 확인")
   await expect(
@@ -55,22 +81,21 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
       exact: true,
     }),
   ).toBeVisible()
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
-  })
-  await click("업데이트")
+  const cancelled = await review("업데이트")
+  const size = await field(cancelled, "파일 크기").textContent()
+  expect(existsSync(join(home, "omp"))).toBe(false)
+  await answer(cancelled, "업데이트", false)
   await expect(dialog).toContainText("취소했습니다")
   expect(await digest(path)).toBe(original)
   expect(existsSync(join(home, "omp"))).toBe(false)
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
-  })
   await click("관리형 설치 확인")
   await expect(
     dialog.getByRole("heading", { name: `설치 대상: 관리형 설치본 · OMP ${version}`, exact: true }),
   ).toBeVisible()
-  await click("설치")
-  const managed = join(home, "omp", version, "omp.exe")
+  const install = await review("설치")
+  expect(await field(install, "파일 크기").textContent()).toBe(size)
+  expect(existsSync(join(home, "omp"))).toBe(false)
+  await answer(install, "설치")
   await expect(dialog).toContainText(`현재 선택: 관리형 설치본 · OMP ${version}`, {
     timeout: 300_000,
   })
@@ -78,7 +103,14 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
   expect(await digest(path)).toBe(original)
   const target = await digest(managed)
   expect(target).toBe(expected)
+  expect(size).toBe(`${(await stat(managed)).size.toLocaleString("ko-KR")} 바이트`)
   await click("연결 확인")
+  const reconnect = await prompt(app, "이 설치본으로 OMP에 연결할까요?")
+  await expect(field(reconnect, "현재 버전")).toHaveText(version)
+  await expect(field(reconnect, "대상 버전")).toHaveText("19.5.1")
+  expect(await field(reconnect, "현재 경로").textContent()).toBe(managed)
+  expect(await field(reconnect, "대상 경로").textContent()).toBe(path)
+  await answer(reconnect, "연결")
   await expect(dialog).toContainText(/현재 선택: 기존 설치본 · OMP 19\.5\.1/)
   await click("업데이트 확인")
   await expect(
@@ -87,7 +119,9 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
       exact: true,
     }),
   ).toBeVisible()
-  await click("업데이트")
+  const update = await review("업데이트")
+  expect(await field(update, "파일 크기").textContent()).toBe(size)
+  await answer(update, "업데이트")
   await expect(dialog).toContainText(`현재 선택: 기존 설치본 · OMP ${version}`, { timeout: 90_000 })
   await expect(dialog).toContainText("RPC-UI v2")
   expect(await digest(path)).toBe(target)

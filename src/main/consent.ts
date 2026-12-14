@@ -1,0 +1,157 @@
+import { join } from "node:path"
+import { BrowserWindow, screen, session } from "electron"
+import layout from "../preload/consent.css?raw"
+import html from "../preload/consent.html?raw"
+import controls from "../renderer/controls.css?raw"
+import { type ConsentPrompt, consentDelay } from "../shared/consent"
+
+// 정적 번들만 문서에 넣는다. 확인할 값은 격리된 preload에서 텍스트로만 표시한다.
+const url = `data:text/html;charset=utf-8,${encodeURIComponent(html.replace("<style></style>", `<style>${controls}\n${layout}</style>`))}`
+let isolated: Electron.Session | undefined
+
+function confirmationSession() {
+  if (isolated) return isolated
+  isolated = session.fromPartition("desktop-consent", { cache: false })
+  isolated.setPermissionCheckHandler(() => false)
+  isolated.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
+  isolated.on("will-download", (event) => event.preventDefault())
+  isolated.webRequest.onBeforeRequest((details, done) => {
+    done({ cancel: details.resourceType !== "mainFrame" || details.url !== url })
+  })
+  return isolated
+}
+
+export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: AbortSignal) {
+  const origin = owner.webContents.mainFrame
+  const bounds = owner.getBounds()
+  const area = screen.getDisplayMatching(bounds).workArea
+  const width = Math.min(520, area.width)
+  const maximum = Math.min(600, area.height)
+  const panel = new BrowserWindow({
+    parent: owner,
+    title: "OMP Desktop",
+    width,
+    height: maximum,
+    modal: true,
+    frame: false,
+    show: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    webPreferences: {
+      session: confirmationSession(),
+      preload: join(__dirname, "../preload/consent.js"),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      devTools: false,
+    },
+  })
+  const contents = panel.webContents
+  contents.setWindowOpenHandler(() => ({ action: "deny" }))
+  contents.on("will-attach-webview", (event) => event.preventDefault())
+  contents.on("will-frame-navigate", (event) => event.preventDefault())
+  contents.on("will-navigate", (event) => event.preventDefault())
+
+  return new Promise<boolean>((resolve) => {
+    let phase: "load" | "sent" | "open" | "done" = "load"
+    let armedAt = Number.POSITIVE_INFINITY
+    let generation = 0
+    let timer: NodeJS.Timeout | undefined
+    const timeout = setTimeout(cancel, 300_000)
+    function finish(accepted: boolean) {
+      if (phase === "done") return
+      phase = "done"
+      signal.removeEventListener("abort", cancel)
+      clearTimeout(timeout)
+      clearTimeout(timer)
+      if (!panel.isDestroyed()) panel.destroy()
+      resolve(accepted)
+    }
+    function cancel() {
+      finish(false)
+    }
+    function ownsDocument() {
+      return (
+        !signal.aborted &&
+        !owner.isDestroyed() &&
+        owner.isVisible() &&
+        !owner.isMinimized() &&
+        !owner.webContents.isDestroyed() &&
+        owner.webContents.mainFrame === origin &&
+        !panel.isDestroyed() &&
+        panel.getParentWindow() === owner &&
+        !contents.isDestroyed() &&
+        contents.mainFrame.url === url
+      )
+    }
+    function disarm() {
+      clearTimeout(timer)
+      generation++
+      armedAt = Number.POSITIVE_INFINITY
+    }
+    function focus() {
+      if (phase !== "open" || !panel.isVisible() || !panel.isFocused()) return
+      disarm()
+      armedAt = performance.now() + consentDelay
+      timer = setTimeout(() => {
+        if (ownsDocument() && panel.isVisible() && panel.isFocused())
+          contents.send("consent:arm", generation)
+      }, consentDelay)
+    }
+    signal.addEventListener("abort", cancel, { once: true })
+    panel.on("focus", focus)
+    panel.on("blur", disarm)
+    panel.on("hide", cancel)
+    panel.on("closed", cancel)
+    contents.on("render-process-gone", cancel)
+    contents.on("preload-error", cancel)
+    contents.on("did-fail-load", cancel)
+    contents.on("destroyed", cancel)
+    contents.ipc.on("consent:reply", (event, id, action, value) => {
+      if (
+        !ownsDocument() ||
+        event.sender !== contents ||
+        event.senderFrame !== contents.mainFrame ||
+        id !== data.id
+      )
+        return cancel()
+      if (action === "ready" && phase === "sent" && Number.isSafeInteger(value) && value > 0) {
+        const height = Math.min(value, maximum)
+        const x = Math.max(
+          area.x,
+          Math.min(area.x + area.width - width, Math.round(bounds.x + (bounds.width - width) / 2)),
+        )
+        const y = Math.max(
+          area.y,
+          Math.min(
+            area.y + area.height - height,
+            Math.round(bounds.y + (bounds.height - height) / 2),
+          ),
+        )
+        panel.setBounds({ x, y, width, height })
+        phase = "open"
+        panel.show()
+        focus()
+        return
+      }
+      finish(
+        action === "accept" &&
+          phase === "open" &&
+          value === generation &&
+          performance.now() >= armedAt &&
+          panel.isVisible() &&
+          panel.isFocused(),
+      )
+    })
+    void panel.loadURL(url).then(() => {
+      if (!ownsDocument() || phase !== "load") return cancel()
+      contents.on("did-start-navigation", cancel)
+      phase = "sent"
+      contents.send("consent:show", data)
+    }, cancel)
+  })
+}

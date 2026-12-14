@@ -140,24 +140,29 @@ export function Workspace({
 
   const search = ko ? "검색" : "Search"
   const projects = ko ? "프로젝트" : "Projects"
+  const needsFolder = current
+    ? undefined
+    : ko
+      ? "먼저 프로젝트 폴더를 열어 주세요."
+      : "Open a project folder first."
   const tabs = [
     {
       id: "changes",
       name: ko ? "변경 사항" : "Changes",
       icon: GitCompare,
-      hint: ko ? "표시할 변경 내역이 없습니다." : "No changes to display.",
+      hint: ko ? "변경 내역을 아직 불러오지 않았습니다." : "Changes haven’t been loaded.",
     },
     {
       id: "files",
       name: ko ? "파일" : "Files",
       icon: FileStack,
-      hint: ko ? "표시할 파일 목록이 없습니다." : "No file list to display.",
+      hint: ko ? "파일 목록을 아직 불러오지 않았습니다." : "Files haven’t been loaded.",
     },
     {
       id: "agents",
       name: ko ? "에이전트" : "Agents",
       icon: Bot,
-      hint: ko ? "표시할 에이전트가 없습니다." : "No agents to display.",
+      hint: ko ? "에이전트 목록을 아직 불러오지 않았습니다." : "Agents haven’t been loaded.",
     },
   ] as const
   const active = tabs.find((tab) => tab.id === layout.tab) ?? tabs[0]
@@ -266,7 +271,7 @@ export function Workspace({
       </div>
       <div role="tabpanel" id="tool-content" aria-labelledby={active.id} className="tool-content">
         <active.icon />
-        <p>{active.hint}</p>
+        <p>{needsFolder ?? active.hint}</p>
       </div>
     </section>
   )
@@ -276,7 +281,7 @@ export function Workspace({
         <h2>{names.terminal}</h2>
         <Close ko={ko} onClose={actions.terminal} />
       </div>
-      <p>{ko ? "열린 터미널이 없습니다." : "No open terminals."}</p>
+      <p>{needsFolder ?? (ko ? "터미널이 연결되지 않았습니다." : "Terminal not connected.")}</p>
     </section>
   )
   return (

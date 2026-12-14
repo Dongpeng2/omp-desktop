@@ -145,6 +145,7 @@ function SessionRow({
     <li
       className="session-row"
       onBlur={(event) => {
+        if (panel === "rename" && !event.relatedTarget) return
         if (panel && !event.currentTarget.contains(event.relatedTarget)) setPanel(null)
       }}
     >

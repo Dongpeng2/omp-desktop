@@ -9,7 +9,6 @@ import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Rpc, RpcError } from "./omp/rpc"
 import type { Projects } from "./projects"
-import { promptPath } from "./prompt-path"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
 import { Worktrees } from "./worktrees"
@@ -92,32 +91,31 @@ export class Sessions {
         const ko = this.korean()
         const creating = "branch" in input
         const consent = (target: string, branch: string, oid: string) =>
-          confirm(
-            this.win,
-            ko,
-            creating
+          confirm(this.win, ko, {
+            title: creating
               ? ko
                 ? "새 Worktree를 만들고 신뢰할까요?"
                 : "Create and trust this Worktree?"
               : ko
                 ? "남아 있는 Worktree를 확인하고 연결할까요?"
                 : "Trust and reconnect this Worktree?",
-            [
-              `${ko ? "원본 경로" : "Source path"}:\n${promptPath(project.displayPath)}`,
-              `${ko ? "대상 경로" : "Target path"}:\n${promptPath(target)}`,
-              `${ko ? "브랜치" : "Branch"}: ${branch}\n${ko ? "시작 커밋" : "Starting commit"}: ${oid}`,
-              ko
-                ? "체크아웃 필터, OMP 설정과 명령이 사용자 권한으로 실행될 수 있습니다. 접근은 새 폴더에 한정되지 않습니다."
-                : "Checkout filters, OMP settings and commands can run as you. Access is not limited to the new folder.",
-            ].join("\n\n"),
-            creating
+            fields: [
+              { label: ko ? "원본 경로" : "Source path", value: project.displayPath, code: true },
+              { label: ko ? "대상 경로" : "Target path", value: target, code: true },
+              { label: ko ? "브랜치" : "Branch", value: branch, code: true },
+              { label: ko ? "시작 커밋" : "Starting commit", value: oid, code: true },
+            ],
+            notice: ko
+              ? "체크아웃 필터, OMP 설정과 명령이 사용자 권한으로 실행될 수 있습니다. 접근은 새 폴더에 한정되지 않습니다."
+              : "Checkout filters, OMP settings and commands can run as you. Access is not limited to the new folder.",
+            action: creating
               ? ko
                 ? "신뢰하고 만들기"
                 : "Trust and create"
               : ko
                 ? "신뢰하고 연결"
                 : "Trust and connect",
-          )
+          })
         return creating
           ? this.trees.create(projectId, input.branch, (target, oid) =>
               consent(target, input.branch, oid),
@@ -273,20 +271,24 @@ export class Sessions {
         .prepare("SELECT displayPath FROM workspaces WHERE id=? AND projectId=?")
         .get(e.workspaceId, e.projectId)?.displayPath
       if (typeof path !== "string") throw new DesktopError("stale")
-      await confirm(
-        this.win,
-        ko,
-        ko ? "휴지통에서 이 항목을 영구 삭제할까요?" : "Permanently remove this entry from Trash?",
-        [
-          `${ko ? "세션 이름" : "Session name"}: ${session.title || (ko ? "새 세션" : "New session")}`,
-          `${ko ? "작업 경로" : "Workspace path"}:\n${promptPath(path)}`,
-          `${ko ? "세션 ID" : "Session ID"}: ${e.sessionId}`,
-          ko
-            ? "Desktop 색인에서만 제거하며 되돌릴 수 없습니다. OMP 원본·프로젝트 파일·Worktree와 체크포인트는 유지합니다."
-            : "Only the Desktop index entry is removed. This cannot be undone. The OMP original, project files, Worktree and checkpoints remain.",
-        ].join("\n\n"),
-        ko ? "영구 삭제" : "Delete permanently",
-      )
+      await confirm(this.win, ko, {
+        title: ko
+          ? "휴지통에서 이 항목을 영구 삭제할까요?"
+          : "Permanently remove this entry from Trash?",
+        fields: [
+          {
+            label: ko ? "세션 이름" : "Session name",
+            value: session.title || (ko ? "새 세션" : "New session"),
+          },
+          { label: ko ? "작업 경로" : "Workspace path", value: path, code: true },
+          { label: ko ? "세션 ID" : "Session ID", value: e.sessionId, code: true },
+        ],
+        notice: ko
+          ? "Desktop 색인에서만 제거하며 되돌릴 수 없습니다. OMP 원본과 프로젝트 파일, Worktree, 체크포인트는 유지합니다."
+          : "Only the Desktop index entry is removed. This cannot be undone. The OMP original, project files, Worktree and checkpoints remain.",
+        action: ko ? "영구 삭제" : "Delete permanently",
+        destructive: true,
+      })
       await this.runtime.observe((rpc) =>
         new SessionSource(rpc, "", "").ensureFree({ title: session.title, ompSessionId, storeKey }),
       )

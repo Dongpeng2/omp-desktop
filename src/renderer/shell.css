@@ -1,155 +1,16 @@
 @import "tailwindcss";
 
-:root {
-  color-scheme: light dark;
-  --side: light-dark(#f5f5f7, #161719);
-  --bg: light-dark(#fff, #1b1c1f);
-  --tool: light-dark(#fafafa, #191a1d);
-  --input: light-dark(#f7f7fa, #242529);
-  --line: light-dark(#dcdee5, #38393f);
-  --hover: light-dark(#e9eaf0, #2b2c31);
-  --control: light-dark(#828591, #747680);
-  --fg: light-dark(#202126, #eeeff2);
-  --muted: light-dark(#565963, #b5b7c1);
-  --accent: light-dark(#6040b6, #b5a1ff);
-  --selected: light-dark(#eee9ff, #302b40);
-  --success: light-dark(#146442, #7dcda5);
-  --warning: light-dark(#89550b, #eab271);
-  --error: light-dark(#ae263b, #ed8f99);
-  --control-height: 32px;
-  --radius: 6px;
-  --row-radius: 8px;
-  --meta: 13px;
-  --mono: Consolas, monospace;
-  background: var(--bg);
-  color: var(--fg);
-  font:
-    14px / 1.5 "Segoe UI",
-    "Noto Sans KR",
-    "Malgun Gothic",
-    system-ui,
-    sans-serif;
-  user-select: none;
-  scrollbar-width: thin;
-  scrollbar-color: var(--control) transparent;
-}
-:root[data-theme="light"] {
-  color-scheme: light;
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
-}
+@import "./controls.css";
 #root {
   height: 100dvh;
   display: grid;
   grid-template: 50px minmax(0, 1fr) 34px / minmax(0, 1fr);
   overflow: hidden;
 }
-h1 {
-  font-size: 18px;
-  font-weight: 650;
-  text-wrap: balance;
-}
-h2 {
-  font-size: 14px;
-  font-weight: 600;
-}
-code {
-  font: var(--meta) / 1.5 var(--mono);
-}
-svg.lucide {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-  stroke-width: 1.7;
-}
 .statusbar svg.lucide,
 .workspace-location svg.lucide {
   width: 16px;
   height: 16px;
-}
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  min-width: 0;
-}
-button,
-select {
-  cursor: pointer;
-}
-button {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--control-height);
-  gap: 8px;
-  padding: 4px 10px;
-  border-radius: var(--radius);
-  word-break: keep-all;
-  overflow-wrap: anywhere;
-  text-align: start;
-}
-button.icon-button {
-  flex: none;
-  justify-content: center;
-  width: var(--control-height);
-  padding: 0;
-  color: var(--muted);
-}
-button.secondary {
-  background: var(--input);
-  border: 1px solid var(--control);
-}
-button:where(:enabled:not([aria-disabled="true"])):hover {
-  background-color: var(--hover);
-  color: var(--fg);
-}
-button:where(:enabled:not([aria-disabled="true"])):active {
-  background-color: var(--line);
-}
-button.primary {
-  font-weight: 600;
-  color: var(--bg);
-  background-color: var(--accent);
-  padding-inline: 14px;
-}
-button.primary:where(:enabled:hover) {
-  background-color: color-mix(in srgb, var(--accent) 86%, var(--fg));
-}
-button.primary:where(:enabled:active) {
-  background-color: color-mix(in srgb, var(--accent) 72%, var(--fg));
-}
-:where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
-  min-height: var(--control-height);
-  max-width: 100%;
-  padding: 4px 8px;
-  border: 1px solid var(--control);
-  border-radius: var(--radius);
-  color: var(--fg);
-  background: var(--input);
-}
-:where(input, select, textarea):enabled:hover {
-  border-color: var(--muted);
-}
-::placeholder {
-  color: var(--muted);
-}
-:disabled,
-button.primary:where(:disabled) {
-  color: var(--muted);
-  cursor: not-allowed;
-}
-button.primary:where(:disabled) {
-  background: var(--line);
-}
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-button.primary:where(:focus-visible) {
-  outline-color: var(--bg);
-  outline-offset: -4px;
 }
 kbd {
   margin-left: auto;
