@@ -240,8 +240,8 @@ export function PlanDialog({
         {review && (
           <p className="hint">
             {ko
-              ? "구현 도구로 전환하고 이 단계로 Todo를 교체한 뒤 위 요청을 보냅니다. 파일 권한은 그대로 유지됩니다."
-              : "Switches to implementation tools, replaces the Todo list with these steps and sends the request above. File permissions stay the same."}
+              ? "다음 창에서 승인하면 할 일을 이 단계로 교체하고 구현을 요청합니다. 파일 권한은 그대로 유지됩니다."
+              : "Approval in the next window replaces your tasks with these steps and starts implementation. File permissions stay the same."}
           </p>
         )}
         <div className="actions">
@@ -258,7 +258,7 @@ export function PlanDialog({
                   if (event.detail < 2) implement(review)
                 }}
               >
-                {ko ? "구현 시작" : "Start implementation"}
+                {ko ? "승인 창 열기" : "Open approval"}
               </button>
             </>
           ) : dirty ? (

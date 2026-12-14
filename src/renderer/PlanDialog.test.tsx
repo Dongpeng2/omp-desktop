@@ -56,7 +56,7 @@ test("R05-AC5 검토한 요청 전문을 그대로 보여 주고 별도 실행 �
   expect(screen.getByText(plan.text, { normalizer: (value) => value })).toBeTruthy()
   expect(screen.getByText(/파일 권한/)).toBeTruthy()
   expect(props.onImplement).not.toHaveBeenCalled()
-  await user.dblClick(button("구현 시작"))
+  await user.dblClick(button("승인 창 열기"))
   expect(props.onImplement).toHaveBeenCalledExactlyOnceWith("review-7", 7)
 })
 

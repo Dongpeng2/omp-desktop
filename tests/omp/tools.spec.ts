@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { answer, prompt } from "../e2e/consent"
+import { answer, field, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
 import { test as desktop, expect } from "./chat-fixture"
 
@@ -105,9 +105,21 @@ test("R05-AC2·5 계획 승인 본문만 전달하고 OMP 일회 허용과 파�
   await expect(dialog.getByLabel("보낼 요청")).toHaveText(approved)
   expect(chat.calls).toHaveLength(2)
   await page.screenshot({ path: info.outputPath("review.png") })
-  await button(page, "구현 시작").click()
+  await button(page, "승인 창 열기").click()
+  const cancelled = await prompt(app, "이 계획으로 구현을 시작할까요?")
+  await answer(cancelled, "구현 시작", false)
+  await expect(button(page, "요청 검토")).toBeEnabled()
+  expect(chat.calls).toHaveLength(2)
+  await expect(page.getByRole("alert")).toHaveCount(0)
+  await expect(input).toHaveValue("")
+  await expect(tools).toHaveValue("plan")
+  await button(page, "요청 검토").click()
+  await button(page, "승인 창 열기").click()
   const start = await prompt(app, "이 계획으로 구현을 시작할까요?")
   await expect(start.getByRole("alertdialog")).toContainText("안내서 준비")
+  expect(await field(start, "보낼 요청").textContent()).toBe(
+    approved.replaceAll("\n", "⟦U+000A⟧\n"),
+  )
   await start.screenshot({ path: info.outputPath("approved-plan.png") })
   expect(chat.calls).toHaveLength(2)
   await answer(start, "구현 시작")

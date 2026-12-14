@@ -261,7 +261,7 @@ export function ToolRequestDialog({
           </div>
           <p>
             {ko
-              ? "Approve는 이 호출만 허용하고 Deny는 거절합니다. Desktop의 파일 확인과는 별개입니다."
+              ? "Approve는 한 번 허용, Deny는 거절입니다. 파일 권한은 별도입니다."
               : "Approve allows this call only. Deny rejects it. Desktop file permissions are separate."}
           </p>
           <p className="hint">

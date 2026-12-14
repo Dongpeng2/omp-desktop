@@ -249,8 +249,10 @@ export function useChat(
           )
           draft.ack(sent, reply.draft, "plan")
           if (reply.problem) throw Error(reply.problem)
+          return true
         } catch (reason) {
           draft.reject(sent)
+          if (failure(reason) === "cancelled") return false
           throw reason
         }
       } catch (reason) {

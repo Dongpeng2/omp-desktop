@@ -42,7 +42,7 @@ export function fileReview(
           : "Empty file"
         : body
   const proof = (label: string, body: string | null) => {
-    fields.push({ label, value: text(body), code: true })
+    fields.push({ label, value: text(body), code: true, multiline: true })
     if (body !== null)
       fields.push({ label: `${label} · SHA-256`, value: hash("sha256", body), code: true })
   }
@@ -79,11 +79,17 @@ export function planReview(
   if (previous.length)
     fields.push({
       label: ko ? "교체할 기존 할 일" : "Tasks to replace",
+      multiline: true,
       value: previous
         .map((p) => [p.name, ...p.tasks.map((t) => t.content)].join("\n"))
         .join("\n\n"),
     })
-  fields.push({ label: ko ? "보낼 요청" : "Request to send", value: text, code: true })
+  fields.push({
+    label: ko ? "보낼 요청" : "Request to send",
+    value: text,
+    code: true,
+    multiline: true,
+  })
   return {
     title: ko ? "이 계획으로 구현을 시작할까요?" : "Start implementing this plan?",
     fields,

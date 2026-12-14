@@ -88,8 +88,7 @@ export function ToolBar({
           }}
           onImplement={async (id, revision) => {
             token.current = undefined
-            await actions.implement(id, revision)
-            close()
+            if (await actions.implement(id, revision)) close()
           }}
           onClose={close}
           onRevise={() => {
