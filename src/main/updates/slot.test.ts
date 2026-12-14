@@ -39,7 +39,7 @@ function original(path: string) {
 test("R17-AC4 구버전의 선택·초안을 보존하고 전환 후보만 변환한다", async () => {
   const { source, target, file } = slots()
   using old = new DatabaseSync(file)
-  old.exec(`DROP TABLE worktreeIntents;
+  old.exec(`DROP TABLE mutations; DROP TABLE worktreeIntents;
     PRAGMA user_version=2;
     INSERT INTO projects(id,rootKey,displayPath,name,sortOrder) VALUES('p','key','root','프로젝트',0);
     INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
