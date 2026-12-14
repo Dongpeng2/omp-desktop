@@ -26,6 +26,10 @@ function projectError(code: ErrorCode, ko: boolean) {
       return ko
         ? "프로젝트가 변경되었습니다. 폴더를 다시 선택하세요."
         : "The project changed. Select the folder again."
+    case "profile":
+      return ko
+        ? "OMP 프로필과 환경 설정을 확인하고 다시 시도하세요."
+        : "Check the OMP profile and environment, then retry."
     case "unsupported":
       return ko
         ? "지원하지 않는 작업입니다. OMP 버전과 권한 모드를 확인하세요."

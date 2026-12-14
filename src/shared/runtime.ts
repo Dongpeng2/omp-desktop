@@ -24,6 +24,7 @@ export const connectionState = z.enum([
   "failed",
   "disconnected",
   "incompatible",
+  "profile",
 ])
 const version = z
   .string()

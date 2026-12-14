@@ -27,6 +27,7 @@ test("R02-AC1 · R11-AC1 기본 모델이 없는 사용자 홈은 관리 조회�
   const profile = readProfile(cwd, env)
   expect(profile.agent).toBe(agent)
   expect(profile.defaultModel).toBeUndefined()
+  expect(profile.needsCatalog).toBe(true)
   expect(existsSync(agent)).toBe(false)
 })
 
@@ -63,6 +64,7 @@ test("R11-AC1 지정한 agent의 정적 로컬 모델은 허용하고 파일 내
   writeFileSync(models, local("alpha"))
   const profile = read()
   expect(profile.agent).toBe(agent)
+  expect(profile.needsCatalog).toBe(false)
   expect(profile.fingerprint).toBe(read().fingerprint)
   writeFileSync(models, local("other"))
   expect(profile.fingerprint).not.toBe(read().fingerprint)
@@ -77,6 +79,7 @@ test("R03-AC7 정적 기본 역할은 사용자 yaml/yml, 프로젝트 settings.
   const read = () => readProfile(cwd, { ...env, PI_CONFIG_DIR: ".choice" })
   writeFileSync(join(agent, "config.yaml"), "modelRoles: { default: vllm/base }")
   expect(read().defaultModel).toBe("vllm/base")
+  expect(read().needsCatalog).toBe(false)
   writeFileSync(join(agent, "config.yml"), "modelRoles: { default: vllm/main }")
   expect(read().defaultModel).toBe("vllm/main")
   writeFileSync(join(project, "settings.json"), '{"modelRoles":{"default":"vllm/legacy"}}')

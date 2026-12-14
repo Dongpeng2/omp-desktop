@@ -5,7 +5,7 @@
 ## 호출과 결과
 
 - preload가 작업별 함수에 고정된 채널과 일회성 `requestId`를 붙인다. main은 등록한 앱 창의 최상위 `senderFrame`과 정확한 앱 출처를 검사하고, 알려지지 않은 키·열거값, 크기 초과, 잘못된 참조를 거절한다. `ipcRenderer`, 임의 채널·RPC·셸·SQL·파일 경로 전달 함수는 노출하지 않는다.
-- 응답은 `{requestId, ok:true, data}` 또는 `{requestId, ok:false, error:{code, messageKey, retryable}}`다. 오류 코드는 `invalid`, `denied`, `notFound`, `busy`, `conflict`, `stale`, `unsupported`, `cancelled`, `timeout`, `disconnected`, `io`를 구분한다. `retryable`은 사용자가 재시도할 수 있다는 뜻이지 쓰기 요청을 자동 재전송한다는 뜻이 아니다. 예외 원문·비밀값을 반환하지 않는다.
+- 응답은 `{requestId, ok:true, data}` 또는 `{requestId, ok:false, error:{code, messageKey, retryable}}`다. 오류 코드는 `invalid`, `denied`, `notFound`, `busy`, `conflict`, `stale`, `unsupported`, `profile`(OMP 프로필 확인 실패), `cancelled`, `timeout`, `disconnected`, `io`를 구분한다. `retryable`은 사용자가 재시도할 수 있다는 뜻이지 쓰기 요청을 자동 재전송한다는 뜻이 아니다. 예외 원문·비밀값을 반환하지 않는다.
 - 아래 `P`, `W`, `S`는 각각 `{projectId}`, `{projectId, workspaceId}`, `{projectId, workspaceId, sessionId}`다. ID는 불투명한 문자열이다. main이 저장된 소유 관계와 현재 신뢰·권한을 다시 검사한다. 변경 요청의 `revision`은 main이 발급한 대상 버전이다. 오래된 버전은 `stale`로 거절하고 최신 표시를 요청한다.
 
 ## 작업 허용 목록
@@ -16,7 +16,7 @@
 | --- | --- |
 | `app` (R01, R14–R15) | `snapshot()` / `preferences(revision, patch)` → `{revision, settings, readOnly}`. `layout`은 `settings`에 속하며 `readOnly`는 설정 원본의 보호 상태다. 프로젝트·세션은 각 목록에서 조회한다. `close(tray\|quit\|cancel)` → `{state}`. `settingsTransfer(import\|export, revision)` → `{revision, settings, readOnly, changes, applied}`. `diagnostics(view\|copy\|save, reportId?)` → `{reportId, report, saved}`. 복사·저장에는 main이 발급한 미리보기 ID가 필요하다. 경로는 main의 선택 창으로 정한다. |
 | `runtime` (R02) | `inspect()` / `select(candidateId?)` / `install(releaseId)` → `{state, candidates, current?}`. 검증한 선택에 출처·버전·프로토콜을 포함한다. `check(managed\|update)` → `{releaseId, version, notes, target, path, size}`. 설치 전 대상·승인·유휴 상태를 검사한다. |
-| `runtime` 관리 조회 (R11) | `catalog()` → `{providers, models}`. 서명 설치본 선택과 프로필 검증 뒤 별도 중립 프로세스로 조회한다. `management`는 조회만 가능한 상태이며 `ready`가 아니다. 인증 유무·로그인 제공 여부와 모델 후보는 [개별로 표시](../specs/omp-management.md)한다. |
+| `runtime` 관리 조회 (R11) | `catalog()` → `{providers, models}`. 서명 설치본 선택과 프로필 검증 뒤 별도 중립 프로세스로 조회한다. `management`는 조회만 가능한 상태이며 `ready`가 아니다. `current.management`에서 후보 없음(`noModels`)과 기존 기동 실패(`startupFailed`)를 구분한다. 인증 유무·로그인 제공 여부와 모델 후보는 [개별로 표시](../specs/omp-management.md)한다. |
 | `runtime` Desktop 갱신 (R17) | `check(desktop)` → `{releaseId, version, notes}`. 설정한 Stable/Beta 채널을 쓴다. `install(releaseId)` → `{state:deferred\|started}`. |
 | `runtime` 업데이트 인증 (R17) | `updateAccounts()` / `updateLogin()` → `{accounts}`. `selectUpdateAccount(accountId)` → `{readable}`. main이 보유한 고정된 배포 원격에 한해 접근을 검증한다. 프로젝트 계정 바인딩이나 임의 URL을 사용하지 않는다. |
 | `project` (R02–R03) | `pick()` → `{candidateId, displayPath}`. `list()` / `select(P)` / `trust(candidateId, decision)` / `revoke(P, revision)` / `permission(P, mode, revision)` → `{projects, selectedProjectId?, selectedSessionId?, storageReadOnly}`. |

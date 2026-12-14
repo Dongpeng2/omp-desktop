@@ -4,6 +4,9 @@ import { dirname, join } from "node:path"
 import { test as desktop } from "../e2e/desktop"
 
 export { expect } from "../e2e/desktop"
+export const expectedVersion = process.env.OMP_TEST_VERSION ?? "19.6.0"
+if (!/^\d+\.\d+\.\d+$/.test(expectedVersion)) throw new Error("Invalid OMP_TEST_VERSION")
+export const expectedRuntime = `OMP ${expectedVersion} · RPC-UI v2`
 export const test = desktop.extend<{
   agent: string
   ompEnv: Record<string, string>

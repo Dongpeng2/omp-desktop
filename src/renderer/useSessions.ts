@@ -15,6 +15,10 @@ function failure(reason: unknown): ErrorCode {
 }
 
 const explanations: Record<ErrorCode, [string, string]> = {
+  profile: [
+    "OMP 프로필과 환경 설정을 확인한 뒤 다시 여세요.",
+    "Check the OMP profile and environment, then reopen.",
+  ],
   notFound: [
     "세션 원본이나 작업 폴더를 찾을 수 없습니다. 위치를 확인한 뒤 다시 여세요.",
     "Session original or working folder not found. Check its location and reopen.",

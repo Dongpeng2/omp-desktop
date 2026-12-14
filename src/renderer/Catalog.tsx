@@ -165,6 +165,10 @@ function failure(code: ErrorCode, ko: boolean) {
       return ko
         ? "OMP가 사용 중입니다. 작업이 끝나면 다시 시도하세요."
         : "OMP is busy. Retry when the current task finishes."
+    case "profile":
+      return ko
+        ? "OMP 프로필과 환경 설정을 확인하고 다시 조회하세요."
+        : "Check the OMP profile and environment, then reload."
     case "unsupported":
       return ko
         ? "목록을 확인할 수 없습니다. OMP 설치본과 버전을 확인하세요."

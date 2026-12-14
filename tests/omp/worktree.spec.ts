@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { button, connect, dialogs } from "./actions"
-import { expect, test } from "./environment"
+import { expect, expectedRuntime, test } from "./environment"
 
 test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하고 원래 작업 폴더와 분리한다", async ({
   home,
@@ -63,7 +63,7 @@ test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하
   app = await launch("ko", env)
   page = await app.firstWindow()
   await dialogs(app, workspace)
-  await expect(page.getByRole("contentinfo")).toContainText("19.6.0")
+  await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
   await expect(page.getByRole("main")).toContainText("topic/one")
   await button(page, "확인하고 연결").click()
   await expect(page.getByRole("main")).toContainText("vllm/alpha")

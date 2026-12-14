@@ -3,7 +3,7 @@ import { readdir, readFile, rename } from "node:fs/promises"
 import { join } from "node:path"
 import { Rpc } from "../../src/main/omp/rpc"
 import { button, connect, dialogs } from "./actions"
-import { expect, test } from "./environment"
+import { expect, expectedRuntime, test } from "./environment"
 
 test("R03-AC1·5·6·7·9 실제 빈 원본 생성, 이름·고정, 재개·복원과 색인만 삭제", async ({
   launch,
@@ -38,7 +38,7 @@ test("R03-AC1·5·6·7·9 실제 빈 원본 생성, 이름·고정, 재개·복�
   app = await launch("ko", ompEnv)
   page = await app.firstWindow()
   await dialogs(app, workspace)
-  await expect(page.getByRole("contentinfo")).toContainText("19.6.0")
+  await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
   await expect(nav().getByRole("list", { name: "고정" })).toContainText("한글 작업")
   await nav().getByText("한글 작업", { exact: true }).click()
   await expect(page.getByRole("main")).toContainText("vllm/alpha")

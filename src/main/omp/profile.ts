@@ -126,6 +126,7 @@ export function readProfile(
   agent: string
   fingerprint: string
   defaultModel?: string
+  needsCatalog: boolean
 } {
   const names = new Set<string>()
   for (const raw of Object.getOwnPropertyNames(env)) {
@@ -196,18 +197,21 @@ export function readProfile(
       return true
     }
     function loadGlobal(name: string, legacy: string) {
-      if (
-        !load(agent, `${name}.yml`) &&
-        !load(agent, `${name}.yaml`) &&
-        lstatSync(join(agent, legacy), { throwIfNoEntry: false })
-      )
+      if (load(agent, `${name}.yml`) || load(agent, `${name}.yaml`)) return true
+      if (lstatSync(join(agent, legacy), { throwIfNoEntry: false }))
         throw new DesktopError("unsupported")
+      return false
     }
     loadGlobal("config", "settings.json")
     load(project, "settings.json")
     load(project, "config.yml")
-    loadGlobal("models", "models.json")
-    return { agent, fingerprint: hash.digest("hex"), ...(defaultModel && { defaultModel }) }
+    const models = loadGlobal("models", "models.json")
+    return {
+      agent,
+      fingerprint: hash.digest("hex"),
+      ...(defaultModel && { defaultModel }),
+      needsCatalog: !models && !defaultModel,
+    }
   } catch (error) {
     if (error instanceof DesktopError) throw error
     throw new DesktopError("io")

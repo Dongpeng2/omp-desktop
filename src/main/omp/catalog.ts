@@ -8,10 +8,14 @@ const logins = z.object({
 })
 const candidates = z.object({ models: z.array(z.object(catalogSchema.shape.models.element.shape)) })
 
+export async function readModels(rpc: Rpc) {
+  const available = candidates.safeParse(await rpc.request("get_available_models"))
+  if (!available.success) throw new RpcError("unsupported")
+  return available.data.models
+}
+
 export async function readCatalog(rpc: Rpc): Promise<Catalog> {
   const login = logins.safeParse(await rpc.request("get_login_providers"))
   if (!login.success) throw new RpcError("unsupported")
-  const available = candidates.safeParse(await rpc.request("get_available_models"))
-  if (!available.success) throw new RpcError("unsupported")
-  return { providers: login.data.providers, models: available.data.models }
+  return { providers: login.data.providers, models: await readModels(rpc) }
 }
