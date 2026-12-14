@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -20,12 +21,7 @@ static partial class Mutation
         string root = Decode(request[2]), oid = request[7];
         string[] chain = request[3].Split(',');
         Require(chain.All(Identity) && Identity(request[4]) && Identity(request[5]) && Identity(request[6]), "invalid");
-        Require(Regex.IsMatch(oid, "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"), "invalid");
-        int count;
-        Require(int.TryParse(request[8], NumberStyles.None, CultureInfo.InvariantCulture, out count) &&
-            count <= MaxBlob && count.ToString(CultureInfo.InvariantCulture) == request[8], "invalid");
-        Require(root.Length + 80 < 32767 && Path.GetDirectoryName(root) == Environment.GetEnvironmentVariable("TEMP") &&
-            Regex.IsMatch(root, @"\\omp-loose-probe-[A-Za-z0-9]{6}\\root-[A-Za-z0-9]{6}\z"), "invalid");
+        int count = BlobRequest(root, oid, request[8]);
         Barrier();
         Send("READY");
         string header = "blob " + request[8] + "\0";
@@ -38,11 +34,27 @@ static partial class Mutation
             pos += n;
         }
         Barrier();
-        using (HashAlgorithm hash = oid.Length == 40 ? (HashAlgorithm)SHA1.Create() : SHA256.Create())
-            Require(BitConverter.ToString(hash.ComputeHash(raw)).Replace("-", "").ToLowerInvariant() == oid, "conflict");
+        CheckBlobHash(raw, oid);
         string rootId = chain[chain.Length - 1];
         using (var location = new Location(root, oid.Substring(2), rootId, rootId, null, chain))
             location.WriteLoose(request, raw);
+    }
+
+    static int BlobRequest(string root, string oid, string size)
+    {
+        Require(Regex.IsMatch(oid, "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"), "invalid");
+        int count;
+        Require(int.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out count) &&
+            count <= MaxBlob && count.ToString(CultureInfo.InvariantCulture) == size, "invalid");
+        Require(root.Length + 80 < 32767 && Path.GetDirectoryName(root) == Environment.GetEnvironmentVariable("TEMP") &&
+            Regex.IsMatch(root, @"\\omp-loose-probe-[A-Za-z0-9]{6}\\root-[A-Za-z0-9]{6}\z"), "invalid");
+        return count;
+    }
+
+    static void CheckBlobHash(byte[] raw, string oid)
+    {
+        using (HashAlgorithm hash = oid.Length == 40 ? (HashAlgorithm)SHA1.Create() : SHA256.Create())
+            Require(BitConverter.ToString(hash.ComputeHash(raw)).Replace("-", "").ToLowerInvariant() == oid, "conflict");
     }
 
     static uint Adler32(byte[] bytes)
@@ -69,7 +81,12 @@ static partial class Mutation
         }
     }
 
-    static void CompareLoose(FileStream file, byte[] raw, uint checksum)
+    static void CheckAdler(byte[] data, uint checksum)
+    {
+        for (int i = 0; i < 4; ++i) Require(data[data.Length - 1 - i] == (byte)(checksum >> (8 * i)), "conflict");
+    }
+
+    static void CompareLoose(FileStream file, byte[] raw, uint? checksum, string digest = null)
     {
         Require(file.Length >= 8 && file.Length <= MaxBlob + 65536, "unsupported");
         file.Position = 0;
@@ -77,7 +94,10 @@ static partial class Mutation
         using (var reader = new BinaryReader(file, Encoding.ASCII, true)) data = reader.ReadBytes((int)file.Length);
         Require(data.Length == file.Length && data[0] == 0x78 && (data[1] & 32) == 0 &&
             ((data[0] << 8) + data[1]) % 31 == 0, "conflict");
-        for (int i = 0; i < 4; ++i) Require(data[data.Length - 1 - i] == (byte)(checksum >> (8 * i)), "conflict");
+        if (checksum.HasValue) CheckAdler(data, checksum.Value);
+        else
+            using (var hash = SHA256.Create())
+                Require(BitConverter.ToString(hash.ComputeHash(data)).Replace("-", "").ToLowerInvariant() == digest, "conflict");
         using (var body = new DeflateBody(data))
         using (var stream = new DeflateStream(body, CompressionMode.Decompress))
         {
@@ -86,14 +106,19 @@ static partial class Mutation
             {
                 while (pos < raw.Length)
                 {
-                    int n = stream.Read(Buffer, 0, Math.Min(Buffer.Length, raw.Length - pos));
+                    // O1 compares the supplied bytes; I1O reconstructs the bounded blob for hashing.
+                    int n = checksum.HasValue ? stream.Read(Buffer, 0, Math.Min(Buffer.Length, raw.Length - pos))
+                                              : stream.Read(raw, pos, raw.Length - pos);
                     Require(n > 0, "conflict");
-                    for (int i = 0; i < n; ++i) Require(Buffer[i] == raw[pos++], "conflict");
+                    if (checksum.HasValue)
+                        for (int i = 0; i < n; ++i) Require(Buffer[i] == raw[pos + i], "conflict");
+                    pos += n;
                 }
                 Require(stream.ReadByte() == -1 && body.Position == body.Length, "conflict");
             }
             catch (InvalidDataException) { throw new Failure("conflict"); }
         }
+        if (!checksum.HasValue) CheckAdler(data, Adler32(raw));
     }
 
     sealed partial class Location
@@ -136,23 +161,58 @@ static partial class Mutation
         {
             var info = new uint[13];
             string id = Check(file.SafeFileHandle, current + "\\" + Leaf, volume, info, true);
-            // The temporary file's full descriptor already matched the fan-out policy.
+            // Compare with O1's temporary file or I1O's validated initial descriptor.
             Require(permissions.SequenceEqual(Permissions(file)) && (info[0] & 0x2000) == indexing, "unsupported");
             return id;
         }
 
-        public void WriteLoose(string[] request, byte[] raw)
+        byte[] EnterFan(string git, string objects, string fan, string oid)
         {
             const uint access = ReadDirectory | 0x20000;
-            Require(Descend(".git", access) == request[4] && Descend("objects", access) == request[5] &&
-                Descend(request[7].Substring(0, 2), access) == request[6], "conflict");
-            var policy = DirectoryPermissions(Directory);
+            Require(Descend(".git", access) == git && Descend("objects", access) == objects &&
+                Descend(oid.Substring(0, 2), access) == fan, "conflict");
+            return DirectoryPermissions(Directory);
+        }
+
+        void CheckFan(byte[] policy)
+        {
+            CheckBoundary();
+            for (int i = rootIndex + 1; i < directories.Count; ++i)
+                Require(policy.SequenceEqual(DirectoryPermissions(directories[i])), "denied");
+        }
+
+        public void HoldLoose(string[] request, int size, Action<Action> publish)
+        {
+            var policy = EnterFan(request[4], request[14], request[15], request[16]);
+            CheckFan(policy);
+            using (var file = Pin(Leaf))
+            {
+                // No temporary file in I1O: project the inherited ACL from the pinned fan-out.
+                var info = new uint[13];
+                Require(GetFileInformationByHandle(Directory, info), "io");
+                indexing = info[0] & 0x2000;
+                permissions = Permissions(file);
+                Require(ObjectAcl(policy).SequenceEqual(InheritedAcl(permissions).Cast<GenericAce>()) &&
+                    new RawSecurityDescriptor(policy, 0).Group == new RawSecurityDescriptor(permissions, 0).Group, "denied");
+                Action guard = () => {
+                    CheckFan(policy);
+                    Require(CheckExistingLoose(file) == request[18], "conflict");
+                };
+                guard();
+                string header = "blob " + request[17] + "\0";
+                byte[] raw = new byte[header.Length + size];
+                CompareLoose(file, raw, null, request[19]);
+                Require(Encoding.ASCII.GetString(raw, 0, header.Length) == header, "conflict");
+                CheckBlobHash(raw, request[16]);
+                publish(guard);
+            }
+        }
+
+        public void WriteLoose(string[] request, byte[] raw)
+        {
+            var policy = EnterFan(request[4], request[5], request[6], request[7]);
             var expected = ObjectAcl(policy);
-            Action guard = () => {
-                CheckBoundary();
-                for (int i = rootIndex + 1; i < directories.Count; ++i)
-                    Require(policy.SequenceEqual(DirectoryPermissions(directories[i])), "denied");
-            };
+            Action guard = () => CheckFan(policy);
             guard();
             string temp = ".omp-" + request[1] + ".tmp";
             string path = current + "\\" + temp;

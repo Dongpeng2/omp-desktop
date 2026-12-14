@@ -24,7 +24,8 @@ static partial class Mutation
     {
         Guid intent;
         long modified, count;
-        Require(request.Length == 14, "invalid");
+        bool hold = request[0] == "I1O";
+        Require(request.Length == (hold ? 20 : 14), "invalid");
         Require(Guid.TryParseExact(request[1], "D", out intent) && request[1] == intent.ToString("D"), "invalid");
         string root = Decode(request[2]), relative = Decode(request[5]);
         string[] chain = request[3].Split(',');
@@ -39,6 +40,13 @@ static partial class Mutation
         Require(long.TryParse(request[13], NumberStyles.None, CultureInfo.InvariantCulture, out count) &&
             count >= 32 && count < 16777216 && count.ToString(CultureInfo.InvariantCulture) == request[13], "invalid");
         Require(root.Length + 17 < 32767, "invalid");
+        int size = 0;
+        if (hold)
+        {
+            Require(Identity(request[14]) && Identity(request[15]) && Identity(request[18]) &&
+                Regex.IsMatch(request[19], hash), "invalid");
+            size = BlobRequest(root, request[16], request[17]);
+        }
         Barrier();
         using (var work = new Location(root, relative, rootId, request[6], null, chain))
         using (var source = existing ? work.Pin(work.Leaf) : null)
@@ -50,7 +58,10 @@ static partial class Mutation
                 work.Verify(source, work.Leaf, request[7], request[8]);
             };
             verify();
-            git.ReplaceIndex(request, modified, count, verify);
+            if (!hold) git.ReplaceIndex(request, modified, count, verify, null);
+            else
+                using (var fan = new Location(root, request[16].Substring(2), rootId, rootId, null, chain))
+                    fan.HoldLoose(request, size, guard => git.ReplaceIndex(request, modified, count, verify, guard));
         }
     }
 
@@ -86,7 +97,7 @@ static partial class Mutation
             GC.KeepAlive(this);
         }
 
-        public void ReplaceIndex(string[] request, long modified, long count, Action verifyWork)
+        public void ReplaceIndex(string[] request, long modified, long count, Action verifyWork, Action verifyLoose)
         {
             const string next = "index.lock";
             // Only a literal, pinned, direct .git directory. M1/P1 still reject every .git path.
@@ -97,6 +108,7 @@ static partial class Mutation
                 Require(old.Length >= 32 && old.Length < 16777216, "unsupported");
                 Verify(old, Leaf, request[9], request[10]);
                 CheckTime(old, modified);
+                if (verifyLoose != null) verifyLoose();
                 Barrier();
                 using (var file = new FileStream(Open(next, ReadFile | 0x102, 0, 2, 0x40), FileAccess.ReadWrite, 1))
                 {
@@ -122,12 +134,14 @@ static partial class Mutation
                         Verify(file, next, id, request[12]);
                         CheckTime(file, modified);
                         Go("PREPARED");
+                        if (verifyLoose != null) verifyLoose();
                         verifyWork();
                         IdleRepository();
                         Verify(file, next, id, request[12]);
                         CheckTime(file, modified);
                         Verify(old, Leaf, request[9], request[10]);
                         CheckTime(old, modified);
+                        if (verifyLoose != null) verifyLoose();
                         // The old handle excludes delete access. From here the Git lock is the interlock.
                         old.Dispose();
                         Require(TryRename(file, Leaf, true), "conflict");
@@ -150,6 +164,7 @@ static partial class Mutation
                     }
                     Verify(file, Leaf, id);
                     CheckTime(file, modified);
+                    if (verifyLoose != null) verifyLoose();
                     file.Dispose();
                     Send("PUBLISHED " + id);
                 }
