@@ -89,6 +89,8 @@ namespace OmpDesktop {
         static extern int GetWindowThreadProcessId(IntPtr window, out int pid);
         [DllImport("user32.dll")]
         static extern IntPtr GetWindow(IntPtr window, int command);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr GetProp(IntPtr window, string name);
         [DllImport("user32.dll")]
         static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")]
@@ -281,16 +283,39 @@ namespace OmpDesktop {
             return code;
         }
 
+        const string MainWindow = "OMPDesktop.MainWindow";
+
+        bool OwnsWindow(IntPtr window) {
+            int pid;
+            return GetWindowThreadProcessId(window, out pid) != 0 && pid == Pid &&
+                GetWindow(window, 4) == IntPtr.Zero; // GW_OWNER
+        }
+
+        bool CanActivate(IntPtr window, IntPtr marker) {
+            return !process.IsClosed && WaitForSingleObject(process, 0) == 258 && OwnsWindow(window) &&
+                GetProp(window, MainWindow) == marker && (marker != IntPtr.Zero || IsWindowVisible(window));
+        }
+
         internal void Activate() {
             if (process.IsClosed || WaitForSingleObject(process, 0) != 258) return;
+            IntPtr target = IntPtr.Zero, marker = IntPtr.Zero;
             EnumWindows((window, data) => {
-                int owner;
-                if (GetWindowThreadProcessId(window, out owner) == 0 || owner != Pid ||
-                    !IsWindowVisible(window) || GetWindow(window, 4) != IntPtr.Zero) return true; // GW_OWNER
-                if (IsIconic(window)) ShowWindowAsync(window, 9); // SW_RESTORE without blocking the lease
-                SetForegroundWindow(window);
-                return false;
+                if (!OwnsWindow(window)) return true;
+                var value = GetProp(window, MainWindow);
+                if (value == new IntPtr(Pid)) {
+                    target = window;
+                    marker = value;
+                    return false;
+                }
+                // Older versions have no marker. Never reveal an unmarked hidden window.
+                if (target == IntPtr.Zero && value == IntPtr.Zero && IsWindowVisible(window)) target = window;
+                return true;
             }, IntPtr.Zero);
+            if (target == IntPtr.Zero) return;
+            int show = IsIconic(target) ? 9 : marker != IntPtr.Zero && !IsWindowVisible(target) ? 5 : 0;
+            if (show != 0 && CanActivate(target, marker))
+                ShowWindowAsync(target, show); // SW_RESTORE or SW_SHOW without blocking the lease
+            if (CanActivate(target, marker)) SetForegroundWindow(target);
         }
 
         // The caller validates the successor's gate/commit acknowledgement before calling.

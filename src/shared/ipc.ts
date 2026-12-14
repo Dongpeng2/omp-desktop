@@ -47,6 +47,9 @@ export function operation<I, O>(
   }
 }
 
+export const quitBlocked = z.enum(["busy", "save", "system"])
+export type QuitBlocked = z.infer<typeof quitBlocked>
+
 const revision = z.int().nonnegative()
 const preferences = z.strictObject({ revision, settings: settingsSchema, readOnly: z.boolean() })
 export const appApi = {

@@ -1,3 +1,4 @@
+import type { SessionKey } from "../../src/shared/chat"
 import { button, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
 
@@ -14,6 +15,17 @@ test("R07-AC1·2 현재 세션 통계와 누적 사용량을 구별하고 새로
   const input = page.getByRole("textbox", { name: "메시지", exact: true })
   await input.fill("토큰 집계 확인")
   await expect(button(page, "전송")).toBeEnabled()
+  const active = page.evaluate(
+    () =>
+      new Promise<SessionKey>((resolve) => {
+        const stop = window.desktop.chat.onUpdate((u) => {
+          if (u.type !== "state" || u.chat.phase !== "completed") return
+          const { sessionId, projectId, workspaceId, generation } = u.chat
+          stop()
+          resolve({ sessionId, projectId, workspaceId, generation })
+        })
+      }),
+  )
   await input.press("Enter")
   await expect.poll(() => chat.calls.length).toBe(1)
   chat.finish(0, "집계 완료", { prompt_tokens: 101, completion_tokens: 12, total_tokens: 113 })
@@ -60,4 +72,13 @@ test("R07-AC1·2 현재 세션 통계와 누적 사용량을 구별하고 새로
   await page.screenshot({ path: info.outputPath("usage-small.png") })
   await page.keyboard.press("Escape")
   expect(chat.calls).toHaveLength(1)
+  const closing = app.waitForEvent("close")
+  await page.evaluate(
+    (key) => {
+      void window.desktop.usage.live(key)
+    },
+    await active,
+  )
+  await app.evaluate(({ app }) => app.quit())
+  await closing
 })
