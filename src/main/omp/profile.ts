@@ -73,7 +73,7 @@ function staticValue(node: unknown, names: Set<string>) {
   return value
 }
 
-function parseConfig(bytes: Buffer, name: string, names: Set<string>) {
+export function parseConfig(bytes: Buffer, name: string, names: Set<string>) {
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
     if (/^%/m.test(text)) throw new DesktopError("unsupported")
@@ -113,7 +113,7 @@ function parseConfig(bytes: Buffer, name: string, names: Set<string>) {
         }
       }
     })
-    return doc
+    return { doc, text }
   } catch (error) {
     if (error instanceof DesktopError) throw error
     throw new DesktopError("unsupported")
@@ -302,7 +302,7 @@ export function readProfile(
     function load(path: string, models = false) {
       const bytes = readFile(path, hash)
       if (!bytes) return false
-      const doc = parseConfig(bytes, path, names)
+      const { doc } = parseConfig(bytes, path, names)
       if (models) {
         if (doc.contents && !fields(doc.contents, (key) => key === "providers")) chatSafe = false
         const providers = doc.get("providers")
