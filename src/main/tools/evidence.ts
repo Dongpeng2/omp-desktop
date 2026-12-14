@@ -95,7 +95,7 @@ const start = z.strictObject({
 const end = z.strictObject({
   type: z.literal("tool_execution_end"),
   ...identity,
-  result: output,
+  result: output.extend({ isError: z.literal(true).optional() }),
   isError: z.boolean(),
 })
 
@@ -211,7 +211,10 @@ export class ToolEvidence {
       if (event && args && this.input(event.toolCallId, event.toolName, args, "started")) return
     } else if (frame.type === "tool_execution_end") {
       const event = end.safeParse(frame).data
-      const signature = event && resultDigest(event.toolName, event.isError, event.result)
+      const signature =
+        event &&
+        (!event.result.isError || event.isError) &&
+        resultDigest(event.toolName, event.isError, event.result)
       if (event && signature && this.output(event.toolCallId, event.toolName, signature, "end"))
         return
     } else return

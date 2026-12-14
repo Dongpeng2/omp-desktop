@@ -86,6 +86,28 @@ const denied = {
   isError: true,
 }
 
+test("R05-AC1 서명 OMP의 이중 오류 플래그만 같은 본문과 단일 원본 결과에 결합한다", () => {
+  const request = { role: "assistant", content: [read] }
+  const frame = end(denied)
+  const failure = { ...frame, result: { ...frame.result, isError: true } }
+  const live = (result: Frame) => observe(message(request), start(read), result, message(denied))
+  const evidence = live(failure)
+  expect(compare(evidence, request, denied)).toBe(true)
+  expect(
+    compare(evidence, request, {
+      ...denied,
+      content: [{ type: "text", text: "Permission denied!" }],
+    }),
+  ).toBe(false)
+  for (const invalid of [
+    { ...failure, isError: false },
+    { ...failure, result: { ...failure.result, isError: false } },
+    { ...failure, result: { ...failure.result, files: [] } },
+    { ...failure, result: { ...failure.result, details: { answers: [] } } },
+  ])
+    expect(() => live(invalid)).toThrow(new RpcError("unsupported"))
+})
+
 test("R05-AC1 종료 순서가 뒤집힌 병렬 호출도 거절까지 모든 시작·종료와 원본 순서를 대조한다", () => {
   const both = { role: "assistant", content: [...final.content, read, ask] }
   const live = [

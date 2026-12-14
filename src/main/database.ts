@@ -243,6 +243,15 @@ const migrations = [
      hash TEXT NOT NULL CHECK (length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
      readAt INTEGER NOT NULL CHECK (readAt BETWEEN 0 AND 8640000000000000)
    ) STRICT;`,
+
+  `CREATE TABLE toolSessions (
+    sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
+    mode TEXT CHECK(mode IN ('plan','implement')),
+    approval TEXT CHECK(approval IS NULL OR mode IS 'plan'),
+    boundary INTEGER CHECK(boundary > 256),
+    digest TEXT CHECK(length(digest) = 64),
+    CHECK((boundary IS NULL) = (digest IS NULL))
+  ) STRICT;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

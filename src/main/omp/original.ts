@@ -167,7 +167,8 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-type Entry = (row: Record<string, unknown>, appended: boolean, linear: boolean) => void
+export type JournalBoundary = { offset: number; hash: string }
+type Entry = (row: Record<string, unknown>, appended: boolean, linear: boolean, end: number) => void
 // 제목을 제외한 헤더와 각 엔트리. bytes는 다음 읽기에서 재사용한다.
 type Raw = {
   check: () => void
@@ -181,6 +182,7 @@ export async function journal(
   storeKey: string,
   offset?: number,
   visit?: Entry,
+  prior?: JournalBoundary | null,
   raw?: Raw,
 ) {
   if (size > maxReassembledFrameBytes) throw new RpcError("unsupported")
@@ -233,14 +235,18 @@ export async function journal(
       )
         throw new RpcError("unsupported")
     }
-    visit?.(row, at >= length, row.parentId === last)
+    visit?.(row, at >= length, row.parentId === last, end)
     raw?.visit(bytes, at, row)
     entries.add(row.id)
     last = row.id
   }
   await readLines(handle, Number(size), inspect, raw?.check)
-  check(line >= 2)
-  return { offset: length, hash: hash.digest("hex") }
+  check(line >= 2 && verified)
+  return {
+    offset: length,
+    hash: hash.digest("hex"),
+    proof: stable && { offset: Number(size), hash: stable.digest("hex") },
+  }
 }
 
 type Inspect = (handle: FileHandle, size: bigint) => Promise<void>

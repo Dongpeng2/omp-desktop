@@ -58,7 +58,7 @@ function provider() {
     if (!res || !call || res.destroyed || res.writableEnded) throw new Error("inactive request")
     return { res, call }
   }
-  function chunk(n: number, text: string, stop = false, usage?: CompletionUsage) {
+  function chunk(n: number, text: string, stop = false, tools?: object[], usage?: CompletionUsage) {
     const { res, call } = active(n)
     const first = !res.headersSent
     if (first)
@@ -77,16 +77,38 @@ function provider() {
       created: Math.floor(Date.now() / 1000),
       model: call.model,
       usage,
-      choices: [{ index: 0, delta, finish_reason: stop ? "stop" : null }],
+      choices: [{ index: 0, delta, finish_reason: stop ? (tools ? "tool_calls" : "stop") : null }],
     }
     res.write(`data: ${JSON.stringify(data)}\n\n`)
   }
   return {
     calls,
     chunk,
+    tool(
+      n: number,
+      name: string,
+      args: Record<string, unknown>,
+      second?: { name: string; args: Record<string, unknown> },
+    ) {
+      const { res } = active(n)
+      const calls = [{ name, args }, ...(second ? [second] : [])]
+      chunk(
+        n,
+        "",
+        false,
+        calls.map(({ name, args }, index) => ({
+          index,
+          id: `tool-${n}-${index}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        })),
+      )
+      chunk(n, "", true, [])
+      res.end("data: [DONE]\n\n")
+    },
     finish(n: number, text?: string, usage?: CompletionUsage) {
       if (text) chunk(n, text)
-      chunk(n, "", true, usage)
+      chunk(n, "", true, undefined, usage)
       active(n).res.end("data: [DONE]\n\n")
     },
     reject(n: number, status: number) {
