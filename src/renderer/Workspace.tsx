@@ -11,7 +11,7 @@ import {
   SquarePen,
   SquareTerminal,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"

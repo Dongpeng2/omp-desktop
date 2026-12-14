@@ -3,7 +3,9 @@ import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from "electron"
 import { chatApi } from "../shared/chat"
 import { appApi } from "../shared/ipc"
+import { runtimeApi } from "../shared/runtime-api"
 import { sessionApi } from "../shared/session"
+import { terminalApi } from "../shared/terminal"
 import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
 import { bindDialogs, korean } from "./dialogs"
@@ -91,6 +93,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       win.webContents.mainFrame.url !== url ||
       pending !== 1 ||
       runtime.active ||
+      terminals?.active ||
       closing ||
       win.getChildWindows().length
     )
@@ -166,7 +169,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         throw new DesktopError("busy")
       if (
         (channel === runtimeApi.install.channel && terminals?.locked) ||
-        (channel === terminalApi.open.channel && runtime.active)
+        (channel === terminalApi.open.channel && (runtime.active || closing))
       )
         throw new DesktopError("busy")
       pending++
@@ -192,7 +195,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   const sessions = db && projects ? new Sessions(win, db, projects, runtime, ko) : undefined
   runtime.bind(handle, sessions)
   sessions?.bind(handle)
-  bindProjects(handle, win, db, projects, runtime, ko, sessions)
+  bindProjects(handle, win, db, projects, runtime, ko, sessions, terminals)
   bindReports(handle, win, diagnostics, runtime, ko)
   win.once("closed", () => db?.close())
   handle(appApi.snapshot, () => preferences.current)
@@ -213,7 +216,10 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       return
     }
     if (checking || (reserved && restart)) return
-    if (!approved && (runtime.idle || runtime.pids.length || sessions?.needsFlush)) {
+    if (
+      !approved &&
+      (runtime.idle || runtime.pids.length || sessions?.needsFlush || terminals?.active)
+    ) {
       event.preventDefault()
       if (closing) return
       closing = true
@@ -221,7 +227,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         try {
           await runtime.idle
           await runtime.exclusive(async () => {
-            if (sessions) await sessions.beforeClose()
+            if (sessions) await sessions.beforeClose(terminals && (() => terminals.shutdown()))
             else await runtime.release()
           })
           if (!win.isDestroyed() && !runtime.pids.length) {

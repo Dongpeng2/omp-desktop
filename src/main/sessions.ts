@@ -253,7 +253,7 @@ export class Sessions {
     }
   }
 
-  async beforeClose() {
+  async beforeClose(closeTerminals?: () => Promise<void>) {
     if (this.closing) throw new DesktopError("busy")
     this.closing = true
     let thaw: (() => void) | undefined
@@ -276,8 +276,9 @@ export class Sessions {
           action: ko ? "중단 후 종료" : "Stop and quit",
           destructive: true,
         })
-        await this.stop(entries)
       }
+      await closeTerminals?.()
+      if (active.length) await this.stop(entries)
       await this.release()
     } catch (error) {
       this.closing = false

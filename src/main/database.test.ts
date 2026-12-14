@@ -143,6 +143,7 @@ test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기�
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
+    DROP TABLE IF EXISTS terminalLeases;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     PRAGMA user_version=2;
@@ -163,10 +164,33 @@ test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기�
   expect(readdirSync(dir).some((name) => name.startsWith("desktop-v2-"))).toBe(true)
 })
 
+test("R08-AC4 / R14-AC2 v4에서 복구한 세션에 미확인 탭만 남기고 실행 권한은 복원하지 않는다", () => {
+  const dir = directory()
+  using prior = openDatabase(dir)
+  prior.exec(`${project} DROP TABLE IF EXISTS terminalLeases; PRAGMA user_version=4;`)
+  prior.close()
+  using migrated = openDatabase(dir)
+  expect(migrated.prepare("SELECT * FROM terminalLeases").get()).toBeUndefined()
+  migrated.exec(
+    "INSERT INTO terminalLeases SELECT 'tab',workspaceId,'origin','opaque','cmd','opening',NULL FROM sessions WHERE id='s'",
+  )
+  migrated.close()
+  using reopened = openDatabase(dir)
+  expect(
+    reopened
+      .prepare(
+        `SELECT t.state,t.proof,i.title FROM terminalLeases t JOIN sessions s ON s.workspaceId=t.workspaceId JOIN sessionIndex i ON s.id=i.sessionId`,
+      )
+      .get(),
+  ).toEqual({ state: "opening", proof: null, title: "제목" })
+  expect(readdirSync(dir).some((name) => name.startsWith("desktop-v4-"))).toBe(true)
+})
+
 test("R04-AC6 v3의 기존 초안과 전송 도중 끊긴 입력을 별도로 보존한다", () => {
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
+    DROP TABLE IF EXISTS terminalLeases;
     DROP TABLE IF EXISTS requests;
     PRAGMA user_version=3;
     INSERT INTO recovery(sessionId,kind,itemKey,revision,body,updatedAt)
@@ -191,6 +215,7 @@ function versionOne(dir: string) {
   using db = openDatabase(dir)
   db.exec(`${project}
     UPDATE appState SET selectedSessionId='s', cleanExit=0;
+    DROP TABLE IF EXISTS terminalLeases;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     ALTER TABLE appState DROP COLUMN runtimeIdentity;
@@ -226,7 +251,7 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   })
 
   using upgraded = openDatabase(dir)
-  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(4)
+  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5)
   expect(
     upgraded
       .prepare(`SELECT i.title, i.revision, a.cleanExit FROM appState a
