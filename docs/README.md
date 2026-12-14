@@ -1,24 +1,24 @@
-# 다음 작업을 시작할 때
+# OMP Desktop 인수인계
 
-[에이전트 작업 규칙](../AGENTS.md) · [최근 작업 기록](work-log/2026-12-14.md)
+**현재 상태: v1.0 요구사항 확정, 제품 구현 전.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거다. 앱, 빌드, CI, 실제 Provider와 Windows GUI 검증은 아직 없다.
 
-## 현재 인수인계
+**다음 행동**: [새 세션 시작 프롬프트](development/start.md)를 저장소 루트에서 사용한다. [자율 개발 규칙](development/autonomous-development.md)과 [작업 추적표](development/task-tracker.md)에서 재개 지점을 확인한다. 첫 작업은 T01이다. [최근 작업 기록](work-log/2026-12-14.md)
 
-- **상태**: [Windows용 OMP 19.6.0의 RPC-UI 검증](guides/omp-rpc-ui.md)을 마쳤다. 앱과 테스트 환경은 아직 구현 전이다.
-- **다음 작업**: 첫 [기능 명세](specs/README.md)에서 폴더 선택, 질문 전송, 스트리밍, 중단과 재전송을 어디까지 지원할지 합의한다. 파일 변경을 허용하기 전 승인 및 거절 동작을 포함한다.
-- **미결정**: 지원 OS와 프레임워크, 앱에서 연 세션 외에 기존 CLI 세션 전체를 탐색할 필요가 있는지. 이 버전은 ID로 복원할 수 있지만 전체 목록 조회 RPC가 없다.
+## 목적별로 읽을 문서
 
-## 어떤 문서를 읽고 쓸까?
+| 필요한 답 | 원문 |
+| --- | --- |
+| 무엇을 만들고 무엇을 제외하나? | [PRD](product/PRD.md) · [요구사항과 합의 번호](product/requirements.md) |
+| 어느 작업부터 시작하나? | [전체 계획](development/implementation-plan.md) · [현재 상태](development/task-tracker.md) |
+| 사용자가 확인할 동작은 무엇인가? | [기능 명세와 수용 기준](specs/README.md) |
+| 어느 화면에 어떻게 표시하나? | [화면 및 Q19 시안](design/screen-specifications.md) · [디자인 시스템](design/design-system.md) |
+| 기술 선택과 책임은 무엇인가? | [ADR](adr/0001-electron-omp.md) · [기술 스택](architecture/tech-stack.md) · [구조](architecture/overview.md) |
+| 어떤 데이터를 보존하고 어디서 검증하나? | [데이터](architecture/data-model.md) · [IPC](architecture/ipc-contract.md) · [OMP 연동](architecture/omp-integration.md) |
+| 무엇으로 완료를 입증하나? | [테스트 전략](testing/test-strategy.md) · [인수 시나리오](testing/acceptance-tests.md) · [완료 판정](development/completion-criteria.md) |
+| 어떤 근거로 결정했나? | [RPC-UI 실측](guides/omp-rpc-ui.md) · [ChatGPT·Claude OAuth 한도 조회](guides/oauth-usage.md) · [날짜별 작업 이력](work-log/) |
 
-| 필요한 정보 | 위치 | 기록 기준 |
-| --- | --- | --- |
-| 어떤 동작을 보장하는가 | [specs/](specs/README.md) | 기능별로 현재 수용 기준과 검증 근거를 유지한다. |
-| 왜 이 설계를 선택했는가 | `adr/NNNN-주제.md` | 되돌리기 어려운 결정을 내렸을 때 맥락, 대안, 선택 이유와 대가를 남긴다. |
-| 어떻게 실행하거나 문제를 해결하는가 | [guides/](guides/) | 다른 환경에서도 재현할 수 있도록 검증한 전제 조건, 절차와 기대 결과를 적는다. |
-| 특정 작업에서 무엇을 확인했는가 | [work-log/](work-log/) | 날짜별로 결과와 근거를 누적한다. |
+## 종료·중단 시 갱신
 
-## 작업을 마칠 때
-
-1. 다음 작업에도 필요한 사실은 위 분류에 맞는 Markdown 원문에 반영한다. 폴더는 첫 문서가 생길 때 만들고 이 표에서 연결한다. 같은 설명을 로그와 원문에 복사하지 않는다.
-2. `work-log/YYYY-MM-DD.md`에 작업마다 `## 작업 제목`을 덧붙인다. **결과와 상태**, **변경한 문서·코드 링크**, **실행한 검증과 결과**, **남은 문제와 다음 행동**을 기록한다. 앞선 항목은 보존한다.
-3. 이 페이지의 **현재 인수인계**와 **최근 작업 기록** 링크를 갱신한다. 진행 중인 명세, 관련 결정, 차단 원인과 재개 지점을 직접 연결한다. 끝난 일의 상세 이력은 로그에만 둔다.
+1. 중요한 결정은 `adr/NNNN-주제.md`, 검증한 사용·운영 절차는 `guides/주제.md`, 변경된 요구사항은 해당 명세에 반영하고 이 색인에서 연결한다. 오래된 기록으로 현재 명세를 덮어쓰지 않는다.
+2. `work-log/YYYY-MM-DD.md`에 `## 작업 제목`을 덧붙인다. 결과와 상태, 변경 경로, 실제 검증과 독립 리뷰, 차단 사유 및 다음 행동을 남긴다. 원문을 반복하지 말고 링크한다.
+3. [추적표](development/task-tracker.md)와 이 페이지 상단의 현재 상태·재개 지점·최근 로그 링크를 갱신한다. 미완료 작업을 완료로 표시하지 않는다.
