@@ -119,7 +119,9 @@ export class SessionIndex {
 
   private requireIdle(session: Session) {
     if (
-      session.state === "unknown" ||
+      this.db
+        .prepare("SELECT 1 FROM runs WHERE sessionId=? AND endedAt IS NULL")
+        .get(session.sessionId) ||
       this.db
         .prepare(`SELECT 1 FROM runs r
       JOIN checkpoints c ON c.runId = r.id JOIN restores x ON x.checkpointId = c.id
@@ -140,8 +142,9 @@ export class SessionIndex {
     if (
       this.db
         .prepare(`SELECT 1 FROM recovery WHERE sessionId = ?
-      AND NOT (kind = 'composer' AND itemKey = 'input' AND body = '')`)
-        .get(session.sessionId)
+      AND NOT (kind = 'composer' AND itemKey = 'input' AND body = '')
+      UNION ALL SELECT 1 FROM requests WHERE sessionId = ?`)
+        .get(session.sessionId, session.sessionId)
     ) {
       throw new DesktopError("conflict")
     }

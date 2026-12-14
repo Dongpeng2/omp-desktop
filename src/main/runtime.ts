@@ -6,11 +6,13 @@ import { isDeepStrictEqual } from "node:util"
 import type { BrowserWindow } from "electron"
 import { z } from "zod"
 import { catalogApi } from "../shared/catalog"
+import type { ModelChoice } from "../shared/chat"
 import type { ApprovalMode, Project } from "../shared/runtime"
 import { type Offer, type RuntimeStatus, runtimeApi } from "../shared/runtime-api"
 import { choose, confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import { readCatalog, readModels } from "./omp/catalog"
+import { chatPolicy } from "./omp/chat-policy"
 import {
   assertUnchanged,
   discover,
@@ -25,10 +27,12 @@ import {
 } from "./omp/install"
 import { readProfile } from "./omp/profile"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
+import { inspectRoot } from "./paths"
 import type { Sessions } from "./sessions"
 import type { OmpUpdates } from "./updates/omp"
 
 type Candidate = RuntimeStatus["candidates"][number]
+type ChatAccess = { check(): void; paths: readonly string[]; initial?: ModelChoice }
 type Pending = { offer: Offer; release: Release; previous?: Executable }
 type Verification = Pick<NonNullable<RuntimeStatus["current"]>, "protocol" | "management">
 const state = z.object({
@@ -49,6 +53,25 @@ const restricted = [
   "--no-rules",
 ]
 const inspectionModel = "openai/gpt-5.2"
+
+// 설치본 서명 검증과 별개로 실제 대화에 사용한 Windows x64 배포 파일만 고른다.
+function verifiedChatBuild(exe: Executable) {
+  return (
+    (exe.version === "19.6.0" &&
+      exe.sha256 === "691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3") ||
+    (exe.version === "19.6.1" &&
+      exe.sha256 === "1404178962e67a778da5cbb4d83a4cae92e1e5cd56214caac8cd853fc1435107")
+  )
+}
+
+// 프로필 경로·설정 외에 readProfile이 허용하는 실행 옵션만 대조한다.
+const launchSettings = [
+  "PI_NO_TITLE",
+  "PI_NO_PTY",
+  "PI_NATIVES_DIR",
+  "OMP_DAEMON_DIR",
+  "OMP_DAEMON_IDLE_GRACE_MS",
+]
 
 function installationFields(
   ko: boolean,
@@ -168,6 +191,7 @@ export class Runtime {
     handle(runtimeApi.inspect, () => this.exclusive(() => this.inspect()))
     handle(runtimeApi.select, ({ candidateId }) =>
       this.exclusive(async () => {
+        this.sessions?.requireIdle()
         const previous = candidateId && this.verified.get(candidateId)
         if (candidateId && !previous) throw new DesktopError("stale")
         let exe: Executable
@@ -254,6 +278,7 @@ export class Runtime {
   }
 
   private async inspect() {
+    this.sessions?.requireIdle()
     await this.release()
     const stored = this.db
       ?.prepare("SELECT runtimePath, runtimeIdentity FROM appState WHERE id=1")
@@ -319,32 +344,87 @@ export class Runtime {
     cwd: string,
     mode: ApprovalMode,
     args: string[],
-    onExit?: (rpc: Rpc) => void,
+    target?: "permissions" | { onExit: (rpc: Rpc) => void; onFrame: (frame: Frame) => void },
   ) {
-    const { fingerprint, agent } = checkedProfile(cwd)
+    const session = target === "permissions" ? undefined : target
+    const { fingerprint, agent, defaultModel, chatSafe, watched } = checkedProfile(cwd)
     this.checkPath(exe)
+    const selected = this.selected
+    const policy =
+      target && chatSafe && selected?.protocol === 2 && verifiedChatBuild(exe)
+        ? chatPolicy(this.userData)
+        : undefined
+    if (target === "permissions" && !policy)
+      throw new DesktopError(chatSafe ? "unsupported" : "profile")
+    const workspace = policy && inspectRoot(cwd)
+    const environment = policy && launchSettings.map((name) => process.env[name])
+    if (policy) args.push(...policy.args)
     let started: Rpc | undefined
-    const rpc = await Rpc.start(exe.path, cwd, mode, guardFrame, {
-      args,
-      onExit: () => {
-        if (started && this.connections.delete(started)) onExit?.(started)
+    const rpc = await Rpc.start(
+      exe.path,
+      cwd,
+      mode,
+      (frame) => {
+        guardFrame(frame)
+        session?.onFrame(frame)
       },
-    })
+      {
+        args,
+        onExit: () => {
+          if (started && this.connections.delete(started)) session?.onExit(started)
+        },
+      },
+    )
     started = rpc
     this.connections.add(rpc)
     try {
-      this.checkPath(exe)
-      if (checkedProfile(cwd).fingerprint !== fingerprint) throw new DesktopError("conflict")
-      return { rpc, fingerprint, agent }
+      const check = () => {
+        if (target && this.selected !== selected) throw new DesktopError("stale")
+        if (!this.connections.has(rpc)) throw new DesktopError("disconnected")
+        this.checkPath(exe)
+        if (workspace && inspectRoot(cwd).identity !== workspace.identity)
+          throw new DesktopError("conflict")
+        const current = checkedProfile(cwd)
+        if (policy && !current.chatSafe) throw new DesktopError("profile")
+        if (
+          current.fingerprint !== fingerprint ||
+          (environment && launchSettings.some((name, i) => process.env[name] !== environment[i]))
+        )
+          throw new DesktopError("conflict")
+        policy?.check()
+      }
+      check()
+      let chat: ChatAccess | undefined
+      if (policy && rpc.protocol === 2) {
+        const slash = defaultModel?.indexOf("/") ?? -1
+        chat = {
+          check,
+          paths: [cwd, exe.path, policy.file, ...watched],
+          initial:
+            defaultModel && slash > 0 && !defaultModel.includes(":")
+              ? { provider: defaultModel.slice(0, slash), id: defaultModel.slice(slash + 1) }
+              : undefined,
+        }
+      }
+      return { rpc, fingerprint, agent, chat }
     } catch (error) {
       await this.finish(rpc)
       throw error
     }
   }
 
-  async startSession(cwd: string, mode: ApprovalMode, seed: string, onExit: (rpc: Rpc) => void) {
+  async startSession(
+    cwd: string,
+    mode: ApprovalMode,
+    seed: string,
+    onExit: (rpc: Rpc) => void,
+    onFrame: (frame: Frame) => void,
+  ) {
     if (!this.selected || this.state !== "ready") throw new DesktopError("disconnected")
-    return this.start(this.selected.exe, cwd, mode, [...restricted, "--session-id", seed], onExit)
+    return this.start(this.selected.exe, cwd, mode, [...restricted, "--session-id", seed], {
+      onExit,
+      onFrame,
+    })
   }
 
   async observe<T>(
@@ -411,16 +491,24 @@ export class Runtime {
 
   async verifyMode(project: Project, mode: ApprovalMode) {
     if (!this.selected || this.state !== "ready") throw new DesktopError("disconnected")
-    const { rpc } = await this.start(this.selected.exe, project.displayPath, mode, ["--no-session"])
+    const { rpc, chat } = await this.start(
+      this.selected.exe,
+      project.displayPath,
+      mode,
+      [...restricted, "--no-session"],
+      "permissions",
+    )
     try {
-      if (!state.safeParse(await rpc.request("get_state")).success)
-        throw new DesktopError("unsupported")
+      if (!chat) throw new DesktopError("unsupported")
+      await checkRestricted(rpc)
+      chat.check()
     } finally {
       await this.finish(rpc)
     }
   }
 
   private async activate(exe: Executable) {
+    this.sessions?.requireIdle()
     const verified = await this.verify(exe).catch((error) => {
       if (!this.selected) {
         const code = error instanceof Error && "code" in error && error.code
@@ -444,6 +532,7 @@ export class Runtime {
   }
 
   private async apply(releaseId: string) {
+    this.sessions?.requireUpdate()
     const origin = this.pending.notice?.offer.releaseId === releaseId ? "notice" : "settings"
     const pending = this.pending[origin]
     if (
@@ -496,6 +585,7 @@ export class Runtime {
       action,
       destructive: replacing,
     })
+    this.sessions?.requireUpdate()
     const current = previous ? await this.updates.foreground() : await latest()
     if (!isDeepStrictEqual(current, release)) throw new DesktopError("stale")
     if (!this.db || this.win.isDestroyed()) throw new DesktopError("denied")
@@ -505,6 +595,7 @@ export class Runtime {
     if (next.version !== offer.version) throw new DesktopError("conflict")
     if (!updating || previous?.source !== "existing") return this.activate(next)
     await this.verify(next)
+    this.sessions?.requireIdle()
     this.checkPath(previous)
     const rollback = await replace(previous, next)
     try {

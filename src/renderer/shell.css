@@ -210,8 +210,9 @@ kbd {
   word-break: keep-all;
 }
 .session-view {
+  container: session / size;
   display: grid;
-  grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   overflow: hidden;
@@ -223,6 +224,23 @@ kbd {
   min-width: 0;
   padding: 14px 24px;
   border-bottom: 1px solid var(--line);
+}
+@container session (height < 420px) {
+  .session-heading {
+    padding: 6px 12px;
+    gap: 0;
+  }
+}
+@container session (height < 260px) {
+  .session-heading {
+    padding: 4px 12px;
+    max-height: 22cqh;
+    overflow: auto;
+  }
+  .session-notice {
+    max-height: 20cqh;
+    overflow: auto;
+  }
 }
 .tools,
 .terminal {

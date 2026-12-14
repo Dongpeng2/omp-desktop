@@ -19,6 +19,7 @@ import { expect, onTestFinished, test } from "vitest"
 import { defaults } from "../../shared/settings"
 import { openDatabase } from "../database"
 import { copySlot } from "./slot"
+import { idle } from "./startup"
 
 function slots() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-slot-")))
@@ -39,7 +40,7 @@ function original(path: string) {
 test("R17-AC4 구버전의 선택·초안을 보존하고 전환 후보만 변환한다", async () => {
   const { source, target, file } = slots()
   using old = new DatabaseSync(file)
-  old.exec(`DROP TABLE mutations; DROP TABLE worktreeIntents;
+  old.exec(`DROP TABLE requests; DROP TABLE worktreeIntents;
     PRAGMA user_version=2;
     INSERT INTO projects(id,rootKey,displayPath,name,sortOrder) VALUES('p','key','root','프로젝트',0);
     INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
@@ -63,6 +64,39 @@ test("R17-AC4 구버전의 선택·초안을 보존하고 전환 후보만 변�
   ).toEqual({ body: "초안" })
   expect(readdirSync(source)).toEqual(["desktop.sqlite"])
   expect(original(file)).toEqual(before)
+})
+
+test("R17-AC4 보존된 대화는 옮기고 전달 불명·미소비·다른 복구 작업은 보류한다", async () => {
+  const { source, target } = slots()
+  using db = openDatabase(source)
+  db.exec(`INSERT INTO projects(id,rootKey,displayPath,name,sortOrder) VALUES('p','key','root','프로젝트',0);
+ INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity) VALUES('w','p','local','key','root','volume:file');
+ INSERT INTO sessions VALUES('s','w'),('t','w');
+ INSERT INTO recovery(sessionId,kind,itemKey,revision,body,updatedAt) VALUES('s','composer','input',2,'한글',100),('t','composer','input',4,'두 번째',201);
+ INSERT INTO runs VALUES('r','s','aborted',0,10,'cancel');
+ INSERT INTO requests VALUES('a','s','r','steer',1,'작업 중','anchor',NULL);
+ `)
+  expect(idle(db)).toBe(false)
+  db.exec("UPDATE requests SET reason='unknown'")
+  expect(idle(db)).toBe(false)
+  for (const reason of ["removed", "rejected", "returned"]) {
+    db.prepare("UPDATE requests SET reason=?").run(reason)
+    expect(idle(db)).toBe(true)
+  }
+  db.exec("UPDATE recovery SET itemKey='misc' WHERE sessionId='t'")
+  expect(idle(db)).toBe(false)
+  db.exec("UPDATE recovery SET itemKey='input' WHERE sessionId='t'")
+  db.close()
+  await copySlot(source, target)
+  using reopened = openDatabase(target)
+  expect(reopened.prepare("SELECT body,revision FROM recovery ORDER BY sessionId").all()).toEqual([
+    { body: "한글", revision: 2 },
+    { body: "두 번째", revision: 4 },
+  ])
+  expect(reopened.prepare("SELECT reason,body,kind FROM requests").all()).toEqual([
+    { reason: "returned", body: "작업 중", kind: "steer" },
+  ])
+  expect(idle(reopened)).toBe(true)
 })
 
 test("R17-AC4 설정은 바이트 그대로, 이전 백업·인증·실행 환경은 복제하지 않는다", async () => {

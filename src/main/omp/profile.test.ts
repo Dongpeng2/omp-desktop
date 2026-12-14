@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -29,6 +30,165 @@ test("R02-AC1 · R11-AC1 기본 모델이 없는 사용자 홈은 관리 조회�
   expect(profile.defaultModel).toBeUndefined()
   expect(profile.needsCatalog).toBe(true)
   expect(existsSync(agent)).toBe(false)
+})
+
+test("R04-AC4 기존·미생성 설정과 탐색 경로를 감시하고 경로 변경은 새 프로필로 구별한다", () => {
+  const { home, env, agent, cwd } = isolated()
+  const root = join(home, ".omp")
+  const project = join(cwd, ".omp")
+  const xdg = join(home, "xdg")
+  mkdirSync(agent, { recursive: true })
+  writeFileSync(join(agent, "models.yml"), "providers: {}")
+  writeFileSync(join(agent, "config.yaml"), "modelRoles: {default: static/alpha}")
+  const profile = readProfile(cwd, { ...env, XDG_CONFIG_HOME: xdg })
+  expect(profile.watched).toEqual(
+    expect.arrayContaining([
+      root,
+      agent,
+      project,
+      xdg,
+      join(xdg, "omp"),
+      ...[home, root, agent, cwd].map((dir) => join(dir, ".env")),
+      ...[
+        "config.yml",
+        "config.yaml",
+        "settings.json",
+        "models.yml",
+        "models.yaml",
+        "models.json",
+      ].map((file) => join(agent, file)),
+      join(project, "settings.json"),
+      join(project, "config.yml"),
+    ]),
+  )
+  expect(profile.watched).not.toContain(join(agent, "auth.db"))
+  expect(profile.fingerprint).not.toBe(readProfile(cwd, env).fingerprint)
+})
+
+test("R04-AC4 같은 내용의 설정 파일로 교체해도 전송에 사용한 원본과 구별한다", () => {
+  const { cwd, env, agent } = isolated()
+  mkdirSync(agent, { recursive: true })
+  const file = join(agent, "config.yml")
+  const text = "modelRoles: {default: local/alpha}"
+  writeFileSync(file, text)
+  const before = readProfile(cwd, env)
+  renameSync(file, join(agent, "previous.yml"))
+  writeFileSync(file, text)
+  expect(readProfile(cwd, env).fingerprint).not.toBe(before.fingerprint)
+})
+
+test("R04-AC4 설정을 덮는 환경은 값 조회 없이 전송만 막고 관리용 조회는 유지한다", () => {
+  const { env, cwd } = isolated()
+  const base = Object.defineProperty(env, "OPENAI_API_KEY", {
+    get() {
+      throw new Error("credential read")
+    },
+  })
+  const profile = readProfile(cwd, base)
+  expect(profile.chatSafe).toBe(true)
+  for (const key of [
+    "PI_SPOTLIGHT_EXPERIMENT",
+    "PI_SMOL_MODEL",
+    "pi_slow_model",
+    "PI_PLAN_MODEL",
+    "STENCIL_SPOTLIGHT_URL",
+    "OPENAI_BASE_URL",
+    "OMP_MODEL",
+  ]) {
+    Object.defineProperty(base, key, {
+      configurable: true,
+      get() {
+        throw new Error("override read")
+      },
+    })
+    const restricted = readProfile(cwd, base)
+    expect(restricted.chatSafe, key).toBe(false)
+    expect(restricted.fingerprint).not.toBe(profile.fingerprint)
+    expect(restricted.needsCatalog).toBe(true)
+    Reflect.deleteProperty(base, key)
+  }
+})
+
+test("R04-AC4 CLI 제한으로 격리한 설정과 아직 우회 가능한 역할·발신 경로를 구별한다", () => {
+  const { cwd, agent, env } = isolated()
+  const project = join(cwd, ".omp")
+  mkdirSync(agent, { recursive: true })
+  mkdirSync(project)
+  writeFileSync(
+    join(agent, "config.yaml"),
+    JSON.stringify({
+      modelRoles: { default: "local/alpha", smol: "local/beta", slow: "local/gamma:low" },
+      retry: {
+        enabled: true,
+        modelFallback: true,
+        fallbackChains: { "local/alpha": ["local/beta"] },
+      },
+      contextPromotion: { enabled: true },
+      providers: { anthropic: { serverSideFallback: true } },
+      images: { describeForTextModels: true },
+      mcp: { shared: true },
+      magicKeywords: { enabled: true },
+      defaultThinkingLevel: "auto",
+    }),
+  )
+  const read = () => readProfile(cwd, env)
+  expect(read().chatSafe).toBe(true)
+  for (const config of [
+    { modelRoles: { smol: ["local/missing", "local/beta"] } },
+    { modelRoles: { default: "@slow" } },
+    { providers: { custom: { fallback: "other/beta" } } },
+    { commands: { custom: ["run"] } },
+    { "spotlight.experiment.enabled": true },
+    { retry: { enabled: { value: false } } },
+  ]) {
+    writeFileSync(join(project, "settings.json"), JSON.stringify(config))
+    writeFileSync(join(project, "config.yml"), "modelRoles: {default: local/alpha}")
+    expect(read().chatSafe, JSON.stringify(config)).toBe(false)
+    expect(read().defaultModel).toBe("local/alpha")
+  }
+})
+
+test("R04-AC4 정적 모델은 이름과 무관하게 허용하되 모델별 발신 우회는 조회만 허용한다", () => {
+  const { cwd, agent, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  const model = {
+    id: "gamma",
+    name: "Gamma",
+    reasoning: true,
+    input: ["text", "image"],
+    contextWindow: 64000,
+    maxTokens: 4096,
+    contextPromotionTarget: "localone/huge",
+    thinking: { mode: "effort", efforts: ["low", "medium", "high"] },
+    compat: { reasoningDisableMode: "none-effort", supportsReasoningEffort: true },
+  }
+  const provider = {
+    type: "vllm",
+    baseUrl: "http://127.0.0.1:1/v1",
+    api: "openai-completions",
+    auth: "none",
+    models: [model],
+    modelOverrides: { gamma: { maxTokens: 3072 } },
+  }
+  const read = (settings: object) => {
+    writeFileSync(join(agent, "models.yaml"), JSON.stringify({ providers: { localone: settings } }))
+    return readProfile(cwd, env)
+  }
+  const profile = read(provider)
+  expect(profile.chatSafe).toBe(true)
+  expect(profile.defaultModel).toBeUndefined()
+  for (const extra of [
+    { fallback: ["localtwo/gamma"] },
+    { models: [{ ...model, provider: "localtwo" }] },
+    { models: [{ ...model, compat: { routing: "auto" } }] },
+    { modelOverrides: { gamma: { transport: "other" } } },
+    { models: [{ ...model, thinking: { classifier: "localtwo/judge" } }] },
+    { models: [{ ...model, id: "@smol" }] },
+  ]) {
+    const result = read({ ...provider, ...extra })
+    expect(result.chatSafe, JSON.stringify(extra)).toBe(false)
+    expect(result.needsCatalog).toBe(false)
+  }
 })
 
 test("R11-AC1 지정한 agent의 정적 로컬 모델은 허용하고 파일 내용이 달라지면 재검사한다", () => {
