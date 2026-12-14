@@ -179,6 +179,19 @@ const migrations = [
     repoKey TEXT NOT NULL,
     createdAt INTEGER NOT NULL
   ) STRICT;`,
+
+  `CREATE TABLE requests (
+    id TEXT PRIMARY KEY,
+    sessionId TEXT NOT NULL,
+    runId TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'steer', 'followUp')),
+    revision INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    anchor TEXT NOT NULL,
+    reason TEXT CHECK (reason IN ('unknown', 'removed', 'returned', 'rejected')),
+    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id)
+  ) STRICT;
+  CREATE UNIQUE INDEX requestRevision ON requests(sessionId, revision) WHERE reason IS NOT 'rejected';`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

@@ -55,7 +55,10 @@ function projectError(code: ErrorCode, ko: boolean) {
   }
 }
 
-export function useProjects(ko: boolean): ProjectControls {
+export function useProjects(
+  ko: boolean,
+  flush: React.RefObject<(() => Promise<unknown>) | null>,
+): ProjectControls {
   const api = window.desktop.project
   const [selection, setSelection] = useState<Selection>({ projects: [], storageReadOnly: false })
   const [pending, setPending] = useState(true)
@@ -71,6 +74,7 @@ export function useProjects(ko: boolean): ProjectControls {
     if (changingMode) setModeConfirmed(false)
     setCode(undefined)
     try {
+      if (request !== api.list) await flush.current?.()
       const reply = await request()
       if (reply.ok) {
         setSelection(reply.data)
@@ -172,6 +176,19 @@ export function ProjectList({
   )
 }
 
+export function PermissionOptions({ ko }: { ko: boolean }) {
+  return (
+    <>
+      <option value="always-ask">{ko ? "쓰기·실행 전 확인" : "Ask to write or run"}</option>
+      <option value="always-ask-cached">
+        {ko ? "파일 접근도 확인하고 기억" : "Ask & remember file access"}
+      </option>
+      <option value="write">{ko ? "쓰기 자동 승인" : "Auto-approve writes"}</option>
+      <option value="yolo">{ko ? "실행까지 자동 승인" : "Auto-approve writes & runs"}</option>
+    </>
+  )
+}
+
 export function ProjectPermission({ ko, projects }: Props) {
   const { current, selection, pending, revoke, permission, modeConfirmed } = projects
   const guidance = useId()
@@ -194,16 +211,7 @@ export function ProjectPermission({ ko, projects }: Props) {
                 value={current.mode}
                 onChange={(event) => permission(event.currentTarget.value as ApprovalMode)}
               >
-                <option value="always-ask">
-                  {ko ? "쓰기·실행 전 확인" : "Ask before writes and execution"}
-                </option>
-                <option value="always-ask-cached">
-                  {ko ? "파일 접근도 확인하고 기억" : "Ask and remember file access"}
-                </option>
-                <option value="write">{ko ? "쓰기 자동 승인" : "Auto-approve writes"}</option>
-                <option value="yolo">
-                  {ko ? "실행까지 자동 승인" : "Auto-approve writes and execution"}
-                </option>
+                <PermissionOptions ko={ko} />
               </select>
             </label>
             <button type="button" disabled={disabled} onClick={revoke}>

@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto"
+import { createHash, type Hash } from "node:crypto"
 import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import { join, normalize, parse, relative, sep } from "node:path"
-import { isAlias, isMap, isNode, isScalar, parseDocument, visit } from "yaml"
+import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit } from "yaml"
 import { DesktopError } from "../ipc"
 
 const windows = process.platform === "win32"
@@ -35,7 +35,7 @@ function checkDirectories(paths: string[]) {
   }
 }
 
-function readFile(path: string) {
+function readFile(path: string, hash: Hash) {
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false })
   if (!stat) return
   if (!stat.isFile() || stat.nlink !== 1n || !stat.ino) throw new DesktopError("denied")
@@ -57,6 +57,7 @@ function readFile(path: string) {
       stat.size !== after.size
     )
       throw new DesktopError("conflict")
+    hash.update(`\0${path}\0${stat.dev}:${stat.ino}\0${bytes.length}\0`).update(bytes)
     return bytes
   } finally {
     closeSync(fd)
@@ -119,6 +120,113 @@ function parseConfig(bytes: Buffer, name: string, names: Set<string>) {
   }
 }
 
+// 19.6.0: --config로 고정하거나 실제 모델·추론 선택으로 재확인하는 항목만 허용한다.
+// 맵 병합과 배열 결합 때문에 승자뿐 아니라 읽히는 모든 설정 층을 검사한다.
+const pinned: Record<string, string[]> = {
+  "": ["autoResume", "interruptMode", "defaultThinkingLevel", "modelRoleStorage"],
+  model: ["default"],
+  retry: [
+    "enabled",
+    "modelFallback",
+    "usageAwareFallback",
+    "maxRetries",
+    "baseDelayMs",
+    "fallbackOn",
+  ],
+  contextPromotion: ["enabled"],
+  compaction: ["enabled"],
+  spotlight: [],
+  "spotlight.experiment": ["enabled"],
+  models: ["noJudge", "noSpotlight", "offline"],
+  magicKeywords: ["enabled"],
+  images: ["describeForTextModels"],
+  providers: [],
+  "providers.anthropic": ["serverSideFallback"],
+  mcp: ["shared", "enableProjectConfig"],
+  tools: ["commands"],
+  advisor: ["enabled"],
+  plan: ["defaultOnStartup"],
+  skills: ["enableSkillCommands"],
+  startup: ["checkUpdate"],
+  bash: ["enabled", "direnv"],
+  commands: ["enableClaudeProject", "enableOpencodeProject"],
+}
+
+function fields(node: unknown, valid: (key: string, value: unknown) => boolean) {
+  return (
+    isMap(node) &&
+    node.items.every(
+      ({ key, value }) => isScalar(key) && typeof key.value === "string" && valid(key.value, value),
+    )
+  )
+}
+
+function explicitModel(node: unknown) {
+  return (
+    isScalar(node) &&
+    typeof node.value === "string" &&
+    /^[\w.-]+\/[\w.-]+(?:\/[\w.-]+)*(?::[\w-]+)?$/.test(node.value)
+  )
+}
+
+function safeSettings(node: unknown, section = ""): boolean {
+  return fields(node, (key, value) => {
+    if (key.includes(".")) return false
+    if (!section && key === "modelRoles") return fields(value, (_, role) => explicitModel(role))
+    if (section === "retry" && key === "fallbackChains")
+      return fields(value, (_, chain) => isSeq(chain) && chain.items.every(explicitModel))
+    if (isScalar(value)) return pinned[section]?.includes(key) === true
+    const child = section ? `${section}.${key}` : key
+    return Object.hasOwn(pinned, child) && safeSettings(value, child)
+  })
+}
+
+// models.yml은 --config가 대체하지 않는다. headers·apiKey·baseUrl은 parseConfig에서
+// 실행형 값과 환경 참조를 거른 뒤이며 여기서는 발신 경로를 바꾸는 구조만 구분한다.
+const modelId = /^[\w.-]+(?:\/[\w.-]+)*(?::[\w.-]+)?$/
+function safeModel(node: unknown, override: boolean) {
+  if (!isMap(node) || node.has("id") === override) return false
+  return fields(node, (key, value) => {
+    if (key === "id")
+      return isScalar(value) && typeof value.value === "string" && modelId.test(value.value)
+    if (key === "input") return isSeq(value) && value.items.every(isScalar)
+    if (key === "headers") return true
+    if (key === "contextPromotionTarget") return explicitModel(value)
+    if (key === "thinking")
+      return fields(value, (name, setting) =>
+        name === "efforts"
+          ? isSeq(setting) && setting.items.every(isScalar)
+          : (name === "mode" || name === "defaultLevel") && isScalar(setting),
+      )
+    if (key === "compat")
+      return fields(
+        value,
+        (name, setting) =>
+          (name === "reasoningDisableMode" || name === "supportsReasoningEffort") &&
+          isScalar(setting),
+      )
+    if (key === "cost")
+      return fields(value, (_, amount) => isScalar(amount) && typeof amount.value === "number")
+    return (
+      /^(?:name|api|reasoning|contextWindow|maxContextWindow|maxTokens)$/.test(key) &&
+      isScalar(value)
+    )
+  })
+}
+
+function safeProvider(name: unknown, provider: unknown) {
+  if (!isScalar(name) || typeof name.value !== "string" || !/^[\w.-]+$/.test(name.value))
+    return false
+  return fields(provider, (key, value) => {
+    if (key === "models")
+      return isSeq(value) && value.items.every((model) => safeModel(model, false))
+    if (key === "modelOverrides")
+      return fields(value, (id, model) => modelId.test(id) && safeModel(model, true))
+    if (key === "headers") return true
+    return /^(?:type|name|api|apiKey|auth|authHeader|baseUrl)$/.test(key) && isScalar(value)
+  })
+}
+
 export function readProfile(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -127,7 +235,10 @@ export function readProfile(
   fingerprint: string
   defaultModel?: string
   needsCatalog: boolean
+  chatSafe: boolean
+  watched: string[]
 } {
+  let chatSafe = true
   const names = new Set<string>()
   for (const raw of Object.getOwnPropertyNames(env)) {
     const name = raw.toUpperCase()
@@ -140,6 +251,16 @@ export function readProfile(
       (names.has(name) || env[name] === undefined)
     )
       throw new DesktopError("unsupported")
+    // PI_*_MODEL과 PI_SPOTLIGHT_EXPERIMENT는 --config보다 우선한다.
+    // 확인된 실행 환경 외에는 값(인증 정보 포함)을 읽지 않고 관리 조회만 허용한다.
+    if (
+      (/^(PI|OMP|STENCIL)_/.test(name) &&
+        !/^(?:PI_(?:CONFIG_DIR|CODING_AGENT_DIR|NO_TITLE|NO_PTY|NATIVES_DIR)|OMP_DAEMON_(?:DIR|IDLE_GRACE_MS))$/.test(
+          name,
+        )) ||
+      /_(?:BASE_URL|API_BASE|ENDPOINT_URL)$/.test(name)
+    )
+      chatSafe = false
     names.add(name)
   }
   const selected = windows ? env.USERPROFILE : env.HOME
@@ -160,55 +281,66 @@ export function readProfile(
   const agent = local(env.PI_CODING_AGENT_DIR ?? join(root, "agent"))
   const project = join(local(cwd), ".omp")
   const xdg = local(env.XDG_CONFIG_HOME ?? join(home, ".config"))
-  const hash = createHash("sha256").update(agent).update("\0").update(cwd)
+  const hash = createHash("sha256").update(`${agent}\0${cwd}\0${root}\0${xdg}`)
+  const watched = [root, agent, project, xdg]
+  function watch(dir: string, name: string) {
+    const file = join(dir, name)
+    watched.push(file)
+    return file
+  }
   try {
-    checkDirectories([root, agent, project, xdg])
+    checkDirectories(watched)
     // 19.6.0은 CLI 설정을 병합하기 전에 dotenv로 프로필과 overlay를 바꿀 수 있다.
     // 비밀을 포함할 수 있으므로 본문은 읽지 않는다.
     for (const dir of [home, root, agent, cwd]) {
-      if (lstatSync(join(dir, ".env"), { throwIfNoEntry: false }))
+      if (lstatSync(watch(dir, ".env"), { throwIfNoEntry: false }))
         throw new DesktopError("unsupported")
     }
-    if (lstatSync(join(xdg, "omp"), { throwIfNoEntry: false }))
+    if (lstatSync(watch(xdg, "omp"), { throwIfNoEntry: false }))
       throw new DesktopError("unsupported")
     let defaultModel: string | undefined
-    function load(dir: string, name: string) {
-      const path = join(dir, name)
-      const bytes = readFile(path)
+    function load(path: string, models = false) {
+      const bytes = readFile(path, hash)
       if (!bytes) return false
-      hash.update(`\0${path}\0${bytes.length}\0`).update(bytes)
-      const doc = parseConfig(bytes, name, names)
-      if (name.startsWith("models.")) {
+      const doc = parseConfig(bytes, path, names)
+      if (models) {
+        if (doc.contents && !fields(doc.contents, (key) => key === "providers")) chatSafe = false
         const providers = doc.get("providers")
         if (providers !== undefined) {
           if (!isMap(providers)) throw new DesktopError("unsupported")
-          for (const { value } of providers.items) {
+          for (const { key, value } of providers.items) {
             if (!isMap(value) || value.has("discovery") || value.has("transport"))
               throw new DesktopError("unsupported")
+            if (!safeProvider(key, value)) chatSafe = false
           }
         }
       } else {
         if (doc.hasIn(["auth", "broker", "url"]) || doc.hasIn(["auth.broker.url"]))
           throw new DesktopError("unsupported")
+        if (doc.contents && !safeSettings(doc.contents)) chatSafe = false
         const role = doc.getIn(["modelRoles", "default"])
         if (role !== undefined)
           defaultModel = typeof role === "string" && role.trim() ? role.trim() : undefined
       }
       return true
     }
-    function loadGlobal(name: string, legacy: string) {
-      if (load(agent, `${name}.yml`) || load(agent, `${name}.yaml`)) return true
-      if (lstatSync(join(agent, legacy), { throwIfNoEntry: false }))
-        throw new DesktopError("unsupported")
+    function loadGlobal(name: "models" | "config", legacy: string) {
+      const yml = watch(agent, `${name}.yml`)
+      const yaml = watch(agent, `${name}.yaml`)
+      const json = watch(agent, legacy)
+      if (load(yml, name === "models") || load(yaml, name === "models")) return true
+      if (lstatSync(json, { throwIfNoEntry: false })) throw new DesktopError("unsupported")
       return false
     }
     loadGlobal("config", "settings.json")
-    load(project, "settings.json")
-    load(project, "config.yml")
+    load(watch(project, "settings.json"))
+    load(watch(project, "config.yml"))
     const models = loadGlobal("models", "models.json")
     return {
       agent,
-      fingerprint: hash.digest("hex"),
+      watched,
+      chatSafe,
+      fingerprint: hash.update(chatSafe ? "\0chat" : "\0catalog").digest("hex"),
       ...(defaultModel && { defaultModel }),
       needsCatalog: !models && !defaultModel,
     }

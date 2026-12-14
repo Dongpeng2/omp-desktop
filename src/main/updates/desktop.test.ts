@@ -75,7 +75,9 @@ function setup(saved = true) {
     available: 7_000_000_000,
     required: 1_500_000_000,
   }))
+  const requireIdle = vi.fn<() => void>()
   const host: Distribution = {
+    requireIdle,
     target: "Portable",
     key,
     prepare,
@@ -98,7 +100,7 @@ function setup(saved = true) {
     host,
     changed,
   )
-  return { service, activate, root, store, changed, capacity, prepare, drop, file }
+  return { service, activate, root, store, changed, capacity, prepare, drop, file, requireIdle }
 }
 
 test("R17-AC2 확인이 겹쳐도 메타데이터만 요청하고 계정과 제안에는 인증값을 내보내지 않는다", async () => {
@@ -225,6 +227,73 @@ test("R17-AC3 다운로드가 실패하면 승인으로 예약한 파일만 돌�
   expect(service.state.offer?.version).toBe("1.1.0")
 })
 
+test("R17-AC4 보류 후 같은 태그·자산 번호로 다른 파일이 서명되면 이전 제안으로 승인하지 않는다", async () => {
+  const { service, requireIdle } = setup()
+  await service.check()
+  requireIdle.mockImplementationOnce(() => {
+    throw Object.assign(new Error("busy"), { code: "busy" })
+  })
+  await expect(service.update(service.state.offer?.id ?? "")).rejects.toMatchObject({
+    code: "busy",
+  })
+  const revised = Buffer.from(payload.toString().replace(sha256, hash("sha256", "xyz")))
+  vi.mocked(readSignature).mockResolvedValueOnce(
+    Buffer.from(
+      JSON.stringify({
+        payload: revised.toString("base64"),
+        signature: sign(null, revised, keys.privateKey).toString("base64"),
+      }),
+    ),
+  )
+  await expect(service.update(service.state.offer?.id ?? "")).rejects.toMatchObject({
+    code: "stale",
+  })
+  expect(service.state.state).toBe("changed")
+  expect(confirm).not.toHaveBeenCalled()
+  expect(download).not.toHaveBeenCalled()
+})
+
+test("R17-AC4 서명까지 확인한 뒤 작업 중이면 같은 제품의 새 제안으로만 다시 검토한다", async () => {
+  const { service, requireIdle, activate } = setup()
+  await service.check()
+  const offer = service.state.offer
+  requireIdle.mockImplementationOnce(() => {
+    throw Object.assign(new Error("busy"), { code: "busy" })
+  })
+  await expect(service.update(offer?.id ?? "")).rejects.toMatchObject({ code: "busy" })
+  expect(service.state.offer).toMatchObject({ version: offer?.version, id: expect.any(String) })
+  const next = service.state.offer?.id
+  expect(next).not.toBe(offer?.id)
+  await expect(service.update(offer?.id ?? "")).rejects.toMatchObject({ code: "stale" })
+  expect(confirm).not.toHaveBeenCalled()
+  expect(activate).not.toHaveBeenCalled()
+  await service.update(next ?? "")
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(activate).toHaveBeenCalledTimes(1)
+})
+test.each(["제안", "준비"])(
+  "R04·R17 %s 중 작업을 시작하면 승인·다운로드를 진행하지 않는다",
+  async (when) => {
+    const { service, requireIdle, activate, prepare, drop, file } = setup()
+    await service.check()
+    let active = when === "제안"
+    requireIdle.mockImplementation(() => {
+      if (active) throw Object.assign(new Error("busy"), { code: "busy" })
+    })
+    prepare.mockImplementationOnce(async () => {
+      active = true
+      return file
+    })
+    await expect(service.update(service.state.offer?.id ?? "")).rejects.toMatchObject({
+      code: "busy",
+    })
+    expect(vi.mocked(confirm)).toHaveBeenCalledTimes(when === "제안" ? 0 : 1)
+    expect(download).not.toHaveBeenCalled()
+    expect(activate).not.toHaveBeenCalled()
+    expect(drop).toHaveBeenCalledTimes(when === "제안" ? 0 : 1)
+    expect(service.state.state).toBe("deferred")
+  },
+)
 test("R17-AC4 승인한 파일이라도 적용 직전 보류되면 새 승인 없이는 자동 실행하지 않는다", async () => {
   const { service, activate, drop, file } = setup()
   await service.check()

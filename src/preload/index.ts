@@ -1,6 +1,7 @@
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
+import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { appApi, type Operation } from "../shared/ipc"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
@@ -17,6 +18,19 @@ async function call<I, O>(op: Operation<I, O>, input: I) {
 
 function method<I, O>(op: Operation<I, O>) {
   return (input: I) => call(op, input)
+}
+
+function subscribe<T>(channel: string, schema: z.ZodType<T>) {
+  return (callback: (message: T) => void) => {
+    const listen = (_event: IpcRendererEvent, payload: unknown) => {
+      const result = schema.safeParse(payload)
+      if (result.success) callback(result.data)
+    }
+    ipcRenderer.on(channel, listen)
+    return () => {
+      ipcRenderer.off(channel, listen)
+    }
+  }
 }
 
 const desktop = {
@@ -62,16 +76,18 @@ const desktop = {
     draft: method(sessionApi.draft),
     status: method(sessionApi.status),
     worktree: method(sessionApi.worktree),
-    onDisconnect(callback: (evt: z.infer<typeof disconnected>) => void) {
-      const listener = (_event: IpcRendererEvent, payload: unknown) => {
-        const result = disconnected.safeParse(payload)
-        if (result.success) callback(result.data)
-      }
-      ipcRenderer.on("session:disconnected", listener)
-      return () => {
-        ipcRenderer.off("session:disconnected", listener)
-      }
-    },
+    onDisconnect: subscribe("session:disconnected", disconnected),
+  },
+  chat: {
+    view: method(chatApi.view),
+    choose: method(chatApi.choose),
+    send: method(chatApi.send),
+    stop: method(chatApi.stop),
+    remove: method(chatApi.remove),
+    resolve: method(chatApi.resolve),
+    flushed: method(chatApi.flushed),
+    onUpdate: subscribe("chat:update", chatUpdate),
+    onFlush: subscribe("chat:flush", flushRequest),
   },
   project: {
     list: () => call(projectApi.list, {}),

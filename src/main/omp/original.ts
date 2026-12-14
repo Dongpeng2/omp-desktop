@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto"
 import { lstatSync } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { basename, dirname, join, parse, resolve } from "node:path"
 import { z } from "zod"
 import { inspectRoot, within } from "../paths"
+import { maxReassembledFrameBytes } from "./frames"
 import { type Rpc, RpcError } from "./rpc"
 
 export type Original = { storeKey: string; ompSessionId: string; title: string }
@@ -35,7 +37,7 @@ const session = z.object({
   additionalDirectories: z.tuple([]).optional(),
 })
 
-function check(condition: unknown): asserts condition {
+export function check(condition: unknown): asserts condition {
   if (!condition) throw new RpcError("conflict")
 }
 
@@ -46,7 +48,7 @@ const locator = z.strictObject({
 })
 const switched = z.object({ cancelled: z.literal(false) })
 
-function parseRow(data: Uint8Array | string): unknown {
+export function parseRow(data: Uint8Array | string): unknown {
   try {
     return JSON.parse(
       typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: true }).decode(data),
@@ -56,7 +58,7 @@ function parseRow(data: Uint8Array | string): unknown {
   }
 }
 
-// Desktop에서 생성한 19.6.0 원본: 256바이트 제목 슬롯 다음의 v3 헤더까지만 해석한다.
+// 현재 형식은 고정 길이 256바이트의 제목 슬롯과 v3 헤더로 시작한다.
 async function readTitle(handle: FileHandle, id: string, cwd: string) {
   let prefix = Buffer.allocUnsafe(16384)
   let offset = 0
@@ -99,7 +101,133 @@ function metadata(file: string) {
   }
 }
 
-async function original(file: string, id: string, cwd: string, parent: string, expected?: string) {
+function requireLocation(file: string, agent?: string) {
+  if (!agent || dirname(dirname(file)) !== join(agent, "sessions")) throw new RpcError("denied")
+}
+
+// LF까지의 원시 바이트만 전달한다. readLines는 마지막 줄의 잘림과 손상된 UTF-8을 구분하지 않는다.
+async function readLines(
+  handle: FileHandle,
+  size: number,
+  visit: (bytes: Buffer, at: number) => void,
+) {
+  let buffer = Buffer.allocUnsafe(Math.min(64 * 1024, size))
+  let used = 0
+  let position = 0
+  while (position < size) {
+    if (used === buffer.length) {
+      if (used >= 8 * 1024 * 1024) throw new RpcError("unsupported")
+      const larger = Buffer.allocUnsafe(used * 2)
+      buffer.copy(larger)
+      buffer = larger
+    }
+    const { bytesRead } = await handle.read(buffer, used, buffer.length - used, position)
+    check(bytesRead && position + bytesRead <= size)
+    const data = buffer.subarray(0, used + bytesRead)
+    let start = 0
+    for (let lf = data.indexOf(10, used); lf !== -1; lf = data.indexOf(10, start)) {
+      visit(data.subarray(start, lf + 1), position - used + start)
+      start = lf + 1
+    }
+    used = data.length - start
+    if (used && start) data.copy(buffer, 0, start)
+    position += bytesRead
+  }
+  check(!used)
+}
+
+const entryTypes = new Set([
+  "message",
+  "model_usage",
+  "thinking_level_change",
+  "model_change",
+  "service_tier_change",
+  "model_preset",
+  "sampling_change",
+  "compaction",
+  "branch_summary",
+  "custom",
+  "custom_message",
+  "label",
+  "title_change",
+  "ttsr_injection",
+  "session_init",
+  "mode_change",
+  "credential_pin",
+  "reset_boundary",
+])
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+type Entry = (row: Record<string, unknown>, appended: boolean, linear: boolean) => void
+
+// 같은 파일 핸들에서 원본과 이전 경계까지의 해시를 함께 확인한다.
+export async function journal(
+  handle: FileHandle,
+  size: bigint,
+  storeKey: string,
+  offset?: number,
+  visit?: Entry,
+) {
+  if (size > maxReassembledFrameBytes) throw new RpcError("unsupported")
+  const hash = createHash("sha256").update(storeKey).update("\0")
+  const length = offset ?? Number(size)
+  check(length <= size)
+  const entries = new Set<string>()
+  let line = 0,
+    last: string | null = null
+  await readLines(handle, Number(size), (bytes, at) => {
+    if (at < length) {
+      check(at + bytes.length <= length)
+      hash.update(bytes)
+    }
+    if (++line <= 2) {
+      check(at < length)
+      return
+    }
+    const row = parseRow(bytes)
+    check(record(row) && typeof row.type === "string")
+    if (!entryTypes.has(row.type)) throw new RpcError("unsupported")
+    check(
+      typeof row.id === "string" &&
+        row.id.length > 0 &&
+        row.id.length <= 128 &&
+        !entries.has(row.id),
+    )
+    check(row.parentId === null || (typeof row.parentId === "string" && entries.has(row.parentId)))
+    check(typeof row.timestamp === "string" && Number.isFinite(Date.parse(row.timestamp)))
+    if (row.type === "message") {
+      const m = row.message
+      check(record(m) && typeof m.role === "string")
+      // OMP는 이 재생 정보를 제거하며 활성화 시 기존 파일을 다시 쓴다.
+      if (
+        m.role === "assistant" &&
+        m.provider === "github-copilot" &&
+        record(m.providerPayload) &&
+        m.providerPayload.type === "openaiResponsesHistory"
+      )
+        throw new RpcError("unsupported")
+    }
+    visit?.(row, at >= length, row.parentId === last)
+    entries.add(row.id)
+    last = row.id
+  })
+  check(line >= 2)
+  return { offset: length, hash: hash.digest("hex") }
+}
+
+type Inspect = (handle: FileHandle, size: bigint) => Promise<void>
+
+async function original(
+  file: string,
+  id: string,
+  cwd: string,
+  parent: string,
+  expected?: string,
+  inspect?: Inspect,
+) {
   check(store(file, id) === parent)
   const before = metadata(file)
   if (!before) throw new RpcError("notFound")
@@ -120,9 +248,16 @@ async function original(file: string, id: string, cwd: string, parent: string, e
           before.ino === stat.ino,
       )
       const title = await readTitle(handle, id, cwd)
+      if (inspect) await inspect(handle, stat.size)
       check(store(file, id) === parent)
       const actual = metadata(file)
       check(actual && actual.dev === stat.dev && actual.ino === stat.ino && actual.nlink === 1n)
+      if (inspect)
+        check(
+          actual.size === stat.size &&
+            actual.mtimeNs === stat.mtimeNs &&
+            actual.ctimeNs === stat.ctimeNs,
+        )
       return { storeKey, ompSessionId: id, title }
     } finally {
       await handle.close()
@@ -133,6 +268,21 @@ async function original(file: string, id: string, cwd: string, parent: string, e
   }
 }
 
+export async function readOriginal(saved: Original, cwd: string, agent: string, inspect: Inspect) {
+  const target = locator.safeParse(parseRow(saved.storeKey)).data
+  check(target)
+  requireLocation(target.file, agent)
+  const actual = await original(
+    target.file,
+    saved.ompSessionId,
+    cwd,
+    target.parent,
+    saved.storeKey,
+    inspect,
+  )
+  check(actual.title === saved.title)
+}
+
 export class SessionSource {
   constructor(
     private readonly rpc: Pick<Rpc, "request">,
@@ -141,28 +291,24 @@ export class SessionSource {
     private readonly agent?: string,
   ) {}
 
-  private requireLocation(file: string) {
-    if (!this.agent || dirname(dirname(file)) !== join(this.agent, "sessions"))
-      throw new RpcError("denied")
-  }
-
   private async state() {
     const { data } = state.safeParse(await this.rpc.request("get_state"))
     check(data)
     return data
   }
 
-  private async active(saved: Original) {
+  private async active(saved: Original, inspect?: Inspect) {
     const current = await this.state()
     const target = locator.safeParse(parseRow(saved.storeKey)).data
     check(target && current.sessionId === saved.ompSessionId && current.sessionFile === target.file)
-    this.requireLocation(target.file)
+    requireLocation(target.file, this.agent)
     const confirmed = await original(
       target.file,
       current.sessionId,
       this.cwd,
       target.parent,
       saved.storeKey,
+      inspect,
     )
     check(confirmed.title === (current.sessionName ?? ""))
     return { ...confirmed, model: current.model, thinking: current.thinkingLevel }
@@ -177,7 +323,7 @@ export class SessionSource {
     const initial = await this.state()
     check(initial.sessionId === this.seed && !initial.messageCount && !initial.sessionName)
     const file = initial.sessionFile
-    this.requireLocation(file)
+    requireLocation(file, this.agent)
     const parent = store(file, this.seed)
     check(!metadata(file))
     if (saved) {
@@ -189,10 +335,34 @@ export class SessionSource {
           dirname(target.file) === dirname(file) &&
           saved.ompSessionId !== this.seed,
       )
-      await original(target.file, saved.ompSessionId, this.cwd, parent, saved.storeKey)
+      let before: Awaited<ReturnType<typeof journal>> | undefined
+      await original(
+        target.file,
+        saved.ompSessionId,
+        this.cwd,
+        parent,
+        saved.storeKey,
+        async (handle, size) => {
+          before = await journal(handle, size, saved.storeKey)
+        },
+      )
+      check(before)
+      const { offset, hash } = before
       const result = await this.rpc.request("switch_session", { sessionPath: target.file })
       check(switched.safeParse(result).success)
-      return this.active(saved)
+      return this.active(saved, async (handle, size) => {
+        const actual = await journal(
+          handle,
+          size,
+          saved.storeKey,
+          offset,
+          (row, appended, linear) => {
+            if (appended)
+              check(linear && row.type === "custom" && row.customType === "session_activation")
+          },
+        )
+        check(hash === actual.hash)
+      })
     }
     check(switched.safeParse(await this.rpc.request("new_session")).success)
     const current = await this.state()

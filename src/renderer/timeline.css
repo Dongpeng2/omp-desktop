@@ -125,3 +125,17 @@
   padding: 4px 12px;
   color: var(--muted);
 }
+@container session (height < 420px) {
+  .timeline {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto;
+  }
+  .timeline-jumps {
+    flex-direction: column;
+    justify-content: safe center;
+    padding: 0 4px;
+    overflow: auto;
+  }
+  .turns > div {
+    padding-block: 6px;
+  }
+}

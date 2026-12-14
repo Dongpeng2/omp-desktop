@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태: T01 셸·T02·T15 기반, T03·T11 조회, Q19 UI와 전용 확인창 #6 병합. 공용 업데이트는 로컬 서명 시험 및 독립 시각 검수 통과, T04·T10 진행 중.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거로, 제품 인수 결과가 아니다.
+**현재 상태: Q19 셸, 신뢰 확인창 #6, Desktop·OMP 공용 업데이트 #7 병합. T04 제한 대화 검증, T10·T05·T08 진행 중.** [공식 실행본과 복구 시험](work-log/2026-12-14.md#t04-제한-대화와-업데이트-인계)은 Windows의 로컬 테스트 제공자에서 얻은 근거다. 전체 제품 인수 결과가 아니다.
 
-**다음 행동**: [작업 추적표](development/task-tracker.md)에서 [공용 업데이트 검증](work-log/2026-12-14.md#공용-업데이트와-windows-복구-검증)의 PR·CI 상태를 확인하고 T04·T10을 통합한다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
+**다음 행동**: [작업 추적표](development/task-tracker.md)에서 [제한 대화 PR과 파일 복구의 통합 지점](work-log/2026-12-14.md#통합-재개-지점)을 확인한다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 

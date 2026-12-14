@@ -158,6 +158,8 @@ async function runtimeFixture() {
     agent: home,
     fingerprint: "test",
     needsCatalog: false,
+    chatSafe: true,
+    watched: [],
   })
   vi.spyOn(Rpc, "start").mockResolvedValue({
     protocol: 2,

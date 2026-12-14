@@ -180,9 +180,12 @@ function Transcript({ ko, messages, stream }: Props) {
     followOnAppend: true,
     overscan: 3,
   })
+  const follow = useRef(true)
+  const viewportHeight = list.scrollRect?.height
   useLayoutEffect(() => {
-    list.scrollToEnd()
-  }, [list])
+    // 입력창·대기열이 커질 때도 맨 아래를 보던 경우에만 따라간다.
+    if (viewportHeight && follow.current) list.scrollToEnd()
+  }, [list, viewportHeight])
 
   const height = list.getTotalSize()
   const live: Message | undefined =
@@ -191,7 +194,13 @@ function Transcript({ ko, messages, stream }: Props) {
   const end = ko ? "최신으로 이동" : "Jump to latest"
   return (
     <div className="timeline">
-      <section ref={viewport} aria-label={ko ? "대화 이력" : "Conversation history"}>
+      <section
+        ref={viewport}
+        aria-label={ko ? "대화 이력" : "Conversation history"}
+        onScroll={({ currentTarget: element }) => {
+          follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 2
+        }}
+      >
         <div className="turns" style={{ height }}>
           {list.getVirtualItems().map(({ key, index, start }) => {
             const message = messages[index] ?? live
