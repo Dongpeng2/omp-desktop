@@ -12,6 +12,7 @@ R01–R03, R07–R10, R14–R15, R17의 저장 기준이다. 앱 데이터는 Wi
 | `workspaces` | `id, projectId, kind(local/worktree), rootKey, repoKey?, identity, retiredAt?` — 활성 행에만 `rootKey`가 유일하고 활성 Local은 프로젝트당 하나다. 제거·경로 교체 시 이전 행과 필요시 이전 프로젝트를 비활성화한 뒤 새 행을 만든다. 옛 세션·복구 자료는 연결 끊김으로 보존한다. |
 | `worktreeIntents` | `id, projectId, displayPath UNIQUE, branch, oid, repoKey, createdAt` — 승인·재검사 후 Git 명령보다 먼저 커밋한다. 생성 확인 후 실제 작업 위치 등록과 같은 트랜잭션으로 지운다. |
 | `terminalShortcuts` | `id, workspaceId, title, command, revision` — 사용자가 명시적으로 등록한 명령만 보관하며 실행 전 실제 작업 위치와 내용을 확인한다. 설정 내보내기·진단에서 제외한다. |
+| `terminalLeases` | `workspaceId, terminalId, generation, jobKey, shellId, state` — 열기 전 세대별 256비트 무작위 Job 이름과 `opening`을 기록한다. 동일 사용자의 전용 임시 증거(PID·FILETIME 생성 시각·exe 정체)는 소멸 확인에만 쓴다. 실행 권한·명령·출력은 보존하지 않는다. 종료와 소멸 확인 후 해당 증거만 삭제한다. 설정 내보내기·진단에서 제외한다. |
 | `sessions` / `sessionIndex` | `id, workspaceId` / `sessionId UNIQUE, storeKey, ompSessionId, title, pinned, sortOrder, archivedAt?, deletedAt?, lastOpenedAt` — OMP 저장 위치와 ID 조합 `(storeKey, ompSessionId)`은 유일하다. 프로젝트·보관 상태·최근순으로 목록을 찾고 제목과 프로젝트명으로 검색한다. |
 | `githubBindings` | `projectId, host, accountKey, login, remoteName, repositoryKey` — `(projectId, remoteName)`당 하나. 표시 이름이 아닌 인증 주체와 원격을 함께 고정한다. |
 | `runs` | `id, sessionId, state, startedAt, endedAt?, stopReason?` — 실행 의도부터 전체 종료까지 추적한다. 복구용 상태이지 실행 명령이나 승인 내역이 아니다. |

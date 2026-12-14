@@ -27,8 +27,9 @@
 | `activity` (R07) | `usage(P, sessionId?, provider?)` → `{totals, sources}`. `inbox(cursor?)` → `{items, nextCursor?}`. `open(notificationId)` → `{sessionId, targetKey?, active}`. |
 | `activity` 구독 한도 (R07) | `quotas(provider, sessionId?, refresh?)` → `{reports, activeRef?, stale}`. [한도 조회](../guides/oauth-usage.md)의 `reports`는 `{provider, accountRef, fetchedAt, limits}`만 사용한다. 구간별 `{id, label, unit, remaining?, remainingFraction?, resetsAt?, resetLabel?, status?}`를 검증한다. `accountRef`는 응답 내 임시 별칭, `activeRef`는 해당 세션과의 연결을 확인한 경우만 반환한다. |
 | `files` (R08) | `list(W, relativePath)` / `search(W, query, cursor?)` → `{items, nextCursor?}`. `read(W, relativePath)` → `{text, hash}`. `save(W, relativePath, baseHash, text)` → `{hash}`. `editor(W, relativePath)` → `{opened}`. `selection(S, relativePath, hash, range)` → `{attachmentId}`. |
-| `terminal` (R08) | `open(W, shellId, cols, rows)` → `{terminalId}`. `input(W, terminalId, text)` / `resize(W, terminalId, cols, rows)` / `close(W, terminalId)` → `{accepted}`. `shortcut(W, terminalId, shortcutId, revision)` → `{accepted}`. `share(S, terminalId, range)` → `{attachmentId}`. |
-| `terminal` 명령 버튼 (R08) | `shortcuts(W)` → `{items, revision}`. `saveShortcut(W, revision, title, command, shortcutId?)` / `deleteShortcut(W, revision, shortcutId)` → `{revision}`. 저장만으로 실행하지 않는다. 실행 확인은 해당 버전·경로·명령에 묶는다. |
+| `terminal` (R08) | T = `{projectId, workspaceId, terminalId, generation, seq, delivery}`. 처음 대상 확인에서 main이 발급한 개설권 T만 `open(T, shellId, cols, rows)`에 사용한다. `input(T, text)` / `resize(T, cols, rows)` / `close(T)` / `shortcut(T, shortcutId, revision)` / `recheck(T)`는 최신 T와 적용 결과를 반환한다. W와 개설권 또는 실제 탭을 대조한다. |
+| `terminal` 선택 (R08) | `share(S, T, {buffer, revision, start, end, text})` → `{attachmentId}`. 같은 이벤트의 표시 선택 문자열과 양 끝을 두 번 대조한다. raw VT에서 재구성하지 않는다. 미반영 출력·순서 누락·유실·세대/범위 변경은 거절한다. 고정한 원문은 main이 소유하고 전송 때 ID와 원문 확인을 대조한다. |
+| `terminal` 명령 버튼 (R08) | `shortcuts(T)` → `{items, revision}`. `saveShortcut(T, revision, title, command, shortcutId?)` / `deleteShortcut(T, revision, shortcutId)` → `{revision}`. 저장만으로 실행하지 않는다. 실행 확인은 해당 버전·경로·명령에 묶는다. |
 | `git` (R09) | `status(W)` / `diff(W, path?, staged?)` → `{revision, entries}`. `apply(W, revision, stage\|unstage\|revert, hunkIds)` / `commit(W, revision, message)` / `branch(W, revision, create\|switch\|merge, ref)` / `worktree(W, revision, add\|remove, targetId)` → `{revision, state}`. `review(S, revision, hunkIds)` → `{runId}`. |
 | `git` 작업 위치·충돌 (R09) | `worktrees(P)` → `{items, revision}`. `openWorktree(P, targetId)` → `{workspaceId}`는 실제 경로와 신뢰 확인 후 연결한다. `resolve(W, revision, fileId, baseHash, resolution)` / `finishMerge(W, revision, continue\|abort)` → `{revision, state}`. Pull은 병합 방식으로 수행하고 충돌 시 같은 경로를 사용한다. 외부 변경이 있으면 재검사 없이 취소·덮어쓰기하지 않는다. |
 | `github` (R09) | `accounts(P)` / `login(P)` → `{accounts}`. `bind(P, accountId, remoteId)` → `{bindingId}`. `publish(W, revision, bindingId, pull\|push\|pr, branch, prFields?)` → `{state, url?}`.  [계정 검증](data-model.md)은 main에서 실행 직전에 한다. |
@@ -53,7 +54,8 @@ main만 `{scope, generation, seq, type, payload}`를 발행한다. `scope`는 �
 | 대상 | `type`과 핵심 `payload` |
 | --- | --- |
 | 앱 | `sessionSummary {sessionId, state, pendingCount}`, `notification {notificationId, sessionId, kind}`, `update {releaseId, state}`, `recovery {sessionId, kind, revision}` |
-| W | `filesChanged {paths, revision}`, `terminalData {terminalId, text}`, `terminalExit {terminalId, exitCode}` |
+| W | `filesChanged {paths, revision}` |
+| T | `terminalData {T,text}`, `terminalExit {T,exitCode}`. delivery는 정상·유실·종료·정리 보류를 구분한다. 출력 반영·크기 변경·과거 줄 제거·초기화·버퍼 전환은 표시 revision을 바꾼다. 공유 원문에는 TAB·LF·CRLF만 예외로 허용하고 그 외 C0·DEL·C1·ESC·방향 제어(U+061C, U+200E–200F, U+202A–202E, U+2066–2069)는 거부한다. |
 | S | `delta {runId, messageId, text}`, `tool {runId, toolId, phase, summary, details}`, `interaction {runId, interactionId, kind, title, message?, toolId?, options?, fields?}`, `plan {runId, revision, steps}`, `agent {runId, agentId, parentId?, state, elapsedMs, result?, error?}`, `run {runId, state, settled}`, `usage {runId, sourceKey, totals}`, `preview {viewId, state}` |
 
 승인 제목·본문은 원래 OMP 요청에서 얻은 작업과 대상을 텍스트로 표시한다. main은 명시적으로 대조할 수 있을 때만 `toolId`를 연결하고 도착 순서로 추정하지 않는다. 대상을 특정할 수 없는 변경 승인은 거부한다.
