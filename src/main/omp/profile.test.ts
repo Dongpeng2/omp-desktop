@@ -63,7 +63,7 @@ test("R11-AC5 기록된 두 층에서 확인한 후보만 표시하고 원본과
     },
     project: {
       default: { provider: "other", id: "alpha" },
-      smol: "unknown",
+      smol: "unavailable",
       slow: "unset",
       plan: "unknown",
       advisor: "unset",

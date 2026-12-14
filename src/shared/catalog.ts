@@ -27,7 +27,7 @@ export type Catalog = z.infer<typeof catalogSchema>
 export const catalogApi = operation("runtime:catalog", z.strictObject({}), catalogSchema)
 
 const recordedRole = z.union([
-  z.enum(["unset", "unknown"]),
+  z.enum(["unset", "unknown", "unavailable"]),
   model.pick({ provider: true, id: true }).extend({ thinking: z.literal("low").optional() }),
 ])
 const recordedLayer = z.strictObject({

@@ -141,14 +141,14 @@ test("R11-AC5 현재 연결의 후보와 대조한 두 층만 반환하고 RPC�
     ok: true,
     data: {
       global: { ...unset, default: choice, slow: "unset" },
-      project: { ...unset, default: "unknown", slow: { ...choice, thinking: "low" } },
+      project: { ...unset, default: "unavailable", slow: { ...choice, thinking: "low" } },
     },
   })
   const { global } = reply.data
   for (const extra of [
     { merged: global },
     { global: { ...global, custom: "private" } },
-    { global: { ...global, plan: "unavailable" } },
+    { global: { ...global, plan: "private/other" } },
     { global: { ...global, plan: { ...choice, name: "private" } } },
     { global: { ...global, plan: { ...choice, thinking: "high" } } },
   ])

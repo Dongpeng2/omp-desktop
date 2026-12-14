@@ -56,14 +56,9 @@ export function readRecordedRoles(
   if (profile.fingerprint !== expectedFingerprint) throw new DesktopError("conflict")
 
   function layer(map: unknown) {
-    const result = {} as Record<Role, Selection | "unknown" | "unset">
-    const values = models.length && isMap(map) ? map : undefined
-    const absent = models.length && map === undefined ? "unset" : "unknown"
-    for (const role of roles) {
-      const value = values ? selection(values.get(role), models) : absent
-      result[role] = value === "unavailable" ? "unknown" : value
-    }
-    return result
+    if (!models.length) return project(models)
+    if (map === undefined) return project(models, () => undefined)
+    return isMap(map) ? project(models, (role) => map.get(role)) : project(models)
   }
   return { global: layer(recorded.global), project: layer(recorded.project) }
 }

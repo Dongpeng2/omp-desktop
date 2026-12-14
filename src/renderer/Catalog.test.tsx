@@ -45,6 +45,8 @@ test("R11-AC5 기록 기준 예상은 프로젝트를 우선하고 미확인 출
   const expected = await screen.findAllByRole("cell", { description: "기록 기준 예상" })
   expect(expected.map((cell) => cell.textContent)).toEqual(["local/alpha", "local/beta:low"])
   expect(expected[1]?.closest("tr")?.textContent).toContain("Plan")
+  const overridden = screen.getByRole("cell", { name: "local/alpha 프로젝트 값 우선" })
+  expect(overridden.closest("tr")?.textContent).toContain("Plan")
   expect(screen.getByText(/연결 정책: 계획 모드 자동 시작 안 함/).textContent).toContain(
     "Advisor 꺼짐",
   )
@@ -67,7 +69,13 @@ test("R11-AC5 기록된 설정은 현재 연결에서만 명시적으로 조회�
   }
   const recordedRoles = vi
     .fn()
-    .mockResolvedValueOnce({ ok: true, data: { global: { ...empty, smol }, project: empty } })
+    .mockResolvedValueOnce({
+      ok: true,
+      data: {
+        global: { ...empty, smol, slow: smol, plan: "unavailable" },
+        project: { ...empty, slow: "unavailable" },
+      },
+    })
     .mockResolvedValueOnce({
       ok: false,
       error: { code: "conflict", messageKey: "private-sentinel" },
@@ -83,6 +91,9 @@ test("R11-AC5 기록된 설정은 현재 연결에서만 명시적으로 조회�
   const table = await screen.findByRole("table", { name: "기록된 설정" })
   expect(table.textContent).toContain("local/trusted:low")
   expect(table.textContent).toContain("확인 필요")
+  expect(screen.getAllByRole("cell", { name: "사용 불가" })).toHaveLength(2)
+  expect(screen.getAllByRole("cell", { description: "기록 기준 예상" })).toHaveLength(1)
+  expect(screen.queryByText("프로젝트 값 우선")).toBeNull()
   expect(table.textContent).not.toMatch(/병합|활성 모델/)
   const next = { ...key, generation: crypto.randomUUID() }
   view.rerender(<Catalog ko session={next} />)

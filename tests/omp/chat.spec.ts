@@ -16,14 +16,24 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
   const project = join(workspace, ".omp", "config.yml")
   const global = JSON.stringify({
     mcp: { shared: false },
-    modelRoles: { default: "vllm/alpha", smol: "vllm/gamma:low", [secret]: "vllm/alpha" },
+    modelRoles: {
+      default: "vllm/alpha",
+      smol: "vllm/gamma:low",
+      slow: "vllm/alpha",
+      advisor: "vllm/absent",
+      [secret]: "vllm/alpha",
+    },
   })
-  const local = JSON.stringify({ modelRoles: { plan: "vllm/gamma:low" } })
+  const local = JSON.stringify({
+    modelRoles: { slow: "vllm/gamma", plan: "vllm/gamma:low", advisor: "vllm/alpha:low" },
+  })
   await mkdir(join(workspace, ".omp"), { recursive: true })
   await writeFile(source, global)
   await writeFile(project, local)
   const app = await launch("ko", ompEnv, 1.5)
   const page = await connect(app, workspace)
+  const main = await app.browserWindow(page)
+  await main.evaluate((w) => w.setContentSize(1536, 960))
   await button(page, "Local 세션 시작").click()
   const input = page.getByRole("textbox", { name: "메시지", exact: true })
   await expect(input).toBeEditable({ timeout: 12000 })
@@ -32,7 +42,7 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
   await button(page, "제공자·모델").click()
   const dialog = page.getByRole("dialog", { name: "설정", exact: true })
   await expect(dialog).toBeVisible()
-  await page.screenshot({ path: info.outputPath("role-settings.png") })
+  await dialog.screenshot({ path: info.outputPath("role-settings.png") })
   const load = button(page, "역할 설정 확인")
   await load.click({ timeout: 4500 })
   const table = dialog.getByRole("table", { name: "기록된 설정" })
@@ -50,11 +60,28 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
     "vllm/gamma:low",
   ])
   await expect(table.getByRole("row")).toHaveCount(6)
+  const slow = table.getByRole("row", { name: /Slow/ }).getByRole("cell")
+  await expect(slow.first()).toHaveAccessibleName("vllm/alpha 프로젝트 값 우선")
+  await expect(slow.last()).toHaveText("vllm/gamma")
+  await expect(slow.last()).toHaveAccessibleDescription("기록 기준 예상")
+  await expect(table.getByRole("row", { name: /Advisor/ }).getByRole("cell")).toHaveText([
+    "사용 불가",
+    "확인 필요",
+  ])
+  await expect(dialog).not.toContainText(/vllm\/(?:absent|alpha:low)/)
   await expect(
     table.getByRole("row", { name: /Plan/ }).getByRole("cell").last(),
   ).toHaveAccessibleDescription("기록 기준 예상")
   await expect(dialog).not.toContainText(secret)
-  await page.screenshot({ path: info.outputPath("role-layers.png") })
+  await expect(load).toBeFocused()
+  await page.keyboard.press("Shift+Tab")
+  await expect(button(page, "목록 조회")).toBeFocused()
+  await page.keyboard.press("Tab")
+  await expect(load).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(table).toBeVisible()
+  await expect(load).toBeFocused()
+  await dialog.screenshot({ path: info.outputPath("role-layers.png") })
   await page.keyboard.press("Escape")
   await expect(input).toHaveValue("기존 초안 유지")
   expect(chat.calls).toHaveLength(0)
@@ -63,7 +90,6 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
   await page.keyboard.press("Control+Comma")
   await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
   await page.getByRole("combobox", { name: "언어" }).selectOption("en")
-  const main = await app.browserWindow(page)
   await main.evaluate((w) => w.setSize(640, 440))
   await main.dispose()
   await button(page, "Providers & models").click()
@@ -71,6 +97,11 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
   await button(page, "Check role settings").click()
   const en = page.getByRole("table", { name: "Recorded settings" })
   await expect(en.getByRole("columnheader")).toHaveText(["Role", "Global", "Project"])
+  await expect(en.getByRole("cell", { name: /Overridden by project/ })).toHaveCount(1)
+  await expect(en.getByRole("row", { name: /Advisor/ }).getByRole("cell")).toHaveText([
+    "Unavailable",
+    "Check setting",
+  ])
   await expect(
     en
       .getByRole("row", { name: /Default/ })
@@ -83,7 +114,15 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
   await en.getByRole("row", { name: /Advisor/ }).scrollIntoViewIfNeeded()
   await expect(en.getByRole("row", { name: /Advisor/ })).toBeInViewport({ ratio: 1 })
   expect(await en.evaluate((t) => t.scrollWidth <= t.clientWidth + 1)).toBe(true)
-  await page.screenshot({ path: info.outputPath("role-small-dark.png") })
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true })
+  await settings.screenshot({ path: info.outputPath("role-small-dark.png") })
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+  await settings.screenshot({ path: info.outputPath("role-contrast.png") })
+  await page.keyboard.press("Escape")
+  await expect(settings).not.toBeVisible()
+  expect(chat.calls).toHaveLength(0)
+  expect(await readFile(source, "utf8")).toBe(global)
+  expect(await readFile(project, "utf8")).toBe(local)
 })
 test("R04-AC1·4·5 실제 한글 조각, 접수와 완료, 실행 전 선택과 원본 설정 유지", async ({
   launch,

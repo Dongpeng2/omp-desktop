@@ -242,6 +242,7 @@ const roles = ["default", "smol", "slow", "plan", "advisor"] as const
 function roleValue(role: RecordedRoles["global"]["default"], ko: boolean) {
   if (role === "unset") return ko ? "미지정" : "Unset"
   if (role === "unknown") return ko ? "확인 필요" : "Check setting"
+  if (role === "unavailable") return ko ? "사용 불가" : "Unavailable"
   return `${role.provider}/${role.id}${role.thinking ? `:${role.thinking}` : ""}`
 }
 function RecordedSettings({ ko, session }: { ko: boolean; session: SessionKey }) {
@@ -290,7 +291,7 @@ function RecordedSettings({ ko, session }: { ko: boolean; session: SessionKey })
               {roles.map((name) => {
                 const global = state.global[name]
                 const project = state.project[name]
-                const known = global !== "unknown" && project !== "unknown"
+                const preferProject = global !== "unknown" && typeof project === "object"
                 return (
                   <tr key={name}>
                     <th scope="row">
@@ -299,12 +300,17 @@ function RecordedSettings({ ko, session }: { ko: boolean; session: SessionKey })
                     </th>
                     <td
                       aria-describedby={
-                        known && project === "unset" && global !== "unset" ? expected : undefined
+                        project === "unset" && typeof global === "object" ? expected : undefined
                       }
                     >
                       {roleValue(global, ko)}
+                      {preferProject && global !== "unset" && (
+                        <div className="hint">
+                          {ko ? "프로젝트 값 우선" : "Overridden by project"}
+                        </div>
+                      )}
                     </td>
-                    <td aria-describedby={known && project !== "unset" ? expected : undefined}>
+                    <td aria-describedby={preferProject ? expected : undefined}>
                       {roleValue(project, ko)}
                     </td>
                   </tr>
