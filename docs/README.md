@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태: v1.0 요구사항 확정, 제품 구현 전.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거다. 앱, 빌드, CI, 실제 Provider와 Windows GUI 검증은 아직 없다.
+**현재 상태: T01 진행 중.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거로, 제품 인수 결과가 아니다.
 
-**다음 행동**: [새 세션 시작 프롬프트](development/start.md)를 저장소 루트에서 사용한다. [자율 개발 규칙](development/autonomous-development.md)과 [작업 추적표](development/task-tracker.md)에서 재개 지점을 확인한다. 첫 작업은 T01이다. [최근 작업 기록](work-log/2026-12-14.md)
+**다음 행동**: [자율 개발 규칙](development/autonomous-development.md)과 [작업 추적표](development/task-tracker.md)에서 T01의 검증 지점을 확인한다. [최근 작업 기록](work-log/2026-12-14.md#t01-시작) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
