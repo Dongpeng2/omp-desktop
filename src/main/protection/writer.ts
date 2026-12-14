@@ -145,7 +145,7 @@ async function source(ctx: Context, owner: Write["actor"], targets: Target[], in
     check(binding.state === "completed" || binding.state === "interrupted")
     if (owner.kind === "restore") check(owner.sourceId === checkpointId)
   }
-  let verifyCreation: (() => void) | undefined
+  let verifyPredecessor: (() => void) | undefined
   for (const { relativePath, parentIdentity, before } of targets) {
     const parent = relativePath.slice(0, relativePath.lastIndexOf("/") + 1)
     check(
@@ -172,28 +172,33 @@ async function source(ctx: Context, owner: Write["actor"], targets: Target[], in
       )
       if (original.file.exists)
         check((await ctx.objects.get(original.file.sha256)).length === original.file.size)
-    } else if (owner.kind === "ai-write" && before.exists) {
+    }
+    if (owner.kind === "ai-write") {
+      // 새 해시를 알아도 다른 작업이 쓴 파일의 소유권까지 얻는 것은 아니다.
       const previous =
-        ctx.db.prepare(`SELECT observedRef FROM mutations WHERE sessionId=? AND workspaceId=?
-        AND runId=? AND generation=? AND checkpointId=? AND kind='ai-write' AND state='completed'
-        AND relativePath=? AND rootIdentity=? AND parentIdentity=? AND stagedIdentity=? ORDER BY rowid DESC LIMIT 1`)
-      const receipt = () =>
-        previous.get(
-          ctx.sessionId,
-          ctx.workspaceId,
-          owner.runId,
-          ctx.generation,
-          checkpointId,
-          relativePath,
-          ctx.root.identity,
-          parentIdentity,
-          before.identity,
-        )?.observedRef
-      const ref = receipt()
-      if (typeof ref !== "string") throw new DesktopError("conflict")
-      const prior = await readRef(ctx, ref, fileRef)
-      check(prior.exists && prior.identity === before.identity)
-      verifyCreation = () => check(receipt() === ref)
+        ctx.db.prepare(`SELECT id,sessionId,workspaceId,runId,generation,checkpointId,kind,parentIdentity,relativePath,observedRef
+        FROM mutations WHERE rootIdentity=? AND relativePath=? COLLATE NOCASE AND state='completed'
+        AND (runId=? OR createdAt >= (SELECT createdAt FROM checkpoints WHERE id=?))
+        ORDER BY rowid DESC LIMIT 1`)
+      const receipt = () => previous.get(ctx.root.identity, relativePath, owner.runId, checkpointId)
+      const row = receipt()
+      let baseline = original?.file ?? { exists: false }
+      if (row) {
+        check(
+          row.sessionId === ctx.sessionId &&
+            row.workspaceId === ctx.workspaceId &&
+            row.runId === owner.runId &&
+            row.generation === ctx.generation &&
+            row.checkpointId === checkpointId &&
+            row.kind === "ai-write" &&
+            row.parentIdentity === parentIdentity &&
+            row.relativePath === relativePath &&
+            typeof row.observedRef === "string",
+        )
+        baseline = await readRef(ctx, String(row.observedRef), fileRef)
+      }
+      check(isDeepStrictEqual(before, baseline))
+      verifyPredecessor = () => check(isDeepStrictEqual(receipt(), row))
     }
   }
   const verifyUndo =
@@ -202,7 +207,7 @@ async function source(ctx: Context, owner: Write["actor"], targets: Target[], in
     ref: binding.sourceRef,
     verify() {
       check(isDeepStrictEqual(lookup.get(checkpointId, ctx.sessionId), binding))
-      verifyCreation?.()
+      verifyPredecessor?.()
       verifyUndo?.()
     },
   }

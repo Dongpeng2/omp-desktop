@@ -190,7 +190,28 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     const { ctx, cwd, db, start } = setup()
     const path = join(cwd, "edit")
     writeFileSync(path, "one\nsep1\ntwo\nsep2\nthree\nsep3\nfour\nsep4\nfive")
-    const { id, write, finish } = await start()
+    const { id, write: save, finish } = await start()
+    // 예전 원장에는 외부 편집 뒤에도 같은 실행이 이어진 경우가 있다. 새 AI 쓰기는 이를 거절한다.
+    async function write(file: string, after: Buffer) {
+      const receipt = await save(file, after, {
+        kind: "editor-save",
+        draftId: randomUUID(),
+        revision: 1,
+      })
+      if (!receipt) throw new Error("missing write")
+      const actor = {
+        kind: "ai-write",
+        checkpointId: id,
+        runId: "r",
+        toolCallId: randomUUID(),
+        callId: randomUUID(),
+        argsHash: hash("sha256", after),
+      }
+      db.prepare(
+        `UPDATE mutations SET kind='ai-write',sessionId='s',checkpointId=?,runId='r',toolCallId=?,intent=? WHERE id=?`,
+      ).run(id, actor.toolCallId, JSON.stringify(actor), receipt)
+      return receipt
+    }
     writeFileSync(path, "외부1\nsep1\ntwo\nsep2\nthree\nsep3\nfour\nsep4\nfive")
     const first = await write(
       "edit",

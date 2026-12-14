@@ -477,6 +477,78 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       expect(readFileSync(file, "utf8")).toBe("new")
     })
 
+    test.each([
+      "기준 뒤 제자리 편집",
+      "실행 중 새 파일 제자리 편집",
+      "다른 세션이 게시",
+      "에디터가 같은 파일을 교체",
+    ])("AI 쓰기 전 외부 변경값으로 다시 승인할 수 없다: %s", async (which) => {
+      const { ctx, db, cwd, edit, checkpoint } = setup()
+      const path = join(cwd, "target")
+      if (which !== "실행 중 새 파일 제자리 편집") writeFileSync(path, "start")
+      const point = await checkpoint()
+      const make = async (value: string, origin = point): Promise<Write> => ({
+        ...(await edit("target", Buffer.from(value))),
+        actor: {
+          kind: "ai-write",
+          checkpointId: origin.id,
+          runId: origin.runId,
+          toolCallId: randomUUID(),
+          callId: randomUUID(),
+          argsHash: hash("sha256", value),
+        },
+      })
+      if (which === "실행 중 새 파일 제자리 편집") await publish(ctx, [await make("start")])
+      if (which === "다른 세션이 게시") {
+        const other = { ...ctx, sessionId: randomUUID(), generation: randomUUID() }
+        db.prepare("INSERT INTO sessions VALUES (?,?)").run(other.sessionId, ctx.workspaceId)
+        const runId = randomUUID(),
+          id = randomUUID()
+        const next = {
+          ...point,
+          id,
+          runId,
+          sessionId: other.sessionId,
+          generation: other.generation,
+        }
+        db.prepare("INSERT INTO runs(id,sessionId,state,startedAt) VALUES(?,?,'running',2)").run(
+          runId,
+          other.sessionId,
+        )
+        db.prepare("INSERT INTO checkpoints VALUES(?,?,'ready',3,?)").run(
+          id,
+          runId,
+          await saveRef(other, next),
+        )
+        await publish(other, [await make("other", next)])
+      } else if (which === "에디터가 같은 파일을 교체")
+        await publish(ctx, [await edit("target", Buffer.from("other"))])
+      else writeFileSync(path, "other")
+      await expect(publish(ctx, [await make("overwrite")])).rejects.toThrow("conflict")
+      expect(readFileSync(path, "utf8")).toBe("other")
+      expect(
+        db.prepare("SELECT COUNT(*) AS n FROM mutations WHERE state!='completed'").get(),
+      ).toEqual({ n: 0 })
+    })
+
+    test("같은 AI 실행의 직전 게시만 기준으로 생성·삭제·재생성·덮어쓰기를 이어간다", async () => {
+      const { ctx, edit, checkpoint, cwd } = setup()
+      const { id, runId } = await checkpoint()
+      for (const text of ["first", null, "again", "last"]) {
+        const op = await edit("item", text === null ? null : Buffer.from(text))
+        op.actor = {
+          kind: "ai-write",
+          checkpointId: id,
+          runId,
+          toolCallId: randomUUID(),
+          callId: randomUUID(),
+          argsHash: hash("sha256", text ?? "delete"),
+        }
+        await publish(ctx, [op])
+        if (text === null) expect(existsSync(join(cwd, "item"))).toBe(false)
+        else expect(readFileSync(join(cwd, "item"), "utf8")).toBe(text)
+      }
+    })
     test("체크포인트에 없던 외부 파일은 AI가 덮지 못하고 이 실행이 생성한 파일만 이어서 고친다", async () => {
       const { ctx, db, cwd, edit, checkpoint } = setup()
       const { id, runId } = await checkpoint()
