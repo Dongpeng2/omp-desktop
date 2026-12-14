@@ -15,6 +15,7 @@ R01–R03, R07–R10, R14–R15, R17의 저장 기준이다. 앱 데이터는 Wi
 | `sessions` / `sessionIndex` | `id, workspaceId` / `sessionId UNIQUE, storeKey, ompSessionId, title, pinned, sortOrder, archivedAt?, deletedAt?, lastOpenedAt` — OMP 저장 위치와 ID 조합 `(storeKey, ompSessionId)`은 유일하다. 프로젝트·보관 상태·최근순으로 목록을 찾고 제목과 프로젝트명으로 검색한다. |
 | `githubBindings` | `projectId, host, accountKey, login, remoteName, repositoryKey` — `(projectId, remoteName)`당 하나. 표시 이름이 아닌 인증 주체와 원격을 함께 고정한다. |
 | `runs` | `id, sessionId, state, startedAt, endedAt?, stopReason?` — 실행 의도부터 전체 종료까지 추적한다. 복구용 상태이지 실행 명령이나 승인 내역이 아니다. |
+| `requests` | `id, sessionId, runId, kind, revision, body, anchor, reason?` — 전송 직전 같은 세션·실행에 입력을 한 번만 묶는다. 새 초안과 분리해 원본 저장을 검증할 때까지만 보전하며, 회수·거절·미확정 입력은 사용자가 복구하거나 폐기를 승인하기 전에는 없애지 않는다. |
 | `recovery` | `sessionId, kind(composer/editor), itemKey, revision, baseHash?, body, updatedAt` — `(sessionId, kind, itemKey)`별 최신 초안. 편집기는 작업 루트 기준 상대 경로와 열었을 때의 파일 해시를 쓴다. |
 | `checkpoints` / `changes` | `id, runId, state, createdAt, sourceRef?` / `checkpointId, relativePath, beforeRef, afterRef?, indexBefore, indexAfter?, attribution` — 한 지점에서 경로별 하나. 참조는 복원 가능한 원본과 해시·종류·모드를 식별한다. 파일 부재와 빈 파일을 구별한다. |
 | `restores` / `restoreItems` | `id, checkpointId, state` / `restoreId, relativePath, preRef, preHash, expectedHash, state` — 쓰기 전에 복원 직전 원본 및 기대 결과를 기록한다. 중단 후 현재본이 양쪽 어디에도 맞지 않으면 충돌이다. |

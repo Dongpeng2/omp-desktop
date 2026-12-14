@@ -5,11 +5,13 @@ import type { DatabaseSync } from "node:sqlite"
 import type { BrowserWindow } from "electron"
 import { z } from "zod"
 import { catalogApi } from "../shared/catalog"
+import type { ModelChoice } from "../shared/chat"
 import type { ApprovalMode, Project } from "../shared/runtime"
 import { type Offer, type RuntimeStatus, runtimeApi } from "../shared/runtime-api"
 import { choose, confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import { readCatalog, readModels } from "./omp/catalog"
+import { chatPolicy } from "./omp/chat-policy"
 import {
   assertUnchanged,
   discover,
@@ -24,9 +26,11 @@ import {
 } from "./omp/install"
 import { readProfile } from "./omp/profile"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
+import { inspectRoot } from "./paths"
 import type { Sessions } from "./sessions"
 
 type Candidate = RuntimeStatus["candidates"][number]
+type ChatAccess = { check(): void; paths: readonly string[]; initial?: ModelChoice }
 type Verification = Pick<NonNullable<RuntimeStatus["current"]>, "protocol" | "management">
 const state = z.object({
   sessionId: z.string().min(1),
@@ -46,6 +50,15 @@ const restricted = [
   "--no-rules",
 ]
 const inspectionModel = "openai/gpt-5.2"
+
+// 프로필 경로·설정 외에 readProfile이 허용하는 실행 옵션만 대조한다.
+const launchSettings = [
+  "PI_NO_TITLE",
+  "PI_NO_PTY",
+  "PI_NATIVES_DIR",
+  "OMP_DAEMON_DIR",
+  "OMP_DAEMON_IDLE_GRACE_MS",
+]
 
 function installationFields(
   ko: boolean,
@@ -164,6 +177,7 @@ export class Runtime {
     handle(runtimeApi.inspect, () => this.exclusive(() => this.inspect()))
     handle(runtimeApi.select, ({ candidateId }) =>
       this.exclusive(async () => {
+        this.sessions?.requireIdle()
         const previous = candidateId && this.verified.get(candidateId)
         if (candidateId && !previous) throw new DesktopError("stale")
         let exe: Executable
@@ -250,6 +264,7 @@ export class Runtime {
   }
 
   private async inspect() {
+    this.sessions?.requireIdle()
     await this.release()
     const stored = this.db
       ?.prepare("SELECT runtimePath, runtimeIdentity FROM appState WHERE id=1")
@@ -301,32 +316,84 @@ export class Runtime {
     cwd: string,
     mode: ApprovalMode,
     args: string[],
-    onExit?: (rpc: Rpc) => void,
+    session?: { onExit: (rpc: Rpc) => void; onFrame: (frame: Frame) => void },
   ) {
-    const { fingerprint, agent } = checkedProfile(cwd)
+    const { fingerprint, agent, defaultModel, chatSafe, watched } = checkedProfile(cwd)
     this.checkPath(exe)
+    const selected = this.selected
+    const policy =
+      session && chatSafe && exe.version === "19.6.0" && selected?.protocol === 2
+        ? chatPolicy(this.userData)
+        : undefined
+    const workspace = policy && inspectRoot(cwd)
+    const environment = policy && launchSettings.map((name) => process.env[name])
+    if (policy) args.push(...policy.args)
     let started: Rpc | undefined
-    const rpc = await Rpc.start(exe.path, cwd, mode, guardFrame, {
-      args,
-      onExit: () => {
-        if (started && this.connections.delete(started)) onExit?.(started)
+    const rpc = await Rpc.start(
+      exe.path,
+      cwd,
+      mode,
+      (frame) => {
+        guardFrame(frame)
+        session?.onFrame(frame)
       },
-    })
+      {
+        args,
+        onExit: () => {
+          if (started && this.connections.delete(started)) session?.onExit(started)
+        },
+      },
+    )
     started = rpc
     this.connections.add(rpc)
     try {
-      this.checkPath(exe)
-      if (checkedProfile(cwd).fingerprint !== fingerprint) throw new DesktopError("conflict")
-      return { rpc, fingerprint, agent }
+      const check = () => {
+        if (session && this.selected !== selected) throw new DesktopError("stale")
+        if (!this.connections.has(rpc)) throw new DesktopError("disconnected")
+        this.checkPath(exe)
+        if (workspace && inspectRoot(cwd).identity !== workspace.identity)
+          throw new DesktopError("conflict")
+        const current = checkedProfile(cwd)
+        if (policy && !current.chatSafe) throw new DesktopError("profile")
+        if (
+          current.fingerprint !== fingerprint ||
+          (environment && launchSettings.some((name, i) => process.env[name] !== environment[i]))
+        )
+          throw new DesktopError("conflict")
+        policy?.check()
+      }
+      check()
+      let chat: ChatAccess | undefined
+      if (policy && rpc.protocol === 2) {
+        const slash = defaultModel?.indexOf("/") ?? -1
+        chat = {
+          check,
+          paths: [cwd, exe.path, policy.file, ...watched],
+          initial:
+            defaultModel && slash > 0 && !defaultModel.includes(":")
+              ? { provider: defaultModel.slice(0, slash), id: defaultModel.slice(slash + 1) }
+              : undefined,
+        }
+      }
+      return { rpc, fingerprint, agent, chat }
     } catch (error) {
       await this.finish(rpc)
       throw error
     }
   }
 
-  async startSession(cwd: string, mode: ApprovalMode, seed: string, onExit: (rpc: Rpc) => void) {
+  async startSession(
+    cwd: string,
+    mode: ApprovalMode,
+    seed: string,
+    onExit: (rpc: Rpc) => void,
+    onFrame: (frame: Frame) => void,
+  ) {
     if (!this.selected || this.state !== "ready") throw new DesktopError("disconnected")
-    return this.start(this.selected.exe, cwd, mode, [...restricted, "--session-id", seed], onExit)
+    return this.start(this.selected.exe, cwd, mode, [...restricted, "--session-id", seed], {
+      onExit,
+      onFrame,
+    })
   }
 
   async observe<T>(
@@ -403,6 +470,7 @@ export class Runtime {
   }
 
   private async activate(exe: Executable) {
+    this.sessions?.requireIdle()
     const verified = await this.verify(exe).catch((error) => {
       if (!this.selected) {
         const code = error instanceof Error && "code" in error && error.code
@@ -425,6 +493,7 @@ export class Runtime {
   }
 
   private async apply(releaseId: string) {
+    this.sessions?.requireIdle()
     const pending = this.pending
     this.pending = undefined
     if (
@@ -482,6 +551,7 @@ export class Runtime {
     if (next.version !== offer.version) throw new DesktopError("conflict")
     if (!updating || previous?.source !== "existing") return this.activate(next)
     await this.verify(next)
+    this.sessions?.requireIdle()
     this.checkPath(previous)
     const rollback = await replace(previous, next)
     try {

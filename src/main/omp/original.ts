@@ -35,7 +35,7 @@ const session = z.object({
   additionalDirectories: z.tuple([]).optional(),
 })
 
-function check(condition: unknown): asserts condition {
+export function check(condition: unknown): asserts condition {
   if (!condition) throw new RpcError("conflict")
 }
 
@@ -46,7 +46,7 @@ const locator = z.strictObject({
 })
 const switched = z.object({ cancelled: z.literal(false) })
 
-function parseRow(data: Uint8Array | string): unknown {
+export function parseRow(data: Uint8Array | string): unknown {
   try {
     return JSON.parse(
       typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: true }).decode(data),
@@ -99,7 +99,20 @@ function metadata(file: string) {
   }
 }
 
-async function original(file: string, id: string, cwd: string, parent: string, expected?: string) {
+function requireLocation(file: string, agent?: string) {
+  if (!agent || dirname(dirname(file)) !== join(agent, "sessions")) throw new RpcError("denied")
+}
+
+type Inspect = (handle: FileHandle, size: bigint) => Promise<void>
+
+async function original(
+  file: string,
+  id: string,
+  cwd: string,
+  parent: string,
+  expected?: string,
+  inspect?: Inspect,
+) {
   check(store(file, id) === parent)
   const before = metadata(file)
   if (!before) throw new RpcError("notFound")
@@ -120,9 +133,16 @@ async function original(file: string, id: string, cwd: string, parent: string, e
           before.ino === stat.ino,
       )
       const title = await readTitle(handle, id, cwd)
+      if (inspect) await inspect(handle, stat.size)
       check(store(file, id) === parent)
       const actual = metadata(file)
       check(actual && actual.dev === stat.dev && actual.ino === stat.ino && actual.nlink === 1n)
+      if (inspect)
+        check(
+          actual.size === stat.size &&
+            actual.mtimeNs === stat.mtimeNs &&
+            actual.ctimeNs === stat.ctimeNs,
+        )
       return { storeKey, ompSessionId: id, title }
     } finally {
       await handle.close()
@@ -133,6 +153,21 @@ async function original(file: string, id: string, cwd: string, parent: string, e
   }
 }
 
+export async function readOriginal(saved: Original, cwd: string, agent: string, inspect: Inspect) {
+  const target = locator.safeParse(parseRow(saved.storeKey)).data
+  check(target)
+  requireLocation(target.file, agent)
+  const actual = await original(
+    target.file,
+    saved.ompSessionId,
+    cwd,
+    target.parent,
+    saved.storeKey,
+    inspect,
+  )
+  check(actual.title === saved.title)
+}
+
 export class SessionSource {
   constructor(
     private readonly rpc: Pick<Rpc, "request">,
@@ -140,11 +175,6 @@ export class SessionSource {
     private readonly seed: string,
     private readonly agent?: string,
   ) {}
-
-  private requireLocation(file: string) {
-    if (!this.agent || dirname(dirname(file)) !== join(this.agent, "sessions"))
-      throw new RpcError("denied")
-  }
 
   private async state() {
     const { data } = state.safeParse(await this.rpc.request("get_state"))
@@ -156,7 +186,7 @@ export class SessionSource {
     const current = await this.state()
     const target = locator.safeParse(parseRow(saved.storeKey)).data
     check(target && current.sessionId === saved.ompSessionId && current.sessionFile === target.file)
-    this.requireLocation(target.file)
+    requireLocation(target.file, this.agent)
     const confirmed = await original(
       target.file,
       current.sessionId,
@@ -177,7 +207,7 @@ export class SessionSource {
     const initial = await this.state()
     check(initial.sessionId === this.seed && !initial.messageCount && !initial.sessionName)
     const file = initial.sessionFile
-    this.requireLocation(file)
+    requireLocation(file, this.agent)
     const parent = store(file, this.seed)
     check(!metadata(file))
     if (saved) {

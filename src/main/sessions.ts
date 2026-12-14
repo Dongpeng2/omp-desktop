@@ -1,32 +1,239 @@
 import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import type { BrowserWindow } from "electron"
-import { type Edit, type Scope, type Snapshot, sessionApi, type Workspace } from "../shared/session"
+import { chatApi, type Send, type SessionKey } from "../shared/chat"
+import type { ApprovalMode } from "../shared/runtime"
+import {
+  type Edit,
+  type Page,
+  type Scope,
+  type Snapshot,
+  sessionApi,
+  type Workspace,
+} from "../shared/session"
+import { Chat } from "./chat"
 import { confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import { history } from "./omp/history"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
-import { type Rpc, RpcError } from "./omp/rpc"
+import { type Frame, type Rpc, RpcError } from "./omp/rpc"
 import type { Projects } from "./projects"
+import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
 import { Worktrees } from "./worktrees"
 
 type Location = Pick<Workspace, "projectId" | "workspaceId">
-type Connection = {
-  rpc: Rpc
+type Connection = Awaited<ReturnType<Runtime["startSession"]>> & {
+  mode: ApprovalMode
+  listen(handler: (frame: Frame) => void): void
   source: SessionSource
   workspace: Workspace
   original: Awaited<ReturnType<SessionSource["open"]>>
-  fingerprint: string
 }
-type Active = Connection & Scope & { generation: string; cursor?: string }
+type Active = Connection & SessionKey & { cursor?: string; control: Chat; page: Page }
+
+function sessionName(title: string, ko: boolean) {
+  return title || (ko ? "새 세션" : "New session")
+}
 
 export class Sessions {
   private readonly index: SessionIndex
   private readonly trees: Worktrees
   private current?: Active
+  private readonly openSessions = new Map<string, Active>()
+  private readonly requests: Requests
+  private readonly blocked = new Set<string>()
+  private readonly sending = new Set<string>()
+  private closing = false
+  private pendingFlush?: { id: string; done: (ok: boolean) => void }
+  private opened = false
+  get needsFlush() {
+    return this.opened
+  }
+
+  requireIdle(projectId?: string) {
+    for (const item of this.openSessions.values()) {
+      if ((!projectId || item.projectId === projectId) && item.control.busy)
+        throw new DesktopError("busy")
+    }
+  }
+
+  deselect() {
+    this.current = undefined
+  }
+
+  private require(s: SessionKey) {
+    const link = this.openSessions.get(s.sessionId)
+    if (
+      !link ||
+      s.projectId !== link.projectId ||
+      s.workspaceId !== link.workspaceId ||
+      s.generation !== link.generation
+    )
+      throw new DesktopError("stale")
+    this.trees.require(s.projectId, s.workspaceId)
+    this.saved(s)
+    return link
+  }
+  private async submit(input: Send) {
+    const item = this.require(input)
+    if (input.kind !== "prompt") return item.control.send(input)
+    if (this.sending.has(item.workspaceId)) throw new DesktopError("busy")
+    this.sending.add(item.workspaceId)
+    try {
+      return await item.control.send(input)
+    } finally {
+      this.sending.delete(item.workspaceId)
+    }
+  }
+  private async conflict(key: SessionKey, workspace: Workspace) {
+    const others = () =>
+      Array.from(this.openSessions.values()).filter(
+        (s) =>
+          s.workspaceId === key.workspaceId && s.sessionId !== key.sessionId && s.control.running,
+      )
+    const running = others()
+    if (!running.length) return
+    const ko = this.korean()
+    await confirm(this.win, ko, {
+      title: ko ? "같은 폴더에서 작업을 계속할까요?" : "Continue in the same folder?",
+      fields: [
+        { label: ko ? "작업 위치" : "Workspace", value: workspace.displayPath, code: true },
+        ...running.map((s) => ({
+          label: ko ? "실행 중인 세션" : "Running session",
+          value: sessionName(s.original.title, ko),
+        })),
+        {
+          label: ko ? "새 요청 세션" : "New request",
+          value: sessionName(this.index.require(key).session.title, ko),
+        },
+      ],
+      notice: ko
+        ? "여러 세션이 같은 파일을 변경하면 충돌할 수 있습니다. 가능하면 별도 Worktree에서 시작하세요."
+        : "Sessions may change the same files. Use a separate worktree when possible.",
+      action:
+        workspace.kind === "local"
+          ? ko
+            ? "Local 계속"
+            : "Continue in Local"
+          : ko
+            ? "같은 위치에서 계속"
+            : "Continue here",
+    })
+    if (others().some((s) => !running.includes(s))) throw new DesktopError("stale")
+  }
+
+  private makeChat(key: SessionKey, link: Connection) {
+    const { displayPath } = link.workspace
+    const control = new Chat(key, link, this.requests, {
+      cwd: displayPath,
+      mode: link.mode,
+      check: () => {
+        const current = this.require(key)
+        if (current.rpc !== link.rpc || this.projects.require(key.projectId).mode !== link.mode)
+          throw new DesktopError("stale")
+      },
+      canSend: () => {
+        if (this.closing || this.blocked.has(key.projectId) || this.runtime.active)
+          throw new DesktopError("busy")
+      },
+      sameRoot: () => this.conflict(key, link.workspace),
+      publish: (event) => {
+        if (!this.win.isDestroyed() && !this.win.webContents.isDestroyed())
+          this.win.webContents.send("chat:update", event)
+      },
+      displayed: () => this.current?.generation === key.generation,
+    })
+    link.listen((frame) => control.event(frame))
+    return control
+  }
+
+  private async discard(link: Active, id: string) {
+    const item = this.requests.record(link, id)
+    const ko = this.korean()
+    await confirm(this.win, ko, {
+      title: ko ? "보존한 입력을 폐기할까요?" : "Discard the saved input?",
+      fields: [
+        { label: ko ? "세션" : "Session", value: sessionName(link.original.title, ko) },
+        { label: ko ? "작업 위치" : "Workspace", value: link.workspace.displayPath, code: true },
+        { label: ko ? "입력" : "Input", value: item.body },
+      ],
+      notice: ko
+        ? "이 입력은 복구할 수 없습니다. OMP 대화와 현재 초안은 유지합니다."
+        : "This input cannot be restored. Your OMP history and current draft will be kept.",
+      action: ko ? "폐기" : "Discard",
+      destructive: true,
+    })
+  }
+
+  private async stop(items: Active[]) {
+    for (const item of items) {
+      if (item.control.running) await item.control.stop()
+    }
+  }
+
+  async revoke(projectId: string, ask: (running: string[], recovered: number) => Promise<void>) {
+    if (this.closing || this.blocked.has(projectId)) throw new DesktopError("busy")
+    this.blocked.add(projectId)
+    try {
+      const links = Array.from(this.openSessions.values()).filter((s) => s.projectId === projectId)
+      let recovered = 0
+      for (const item of links) recovered += await item.control.reclaim()
+      await ask(
+        links
+          .filter((s) => s.control.running)
+          .map((s) => sessionName(s.original.title, this.korean())),
+        recovered,
+      )
+      await this.stop(links)
+      await this.release(projectId)
+    } finally {
+      this.blocked.delete(projectId)
+    }
+  }
+
+  async beforeClose() {
+    if (this.closing) throw new DesktopError("busy")
+    this.closing = true
+    try {
+      const id = randomUUID()
+      const { promise, resolve } = Promise.withResolvers<boolean>()
+      this.pendingFlush = { id, done: resolve }
+      const timer = setTimeout(() => resolve(false), 10000)
+      try {
+        this.win.webContents.send("chat:flush", { id })
+        if (!(await promise)) throw new DesktopError("io")
+      } finally {
+        clearTimeout(timer)
+        this.pendingFlush = undefined
+      }
+      const entries = Array.from(this.openSessions.values())
+      const active = entries.filter((s) => s.control.running)
+      if (active.length) {
+        const ko = this.korean()
+        await confirm(this.win, ko, {
+          title: ko ? "작업을 중단하고 종료할까요?" : "Stop active work and quit?",
+          fields: active.map((s) => ({
+            label: sessionName(s.original.title, ko),
+            value: s.workspace.displayPath,
+            code: true,
+          })),
+          notice: ko
+            ? "전송을 멈추고 남은 대기 입력을 회수합니다. 확인하지 못한 요청은 자동으로 다시 보내지 않습니다."
+            : "Stops work and recovers unused queued input. Unconfirmed requests are not resent automatically.",
+          action: ko ? "중단 후 종료" : "Stop and quit",
+          destructive: true,
+        })
+        await this.stop(entries)
+      }
+      await this.release()
+    } catch (error) {
+      this.closing = false
+      throw error
+    }
+  }
 
   constructor(
     private readonly win: BrowserWindow,
@@ -36,12 +243,33 @@ export class Sessions {
     private readonly korean: () => boolean,
   ) {
     this.index = new SessionIndex(db)
+    this.requests = new Requests(db)
     this.trees = new Worktrees(db, projects)
   }
 
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(chatApi.view, (s) => this.require(s).control.view())
+    handle(chatApi.choose, (s) => this.require(s).control.choose(s.model, s.thinking))
+    handle(chatApi.send, (s) => this.submit(s))
+    handle(chatApi.remove, (s) => this.require(s).control.remove(s.runId, s.id))
+    handle(chatApi.stop, (s) => this.require(s).control.stop(s.runId))
+    handle(chatApi.resolve, (s) => {
+      const link = this.require(s)
+      return link.control.resolve(s.id, s.action, s.revision, () => this.discard(link, s.id))
+    })
+    handle(chatApi.flushed, ({ id, ok }) => {
+      if (!this.pendingFlush || this.pendingFlush.id !== id) throw new DesktopError("stale")
+      this.pendingFlush.done(ok)
+      return null
+    })
     handle(sessionApi.list, ({ projectId, folder, query }) =>
-      this.index.list(projectId, folder, query),
+      this.index
+        .list(projectId, folder, query)
+        .map((s) =>
+          this.openSessions.get(s.sessionId)?.control.running
+            ? { ...s, state: "running" as const }
+            : s,
+        ),
     )
     handle(sessionApi.create, (w) => this.runtime.exclusive(() => this.open(w)))
     handle(sessionApi.open, (s) => this.runtime.exclusive(() => this.open(s, s)))
@@ -53,18 +281,17 @@ export class Sessions {
     })
     handle(sessionApi.history, (s) =>
       this.runtime.exclusive(async () => {
-        const current = this.current
-        if (
-          !current ||
-          s.generation !== current.generation ||
-          s.sessionId !== current.sessionId ||
-          (s.cursor && s.cursor !== current.cursor)
-        )
-          throw new DesktopError("stale")
+        const current = this.require(s)
+        if (s.cursor && s.cursor !== current.cursor) throw new DesktopError("stale")
+        if (current.control.running) {
+          if (!s.cursor) return current.page
+          throw new DesktopError("busy")
+        }
         const saved = this.saved(s)
         await this.check(current, saved)
         const page = await history(current.rpc, s.cursor)
         current.cursor = page.nextCursor
+        if (!s.cursor) current.page = page
         return page
       }),
     )
@@ -126,22 +353,18 @@ export class Sessions {
   }
 
   async release(projectId?: string) {
-    const current = this.current
-    if (current && (!projectId || current.projectId === projectId))
-      await this.runtime.finish(current.rpc)
+    this.requireIdle(projectId)
+    for (const link of this.openSessions.values()) {
+      if (!projectId || link.projectId === projectId) await this.runtime.finish(link.rpc)
+    }
   }
-
   private exited(rpc: Rpc) {
-    if (this.current?.rpc !== rpc) return
-    const { projectId, workspaceId, sessionId, generation } = this.current
-    this.current = undefined
-    if (!this.win.isDestroyed())
-      this.win.webContents.send("session:disconnected", {
-        projectId,
-        workspaceId,
-        sessionId,
-        generation,
-      })
+    const link = Array.from(this.openSessions.values()).find((s) => s.rpc === rpc)
+    if (!link) return
+    link.control.disconnect()
+    this.openSessions.delete(link.sessionId)
+    if (this.current === link) this.current = undefined
+    if (!this.win.isDestroyed()) this.win.webContents.send("session:disconnected", link.control.key)
   }
 
   private saved(s: Scope, restore?: Edit) {
@@ -164,37 +387,51 @@ export class Sessions {
       readProfile(displayPath).fingerprint !== link.fingerprint
     )
       throw new DesktopError("conflict")
-    await checkRestricted(link.rpc)
+    if (!("control" in link && link.control instanceof Chat && link.control.running))
+      await checkRestricted(link.rpc)
     await link.source.verify(saved)
   }
 
   private async connect(w: Location, s?: Scope, restore?: Edit): Promise<Connection> {
     const saved = s && this.saved(s, restore)
     const workspace = this.trees.require(w.projectId, w.workspaceId)
-    if (saved && this.current && this.current.sessionId === s?.sessionId) {
-      const link = this.current
+    const cached = s && this.openSessions.get(s.sessionId)
+    if (saved && cached) {
+      const link = cached
       try {
         await this.check(link, saved)
         return link
       } catch (error) {
-        await this.runtime.finish(link.rpc)
+        if (!link.control.busy) await this.runtime.finish(link.rpc)
         throw error
       }
     }
     const seed = randomUUID()
     const { mode } = this.projects.require(w.projectId)
-    const { rpc, fingerprint, agent } = await this.runtime.startSession(
+    let receive: ((frame: Frame) => void) | undefined
+    const transport = await this.runtime.startSession(
       workspace.displayPath,
       mode,
       seed,
       (rpc) => this.exited(rpc),
+      (frame) => receive?.(frame),
     )
+    const { rpc, agent } = transport
     try {
       await checkRestricted(rpc)
       this.trees.require(w.projectId, w.workspaceId)
       const source = new SessionSource(rpc, workspace.displayPath, seed, agent)
       const original = await source.open(saved)
-      const link = { rpc, source, workspace, original, fingerprint }
+      const link = {
+        ...transport,
+        source,
+        workspace,
+        original,
+        mode,
+        listen: (handler: (frame: Frame) => void) => {
+          receive = handler
+        },
+      }
       await this.check(link, original)
       return link
     } catch (error) {
@@ -204,10 +441,13 @@ export class Sessions {
   }
 
   private async open(w: Location, s?: Scope, restore?: Edit): Promise<Snapshot> {
+    if (this.closing || this.blocked.has(w.projectId)) throw new DesktopError("busy")
+    const existing = s && this.openSessions.get(s.sessionId)
     const link = await this.connect(w, s, restore)
     try {
-      const page = await history(link.rpc)
-      if (this.current && link !== this.current) await this.release()
+      const page = existing?.control.running ? existing.page : await history(link.rpc)
+      const last = this.current
+      if (last && last.rpc !== link.rpc && !last.control.busy) await this.runtime.finish(last.rpc)
       const { projectId, workspaceId } = w
       this.trees.require(projectId, workspaceId)
       await link.source.verify(link.original)
@@ -218,27 +458,34 @@ export class Sessions {
           ? this.index.selected(s, title)
           : this.index.add(projectId, workspaceId, link.original)
       if (!session) throw new DesktopError("stale")
-      const draft = this.index.draft(session)
-      const generation = randomUUID()
-      this.current = {
-        ...link,
+      const key = existing?.control.key ?? {
         projectId,
         workspaceId,
         sessionId: session.sessionId,
-        generation,
-        cursor: page.nextCursor,
+        generation: randomUUID(),
       }
+      const control = existing?.control ?? this.makeChat(key, link)
+      if (!existing)
+        await control.reopen(
+          this.requests
+            .interrupted()
+            .filter((x) => x.sessionId === session.sessionId)
+            .map((x) => x.runId),
+        )
+      this.current = { ...link, ...key, control, page, cursor: page.nextCursor }
+      this.openSessions.set(key.sessionId, this.current)
+      this.opened = true
       return {
-        session,
+        session: { ...session, state: existing?.control.running ? "running" : session.state },
         workspace: link.workspace,
-        generation,
+        generation: key.generation,
         model,
         thinking,
         history: page,
-        draft,
+        draft: this.index.draft(session),
       }
     } finally {
-      if (this.current?.rpc !== link.rpc) await this.runtime.finish(link.rpc)
+      if (!existing && this.current?.rpc !== link.rpc) await this.runtime.finish(link.rpc)
     }
   }
 
@@ -246,9 +493,11 @@ export class Sessions {
     const { session, ompSessionId, storeKey } = this.index.require(e)
     if (session.revision !== e.revision) throw new DesktopError("stale")
     if (e.action === "restore") return { opened: await this.open(e, e, e) }
+    const owned = this.openSessions.get(e.sessionId)
+    if (e.action !== "pin" && owned?.control.busy) throw new DesktopError("busy")
     if (e.action === "rename") {
       const link = await this.connect(e, e)
-      const temporary = link !== this.current
+      const temporary = !owned
       try {
         const title = await link.source.rename(link.original, e.title)
         this.trees.require(e.projectId, e.workspaceId)
@@ -257,13 +506,13 @@ export class Sessions {
         return { session: updated }
       } catch (error) {
         if (this.current === link && !(error instanceof RpcError && error.code === "invalid"))
-          await this.release()
+          await this.runtime.finish(link.rpc)
         throw error
       } finally {
         if (temporary) await this.runtime.finish(link.rpc)
       }
     }
-    if (e.action !== "pin" && this.current?.sessionId === e.sessionId) await this.release()
+    if (e.action !== "pin" && owned) await this.runtime.finish(owned.rpc)
     if (e.action === "purge") {
       this.index.checkPurge(e, e.revision)
       const ko = this.korean()
@@ -278,7 +527,7 @@ export class Sessions {
         fields: [
           {
             label: ko ? "세션 이름" : "Session name",
-            value: session.title || (ko ? "새 세션" : "New session"),
+            value: sessionName(session.title, ko),
           },
           { label: ko ? "작업 경로" : "Workspace path", value: path, code: true },
           { label: ko ? "세션 ID" : "Session ID", value: e.sessionId, code: true },

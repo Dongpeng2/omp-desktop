@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { type RefObject, useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import { type ErrorCode, errorCode } from "../shared/ipc"
 import type { Edit, Folder, Scope, Session, Snapshot, Workspace } from "../shared/session"
 import type { ProjectControls } from "./ProjectControls"
 
 type Api = Window["desktop"]["session"]
 type Result<T> = { ok: true; data: T } | { ok: false; error: { code: ErrorCode } }
-async function value<T>(response: Promise<Result<T>>) {
+export async function value<T>(response: Promise<Result<T>>) {
   const reply = await response
   if (!reply.ok) throw new Error(reply.error.code)
   return reply.data
 }
-function failure(reason: unknown): ErrorCode {
+export function failure(reason: unknown): ErrorCode {
   return (reason instanceof Error && errorCode.safeParse(reason.message).data) || "disconnected"
 }
 
@@ -65,7 +65,11 @@ export const explanations: Record<ErrorCode, [string, string]> = {
 function scope({ projectId, workspaceId, sessionId }: Scope): Scope {
   return { projectId, workspaceId, sessionId }
 }
-export function useSessions(ko: boolean, projects: ProjectControls) {
+export function useSessions(
+  ko: boolean,
+  projects: ProjectControls,
+  flush: RefObject<(() => Promise<unknown>) | null>,
+) {
   const api = window.desktop.session
   const { current, selection } = projects
   const [filter, setFilter] = useState<{ folder: Folder; query: string }>({
@@ -93,7 +97,40 @@ export function useSessions(ko: boolean, projects: ProjectControls) {
     data: Extract<Awaited<ReturnType<Api["status"]>>, { ok: true }>["data"]
   }>()
   const requested = useRef(0)
-  useEffect(() => api.onDisconnect(({ generation }) => setLost(generation)), [api])
+  const disconnect = useEffectEvent((generation: string) => {
+    if (generation === snapshot?.generation) setLost(generation)
+  })
+  useEffect(() => api.onDisconnect(({ generation }) => disconnect(generation)), [api])
+  useEffect(
+    () =>
+      window.desktop.chat.onUpdate((event) => {
+        if (event.type !== "summary") return
+        setItems((current) =>
+          current.map((item) =>
+            item.sessionId === event.sessionId &&
+            item.projectId === event.projectId &&
+            item.workspaceId === event.workspaceId
+              ? { ...item, state: event.state }
+              : item,
+          ),
+        )
+      }),
+    [],
+  )
+  useEffect(
+    () =>
+      window.desktop.chat.onFlush(async ({ id }) => {
+        let ok = false
+        try {
+          await flush.current?.()
+          ok = true
+        } catch (reason) {
+          setProblem(failure(reason))
+        }
+        await window.desktop.chat.flushed({ id, ok })
+      }),
+    [flush],
+  )
   const refreshStatus = useCallback(() => {
     if (!projectId || !workspaceId) return
     const sequence = ++requested.current
@@ -135,6 +172,7 @@ export function useSessions(ko: boolean, projects: ProjectControls) {
     setPending(true)
     setProblem(undefined)
     try {
+      await flush.current?.()
       const opened = await operation()
       if (opened) {
         setFilter({ folder: "active", query: "" })
@@ -187,6 +225,7 @@ export function useSessions(ko: boolean, projects: ProjectControls) {
       setFilter({ folder, query: "" })
     },
     active,
+    connected: active !== undefined && active.generation !== lost,
     create,
     worktree,
     edit,

@@ -7,11 +7,21 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react"
-import { lazy, Suspense, useEffect, useState } from "react"
-import type { Project } from "../shared/runtime"
+import {
+  lazy,
+  type RefObject,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react"
+import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
+import { Composer } from "./Composer"
 import { sessionTitle } from "./SessionList"
-import type { SessionControls } from "./useSessions"
+import { useChat } from "./useChat"
+import { explanations, type SessionControls } from "./useSessions"
 import "./project.css"
 
 const Timeline = lazy(() => import("./Timeline").then(({ Timeline }) => ({ default: Timeline })))
@@ -215,44 +225,96 @@ export function NewSession({
   )
 }
 
-export function SessionView({ ko, active }: { ko: boolean; active: Snapshot }) {
-  const { session, model, thinking, workspace, history, generation } = active
+export function SessionView({
+  ko,
+  active,
+  mode,
+  onPermission,
+  connected,
+  flush,
+}: {
+  ko: boolean
+  active: Snapshot
+  mode: ApprovalMode
+  onPermission: (mode: ApprovalMode) => void
+  connected: boolean
+  flush: RefObject<(() => Promise<unknown>) | null>
+}) {
+  const { session, workspace, history, generation } = active
+  const { controls, draft, problem } = useChat(active, mode, connected)
+  const issue = draft.error ? { action: "draft" as const, code: draft.error } : problem
+  const stage =
+    issue &&
+    {
+      draft: ko ? "초안 저장 실패" : "Draft not saved",
+      send: ko ? "전송 미확인" : "Delivery unconfirmed",
+      choose: ko ? "모델·추론 변경 실패" : "Model or reasoning change failed",
+      stop: ko ? "중단 미확인" : "Stop unconfirmed",
+      remove: ko ? "대기 제거 미확인" : "Removal unconfirmed",
+      take: ko ? "입력 복구 실패" : "Could not restore input",
+      discard: ko ? "폐기 미확인" : "Discard unconfirmed",
+    }[issue.action]
+  const { options, chat } = controls
+  const model = options ? undefined : active.model
+  const thinking = options ? undefined : active.thinking
+  useLayoutEffect(() => {
+    flush.current = draft.flush
+    return () => {
+      flush.current = null
+    }
+  }, [flush, draft.flush])
   const [messages, setMessages] = useState(history.messages)
   const [failed, setFailed] = useState(false)
-  const [first, retry] = useState(history)
+  const [attempt, retry] = useState(0)
+  const [reading, setReading] = useState(false)
   const { projectId, workspaceId, sessionId } = session
+  const live = chat.phase === "starting" || chat.phase === "running" || chat.phase === "stopping"
+  const finished = live || chat.phase === "idle" ? undefined : (chat.runId ?? chat.phase)
   useEffect(() => {
+    if (live) return
+    const reload = !!finished || attempt > 0
+    if (!reload && !history.nextCursor) return
     let current = true
     async function load() {
-      if (!first.nextCursor) return
-      let cursor = first.nextCursor
-      const rows = first.messages.slice()
       const owner = { projectId, workspaceId, sessionId, generation }
-      setFailed(false)
-      while (current && cursor) {
-        let next = await window.desktop.session.history({ ...owner, cursor })
+      const rows = reload ? [] : history.messages.slice()
+      let cursor = reload ? undefined : history.nextCursor
+      do {
+        const next = await window.desktop.session.history(cursor ? { ...owner, cursor } : owner)
         if (!current) return
-        if (!next.ok && next.error.code === "stale") {
-          next = await window.desktop.session.history(owner)
-          if (!current) return
-          rows.length = 0
-        }
         if (!next.ok) {
+          if (cursor && next.error.code === "stale") {
+            rows.length = 0
+            cursor = undefined
+            continue
+          }
           setFailed(true)
           return
         }
         rows.push(...next.data.messages)
-        cursor = next.data.nextCursor ?? ""
-      }
-      if (current) setMessages(rows)
+        cursor = next.data.nextCursor
+        if (!cursor) break
+      } while (current)
+      setMessages(rows)
     }
-    void load().catch(() => {
-      if (current) setFailed(true)
-    })
+    setFailed(false)
+    setReading(true)
+    void load()
+      .catch(() => {
+        if (current) setFailed(true)
+      })
+      .finally(() => {
+        if (current) setReading(false)
+      })
     return () => {
       current = false
     }
-  }, [first, generation, sessionId, workspaceId, projectId])
+  }, [history, generation, sessionId, workspaceId, projectId, finished, attempt, live])
+  const turns = useMemo(
+    () => (live && chat.messages.length ? messages.concat(chat.messages) : messages),
+    [messages, live, chat.messages],
+  )
+  const stream = live ? chat.stream : undefined
   const loading = ko ? "대화 이력을 읽는 중" : "Reading conversation history"
   const title = sessionTitle(session, ko)
   const modelId = model && `${model.provider}/${model.id}`
@@ -277,23 +339,54 @@ export function SessionView({ ko, active }: { ko: boolean; active: Snapshot }) {
             </span>
           )}
         </div>
-        {failed && (
-          <button type="button" onClick={() => retry({ ...history })}>
+        {issue && (
+          <p className="feedback select-text" role="alert">
+            {issue.action === "send" && issue.code === "denied"
+              ? ko
+                ? "전송 거절 · 일반 텍스트인지, 프로젝트 권한이 있는지 확인하세요."
+                : "Send denied · Use plain text and check project permissions."
+              : `${stage} · ${
+                  issue.code === "unsupported" || issue.code === "invalid"
+                    ? ko
+                      ? "입력과 첨부, 모델 및 추론 수준을 확인하세요."
+                      : "Check the input, attachments, model and reasoning level."
+                    : explanations[issue.code][ko ? 0 : 1]
+                }`}
+          </p>
+        )}
+        {failed && !live && (
+          <button type="button" onClick={() => retry((value) => value + 1)}>
             <History />
             {ko ? "작업 후 이력 다시 읽기" : "Retry history after the task"}
           </button>
         )}
       </div>
-      {messages.length ? (
+      {turns.length || stream !== undefined ? (
         <Suspense fallback={<p>{loading}</p>}>
-          <Timeline ko={ko} sessionId={session.sessionId} messages={messages} />
+          <Timeline ko={ko} sessionId={session.sessionId} messages={turns} stream={stream} />
         </Suspense>
       ) : (
         <div className="grid place-content-center justify-items-center gap-2 text-(--muted)">
           <MessagesSquare />
-          {history.nextCursor ? loading : ko ? "저장된 대화가 없습니다." : "No saved messages."}
+          {reading && !live
+            ? loading
+            : failed
+              ? ko
+                ? "이력 읽기 실패"
+                : "History unavailable"
+              : ko
+                ? "저장된 대화가 없습니다."
+                : "No saved messages."}
         </div>
       )}
+      <Composer
+        ko={ko}
+        {...controls}
+        pending={controls.pending || (!!finished && reading)}
+        mode={mode}
+        onPermission={onPermission}
+        connected={connected}
+      />
     </>
   )
 }

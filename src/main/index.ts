@@ -67,7 +67,7 @@ function createWindow() {
   const handle = bindWindow(win, url, (code, op) => {
     diagnostics.record(
       code,
-      op.startsWith("session:")
+      op.startsWith("session:") || op.startsWith("chat:")
         ? "chat"
         : op.startsWith("project:")
           ? "project"
@@ -81,7 +81,7 @@ function createWindow() {
   const sessions = db && projects ? new Sessions(win, db, projects, runtime, ko) : undefined
   runtime.bind(handle, sessions)
   sessions?.bind(handle)
-  bindProjects(handle, win, db, projects, runtime, ko)
+  bindProjects(handle, win, db, projects, runtime, ko, sessions)
   bindReports(handle, win, diagnostics, runtime, ko)
   win.once("closed", () => db?.close())
   handle(appApi.snapshot, () => preferences.current)
@@ -96,22 +96,31 @@ function createWindow() {
     if (patch.theme) updateFrame()
     return preferences.current
   })
+  let approved = false
+  let closing = false
   win.on("close", (event) => {
-    if (runtime.idle) {
+    if (!approved && (runtime.idle || runtime.pids.length || sessions?.needsFlush)) {
       event.preventDefault()
-      void runtime.idle.then(() => {
-        if (!win.isDestroyed()) win.close()
-      })
-      return
-    }
-    if (runtime.pids.length) {
-      event.preventDefault()
-      void runtime
-        .exclusive(() => runtime.release())
-        .catch(() => diagnostics.record("disconnected", "chat"))
-        .then(() => {
-          if (!win.isDestroyed() && !runtime.pids.length) win.close()
-        })
+      if (closing) return
+      closing = true
+      void (async () => {
+        try {
+          await runtime.idle
+          await runtime.exclusive(async () => {
+            if (sessions) await sessions.beforeClose()
+            else await runtime.release()
+          })
+          if (!win.isDestroyed() && !runtime.pids.length) {
+            approved = true
+            win.close()
+          }
+        } catch (error) {
+          if (!(error instanceof DesktopError && error.code === "cancelled"))
+            diagnostics.record("disconnected", "chat")
+        } finally {
+          closing = false
+        }
+      })()
       return
     }
     const { settings, revision, readOnly } = preferences.current

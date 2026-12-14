@@ -23,9 +23,12 @@ export function bindDialogs(win: BrowserWindow, theme: Owner["theme"]) {
   const owner: Owner = { theme, next: 0, closing: false }
   owners.set(win, owner)
   const cancel = () => owner.pending?.abort()
-  win.on("close", () => {
+  win.on("close", (event) => {
     owner.closing = true
     cancel()
+    queueMicrotask(() => {
+      if (event.defaultPrevented) owner.closing = false
+    })
   })
   win.on("closed", cancel)
   win.on("hide", cancel)

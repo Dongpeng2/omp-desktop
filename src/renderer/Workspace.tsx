@@ -11,7 +11,7 @@ import {
   SquarePen,
   SquareTerminal,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
@@ -44,9 +44,10 @@ export function Workspace({
 }) {
   const { layout, shortcuts } = settings
   const [modal, setModal] = useState<"palette" | SettingsPage | null>(null)
-  const projectState = useProjects(ko)
+  const flush = useRef<(() => Promise<unknown>) | null>(null)
+  const projectState = useProjects(ko, flush)
   const { current, selection } = projectState
-  const sessions = useSessions(ko, projectState)
+  const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
   const newTask = ko ? "새 작업" : "New task"
   const { runtime: setup, catalog, diagnostics } = categoryNames(ko)
@@ -324,7 +325,15 @@ export function Workspace({
             )}
           </div>
           {view ? (
-            <SessionView key={view.generation} ko={ko} active={view} />
+            <SessionView
+              key={view.generation}
+              ko={ko}
+              active={view}
+              connected={sessions.connected}
+              mode={current?.mode ?? "always-ask"}
+              onPermission={projectState.permission}
+              flush={flush}
+            />
           ) : (
             <div className={current ? "welcome project-home" : "welcome"}>
               <h1>
