@@ -1,0 +1,113 @@
+.tool-request[open] {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.tool-request > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.tool-request > footer {
+  display: grid;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+}
+.tool-request .actions {
+  justify-content: flex-end;
+}
+.tool-request .request-scroll {
+  overflow: auto;
+  user-select: text;
+  padding: 16px 20px;
+}
+.tool-request .request-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.tool-request fieldset {
+  min-width: 0;
+}
+.tool-request .request-body h2 {
+  margin-bottom: 4px;
+}
+.tool-request .request-body bdi,
+.tool-request form p {
+  white-space: pre-wrap;
+}
+.tool-request .request-body pre {
+  font: 14px / 1.5 var(--mono);
+  tab-size: 4;
+  overflow: auto;
+  max-height: clamp(96px, 24dvh, 300px);
+  background: var(--input);
+  border-radius: var(--row-radius);
+  padding: 8px 12px;
+}
+.tool-request .request-warning {
+  color: var(--warning);
+}
+.tool-request .request-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.tool-request .request-caption {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 600;
+}
+.tool-request .request-caption .hint {
+  flex: none;
+  font-weight: 400;
+}
+.tool-request .request-body .hint:empty {
+  display: none;
+}
+.tool-request form .feedback {
+  display: block;
+}
+.tool-request [aria-invalid="true"] {
+  border-color: var(--error);
+}
+.tool-request textarea {
+  resize: vertical;
+  max-height: 40dvh;
+}
+.tool-request .request-option {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  gap: 8px;
+  cursor: pointer;
+  border-radius: var(--radius);
+}
+.tool-request .request-option:has(:enabled):hover {
+  background: var(--hover);
+}
+.tool-request .request-option input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  outline-offset: 1px;
+}
+@media (height < 520px) {
+  .tool-request > header,
+  .tool-request > footer {
+    padding-block: 8px;
+  }
+  .tool-request .request-scroll {
+    padding-block: 12px;
+  }
+  .tool-request .request-body {
+    gap: 12px;
+  }
+}
