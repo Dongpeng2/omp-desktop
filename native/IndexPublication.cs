@@ -1,8 +1,10 @@
+#if INDEX_PROBE
 using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
@@ -70,6 +72,20 @@ static partial class Mutation
             foreach (var name in RepositoryOperations) Absent(name);
         }
 
+        void AddCleanupRaceLink(FileStream file)
+        {
+            // x64 FILE_LINK_INFORMATION, ReplaceIfExists = FALSE. Use the pinned directory.
+            const string peer = "index.lock.peer";
+            int length = peer.Length * 2;
+            var info = new byte[24 + length];
+            BitConverter.GetBytes(Directory.DangerousGetHandle().ToInt64()).CopyTo(info, 8);
+            BitConverter.GetBytes(length).CopyTo(info, 16);
+            Encoding.Unicode.GetBytes(peer, 0, peer.Length, info, 20);
+            IoStatus io;
+            CheckStatus(NtSetInformationFile(file.SafeFileHandle, out io, info, info.Length, 11));
+            GC.KeepAlive(this);
+        }
+
         public void ReplaceIndex(string[] request, long modified, long count, Action verifyWork)
         {
             const string next = "index.lock";
@@ -84,27 +100,54 @@ static partial class Mutation
                 Barrier();
                 using (var file = new FileStream(Open(next, ReadFile | 0x102, 0, 2, 0x40), FileAccess.ReadWrite, 1))
                 {
+                    string fault = Environment.GetEnvironmentVariable("INDEX_PROBE_FAULT");
+                    if (fault == "created") Environment.Exit(91);
                     string id = CheckFile(file, next);
-                    Barrier();
-                    Send("READY " + id);
-                    Require(Line(4) == "DATA", "invalid");
-                    CheckBoundary();
-                    Verify(file, next, id);
-                    Receive(file, count);
-                    Require(SetFileTime(file.SafeFileHandle, IntPtr.Zero, IntPtr.Zero, ref modified), "io");
-                    file.Flush(true);
-                    Verify(file, next, id, request[12]);
-                    CheckTime(file, modified);
-                    Go("PREPARED");
-                    verifyWork();
-                    IdleRepository();
-                    Verify(file, next, id, request[12]);
-                    CheckTime(file, modified);
-                    Verify(old, Leaf, request[9], request[10]);
-                    CheckTime(old, modified);
-                    // The old handle excludes delete access. From here the Git lock is the interlock.
-                    old.Dispose();
-                    Require(TryRename(file, Leaf, true), "conflict");
+                    bool promoted = false;
+                    try
+                    {
+                        Barrier();
+                        Send("READY " + id);
+                        Require(Line(4) == "DATA", "invalid");
+                        CheckBoundary();
+                        Verify(file, next, id);
+                        if (fault == "receiving")
+                        {
+                            Receive(file, count / 2);
+                            Environment.Exit(91);
+                        }
+                        Receive(file, count);
+                        Require(SetFileTime(file.SafeFileHandle, IntPtr.Zero, IntPtr.Zero, ref modified), "io");
+                        file.Flush(true);
+                        Verify(file, next, id, request[12]);
+                        CheckTime(file, modified);
+                        Go("PREPARED");
+                        verifyWork();
+                        IdleRepository();
+                        Verify(file, next, id, request[12]);
+                        CheckTime(file, modified);
+                        Verify(old, Leaf, request[9], request[10]);
+                        CheckTime(old, modified);
+                        // The old handle excludes delete access. From here the Git lock is the interlock.
+                        old.Dispose();
+                        Require(TryRename(file, Leaf, true), "conflict");
+                        promoted = true;
+                        if (fault == "renamed") Environment.Exit(91);
+                        Require(fault != "post-rename-error", "io");
+                    }
+                    finally
+                    {
+                        if (!promoted)
+                        {
+                            CheckBoundary();
+                            if (fault == "link-before-cleanup") AddCleanupRaceLink(file);
+                            Verify(file, next, id);
+                            // EOF prevents Remove's input barrier. Never reopen or delete by name.
+                            Alive();
+                            IoStatus io;
+                            CheckStatus(NtSetInformationFile(file.SafeFileHandle, out io, new byte[] { 1 }, 1, 13));
+                        }
+                    }
                     Verify(file, Leaf, id);
                     CheckTime(file, modified);
                     file.Dispose();
@@ -114,3 +157,4 @@ static partial class Mutation
         }
     }
 }
+#endif

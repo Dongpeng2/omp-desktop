@@ -119,6 +119,13 @@ test("R09-AC1 대상 조상의 TREE만 무효화하고 이웃 노드 바이트�
   expect(changed.bytes).toEqual(
     cached(plain.bytes, Buffer.concat([Buffer.from("\0-1 2\na\0-1 0\n"), sibling])),
   )
+  // 루트가 이미 무효여도 이번 변경으로 사라질 b/의 원래 OID를 먼저 검증한다.
+  const corrupt = changed.bytes.subarray(0, -20)
+  const last = corrupt.length - 1
+  corrupt[last] = (corrupt[last] ?? 0) ^ 1
+  expect(() => candidate({ ...request, path: "b/f", original: signed(corrupt) })).toThrow(
+    DesktopError,
+  )
   tree[10] = (tree[10] ?? 0) ^ 1
   expect(() => candidate({ ...request, original: cached(both.bytes, tree) })).toThrow(DesktopError)
 })

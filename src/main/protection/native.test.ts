@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -23,11 +24,17 @@ import { afterAll, beforeAll, expect, test } from "vitest"
 
 let base: string
 let helper: string
+let indexProbe: string
 beforeAll(() => {
   base = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-native-"))
   const output = join(base, "bin")
   execFileSync(process.execPath, ["scripts/build-mutation.mjs", output], { windowsHide: true })
   helper = join(output, "mutation.exe")
+  const probe = join(base, "probe")
+  execFileSync(process.execPath, ["scripts/build-mutation.mjs", probe, "--index-probe"], {
+    windowsHide: true,
+  })
+  indexProbe = join(probe, "mutation.exe")
 })
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
@@ -91,7 +98,9 @@ async function run(
     stop: () => void,
   ) => Promise<void>,
   exit: 0 | 1 | "parent" | "helper" = 0,
+  build: "product" | "probe" = "product",
 ) {
+  const executable = build === "probe" ? indexProbe : helper
   const options = {
     cwd: base,
     windowsHide: true,
@@ -100,11 +109,11 @@ async function run(
   }
   const proc =
     exit === "parent"
-      ? spawn(process.execPath, ["-e", grandparent, owner, helper], {
+      ? spawn(process.execPath, ["-e", grandparent, owner, executable], {
           ...options,
           stdio: ["pipe", "pipe", "pipe", "ipc"],
         })
-      : spawn(helper, [], options)
+      : spawn(executable, [], options)
   const closed = once(proc, "close")
   const { stdin, stdout, stderr } = proc
   if (!stdin || !stdout || !stderr) throw new Error("테스트 파이프 연결 실패")
@@ -199,25 +208,43 @@ function indexFixture() {
   return { command, root, admin, index, lock, current, mtime, next, path }
 }
 
+test("제품 도우미는 유효한 I1 요청도 잠금을 만들지 않고 거부한다", async () => {
+  const { command, admin, index, lock, current, mtime, path } = indexFixture()
+  const before = readdirSync(admin)
+  const id = identity(index)
+  await run(command, async (read) => expect(await read()).toBe("ERROR invalid"), 1)
+  expect(existsSync(lock)).toBe(false)
+  expect(readdirSync(admin)).toEqual(before)
+  expect(identity(index)).toBe(id)
+  expect(lstatSync(index, { bigint: true }).mtimeNs).toBe(mtime)
+  expect(readFileSync(index)).toEqual(current)
+  expect(readFileSync(path)).toEqual(original)
+})
+
 test("인덱스의 원래 수정 시각을 유지하고 잠금으로 확인한 파일만 한 번에 게시한다", async () => {
   const { index, lock, current, mtime, next, command, path } = indexFixture()
   let ready = ""
-  await run(command, async (read, send) => {
-    ready = await read()
-    expect(ready).toMatch(/^READY [0-9]+:[0-9]+$/)
-    expect(lstatSync(lock).size).toBe(0)
-    expect(readFileSync(index)).toEqual(current)
-    expect(() => writeFileSync(path, "outside")).toThrow()
-    send("DATA\n")
-    send(next)
-    expect(await read()).toBe("PREPARED")
-    expect(readFileSync(index)).toEqual(current)
-    expect(() => writeFileSync(index, "outside")).toThrow()
-    expect(() => renameSync(lock, lock + ".other")).toThrow()
-    send("GO\n")
-    expect(await read()).toBe(ready.replace("READY", "PUBLISHED"))
-    expect(await read()).toBe("DONE")
-  })
+  await run(
+    command,
+    async (read, send) => {
+      ready = await read()
+      expect(ready).toMatch(/^READY [0-9]+:[0-9]+$/)
+      expect(lstatSync(lock).size).toBe(0)
+      expect(readFileSync(index)).toEqual(current)
+      expect(() => writeFileSync(path, "outside")).toThrow()
+      send("DATA\n")
+      send(next)
+      expect(await read()).toBe("PREPARED")
+      expect(readFileSync(index)).toEqual(current)
+      expect(() => writeFileSync(index, "outside")).toThrow()
+      expect(() => renameSync(lock, lock + ".other")).toThrow()
+      send("GO\n")
+      expect(await read()).toBe(ready.replace("READY", "PUBLISHED"))
+      expect(await read()).toBe("DONE")
+    },
+    0,
+    "probe",
+  )
   expect(ready).toBe("READY " + identity(index))
   expect(lstatSync(index, { bigint: true }).mtimeNs).toBe(mtime)
   expect(readFileSync(index)).toEqual(next)
@@ -233,8 +260,8 @@ test.each([
   "rebase-merge",
   "BISECT_LOG",
   "reftable",
-])("확인 뒤 저장소 작업 %s이 시작되면 인덱스와 미확인 잠금을 남긴다", async (marker) => {
-  const { command, admin, current, index, lock, next } = indexFixture()
+])("확인 뒤 저장소 작업 %s이 시작되면 원본을 유지하고 자기 잠금만 정리한다", async (marker) => {
+  const { command, admin, current, index, lock, next, mtime, path } = indexFixture()
   await run(
     command,
     async (read, send) => {
@@ -247,15 +274,42 @@ test.each([
       expect(await read()).toBe("ERROR conflict")
     },
     1,
+    "probe",
   )
   expect(readFileSync(index).equals(current)).toBe(true)
-  expect(readFileSync(lock).equals(next)).toBe(true)
+  expect(identity(index)).toBe(command[9])
+  expect(lstatSync(index, { bigint: true }).mtimeNs).toBe(mtime)
+  expect(readFileSync(path)).toEqual(original)
+  expect(readFileSync(join(admin, marker), "utf8")).toBe("진행 중")
+  expect(existsSync(lock)).toBe(false)
 })
 
-test.each(["parent", "helper", "pipe"] as const)(
+test("게시 허용 전 pipe EOF는 원본을 유지하고 확인한 자기 잠금만 정리한다", async () => {
+  const { command, current, index, lock, next, mtime, path } = indexFixture()
+  await run(
+    command,
+    async (read, send, stop) => {
+      expect(await read()).toMatch(/^READY [0-9]+:[0-9]+$/)
+      send("DATA\n")
+      send(next)
+      expect(await read()).toBe("PREPARED")
+      stop()
+      expect(await read()).toBe("ERROR io")
+    },
+    1,
+    "probe",
+  )
+  expect(readFileSync(index).equals(current)).toBe(true)
+  expect(identity(index)).toBe(command[9])
+  expect(lstatSync(index, { bigint: true }).mtimeNs).toBe(mtime)
+  expect(readFileSync(path)).toEqual(original)
+  expect(existsSync(lock)).toBe(false)
+})
+
+test.each(["parent", "helper"] as const)(
   "게시 허용 전 %s 중단 시 후보를 원본으로 오인하지 않는다",
   async (kind) => {
-    const { command, current, index, lock, next } = indexFixture()
+    const { command, current, index, lock, next, mtime, path } = indexFixture()
     let ready = ""
     await run(
       command,
@@ -266,11 +320,14 @@ test.each(["parent", "helper", "pipe"] as const)(
         send(next)
         expect(await read()).toBe("PREPARED")
         stop()
-        if (kind === "pipe") expect(await read()).toBe("ERROR io")
       },
-      kind === "pipe" ? 1 : kind,
+      kind,
+      "probe",
     )
     expect(readFileSync(index).equals(current)).toBe(true)
+    expect(identity(index)).toBe(command[9])
+    expect(lstatSync(index, { bigint: true }).mtimeNs).toBe(mtime)
+    expect(readFileSync(path)).toEqual(original)
     expect(readFileSync(lock).equals(next)).toBe(true)
     expect(ready).toBe("READY " + identity(lock))
   },
@@ -282,14 +339,17 @@ test.each(["외부 잠금", "부모 변경", "원본 변경", "작업 파일 변
     const { command, current, index, lock, path } = indexFixture()
     const external = Buffer.from("외부 작업")
     if (reason === "외부 잠금") writeFileSync(lock, external)
+    const foreign = reason === "외부 잠금" ? identity(lock) : null
     if (reason === "부모 변경") command[4] = identity(base)
     if (reason === "원본 변경") command[10] = hash(external)
     if (reason === "작업 파일 변경") writeFileSync(path, external)
     if (reason === "시각 변경") command[11] = "1"
-    await run(command, async (read) => expect(await read()).toBe("ERROR conflict"), 1)
+    await run(command, async (read) => expect(await read()).toBe("ERROR conflict"), 1, "probe")
     expect(readFileSync(index).equals(current)).toBe(true)
-    if (reason === "외부 잠금") expect(readFileSync(lock)).toEqual(external)
-    else expect(existsSync(lock)).toBe(false)
+    if (reason === "외부 잠금") {
+      expect(readFileSync(lock)).toEqual(external)
+      expect(identity(lock)).toBe(foreign)
+    } else expect(existsSync(lock)).toBe(false)
   },
 )
 test("원본과 부모를 잠근 채 원본 분리·준비본 게시·원본 정리 승인을 각각 기다린다", async () => {

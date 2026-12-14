@@ -120,13 +120,29 @@ async function fixture(format: Format) {
   save("changed", changed.bytes)
   await command(["add", "--", "empty", "kept", "changed"])
   let copies = 0
+  async function readback(bytes: Buffer, baseTree?: string) {
+    const copy = join(base, `verify-${copies++}`)
+    writeFileSync(copy, bytes, { flag: "wx" })
+    const listed = (await command(["ls-files", "--stage", "-z"], copy)).toString()
+    let diff: string | undefined
+    if (baseTree) {
+      const args = ["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", baseTree]
+      diff = (await command(args, copy)).toString()
+    }
+    // write-tree가 TREE를 다시 채울 수 있으므로 마지막에 사본에만 실행한다.
+    const tree = (await command(["write-tree"], copy)).toString()
+    expect(tree).toMatch(format === "sha1" ? /^[a-f0-9]{40}\n$/ : /^[a-f0-9]{64}\n$/)
+    return { listed, diff, tree }
+  }
   async function check(
     original: Buffer | undefined,
     path: string,
     desired: typeof empty | null,
     names: string[],
-    prior?: { index: string; hash?: string },
+    comparison?: { index: string; hash?: string } | { tree: string; diff: string },
   ) {
+    const prior = comparison && "index" in comparison ? comparison : undefined
+    const against = comparison && "tree" in comparison ? comparison : undefined
     const request = { format, original, path, desired }
     const before = original && sha256(original)
     let metadata: string[] | undefined
@@ -156,15 +172,18 @@ async function fixture(format: Format) {
     expect(actual.oid).toBe(expected.oid)
     expect(actual.bytes.equals(expected.bytes), path).toBe(true)
     expect(original && sha256(original)).toBe(before)
-    const copy = join(base, `verify-${copies++}`)
-    writeFileSync(copy, actual.bytes, { flag: "wx" })
-    const listed = (await command(["ls-files", "--stage", "-z"], copy)).toString()
-    const rows = listed.split("\0")
+    const result = await readback(actual.bytes, against?.tree)
+    if (against) {
+      expect(result).toEqual(await readback(expected.bytes, against.tree))
+      expect(result.diff).toBe(against.diff)
+      const tree = result.tree.trim()
+      expect(tree === against.tree).toBe(against.diff === "")
+      if (!names.length) expect(tree).toBe(createHash(format).update("tree 0\0").digest("hex"))
+    }
+    const rows = result.listed.split("\0")
     expect(rows.pop()).toBe("")
     expect(rows.map((row) => row.slice(row.indexOf("\t") + 1))).toEqual(names)
     if (desired) expect(rows).toContain(`${desired.mode} ${actual.oid} 0\t${path}`)
-    const tree = (await command(["write-tree"], copy)).toString()
-    expect(tree).toMatch(format === "sha1" ? /^[a-f0-9]{40}\n$/ : /^[a-f0-9]{64}\n$/)
     return actual.bytes
   }
   return { folder, command, save, check, index }
@@ -255,6 +274,102 @@ for (const format of ["sha1", "sha256"] as const) {
       expect(() => candidate(request), path).toThrow(DesktopError)
     }
     expect(readFileSync(index)).toEqual(original)
+  })
+
+  test(`R09-AC1 ${format} 모드만 변경·같은 OID 재지정 후 무효 조상의 유효한 자식을 갱신한다`, async () => {
+    const { command, save, index, check } = await fixture(format)
+    const path = "a/kept"
+    const child = "a/sub/only"
+    const names = [path, child, "changed", "empty", "kept"]
+    save(path, kept.bytes)
+    save(child, kept.bytes)
+    await command(["add", "--", path, child])
+    const tree = (await command(["write-tree"])).toString().trim()
+    const original = readFileSync(index)
+    const before = decodeRawIndex(original, format)
+    const oid = before.entries[0]?.oid
+    expect(before.tree.map((node) => [node.prefix, node.entries])).toEqual([
+      ["", 5],
+      ["a/", 2],
+      ["a/sub/", 1],
+    ])
+    const executable = { ...kept, mode: "100755" }
+    await check(original, path, executable, names, {
+      tree,
+      diff: `:100644 100755 ${oid} ${oid} M\0${path}\0`,
+    })
+    const same = await check(original, path, kept, names, { tree, diff: "" })
+    expect(decodeRawIndex(same, format).tree).toEqual(
+      before.tree.map((node) =>
+        node.prefix === "a/sub/" ? node : { ...node, entries: -1, oid: "" },
+      ),
+    )
+    const updated = await check(same, child, executable, names, {
+      tree,
+      diff: `:100644 100755 ${oid} ${oid} M\0${child}\0`,
+    })
+    expect(decodeRawIndex(updated, format).tree.map((node) => node.entries)).toEqual([-1, -1, -1])
+    expect(readFileSync(index)).toEqual(original)
+  })
+
+  test(`R09-AC1 ${format} 중첩 TREE의 마지막 파일을 지우면 Git과 같은 빈 트리가 된다`, async () => {
+    const { command, save, index, check } = await fixture(format)
+    const path = "a/sub/only"
+    save(path, kept.bytes)
+    await command(["add", "--", path])
+    await command(["update-index", "--force-remove", "--", "changed", "empty", "kept"])
+    const tree = (await command(["write-tree"])).toString().trim()
+    const original = readFileSync(index)
+    const before = decodeRawIndex(original, format)
+    expect(before.tree.map((node) => node.entries)).toEqual([1, 1, 1])
+    const removed = await check(original, path, null, [], {
+      tree,
+      diff: `:100644 000000 ${before.entries[0]?.oid} ${"0".repeat(tree.length)} D\0${path}\0`,
+    })
+    expect(decodeRawIndex(removed, format).tree).toEqual(
+      before.tree.map((node) => ({ ...node, entries: -1, oid: "" })),
+    )
+    expect(readFileSync(index)).toEqual(original)
+  })
+
+  test(`R09-AC1 ${format} Git이 읽는 skipHash·v4·EOIE 사본도 후보로 변환하지 않는다`, async () => {
+    const { command, index, folder } = await fixture(format)
+    const clean = readFileSync(index)
+    const listed = await command(["ls-files", "--stage", "-z"])
+    const width = format === "sha1" ? 20 : 32
+    for (const [kind, args] of Object.entries({
+      skipHash: ["-c", "index.skipHash=true", "update-index", "--force-write-index"],
+      v4: ["update-index", "--index-version=4"],
+      EOIE: ["-c", "index.recordEndOfIndexEntries=true", "update-index", "--force-write-index"],
+    })) {
+      const copy = `${index}-${kind}`
+      writeFileSync(copy, clean, { flag: "wx" })
+      await command(args, copy)
+      const original = readFileSync(copy)
+      expect(await command(["ls-files", "--stage", "-z"], copy)).toEqual(listed)
+      const body = original.subarray(0, -width)
+      const checksum = original.subarray(-width)
+      if (kind === "skipHash") {
+        expect(body).toEqual(clean.subarray(0, -width))
+        expect(checksum).toEqual(Buffer.alloc(width))
+      } else {
+        expect(checksum).toEqual(createHash(format).update(body).digest())
+        if (kind === "v4") expect(body.readUInt32BE(4)).toBe(4)
+        else {
+          const extension = body.subarray(-12 - width)
+          expect(extension.toString("ascii", 0, 4)).toBe("EOIE")
+          expect(extension.readUInt32BE(4)).toBe(4 + width)
+          expect(extension.readUInt32BE(8)).toBe(clean.length - width)
+          expect(extension.subarray(12)).toEqual(createHash(format).digest())
+          expect(body.subarray(0, -extension.length)).toEqual(clean.subarray(0, -width))
+        }
+      }
+      const request = { original, format, path: "kept", desired: changed }
+      await expect(oracle({ ...request, folder, gitCommand }), kind).rejects.toThrow(DesktopError)
+      expect(() => candidate(request), kind).toThrow(DesktopError)
+      expect(original).toEqual(readFileSync(copy))
+    }
+    expect(readFileSync(index)).toEqual(clean)
   })
 
   test(`R09-AC1 ${format} Git 대조군이 거부하는 별칭·경로 충돌·취소를 거부한다`, async () => {
