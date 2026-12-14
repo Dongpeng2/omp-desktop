@@ -58,7 +58,8 @@ export function launch() {
   const modulePath = join(process.resourcesPath, "owner.node")
   if (createHash("sha256").update(readFileSync(modulePath)).digest("hex") !== delivery.owner)
     throw new DesktopError("denied")
-  const owner: Owner = createRequire(__filename)(modulePath)
+  const owner: Owner & { mainWindow: (handle: Buffer, attach: boolean) => boolean } =
+    createRequire(__filename)(modulePath)
   const profile = app.commandLine.getSwitchValue("user-data-dir")
   const boot = authorizeBoot({ owner, delivery, version: app.getVersion(), profile, line: line() })
   app.setPath("userData", profile)
@@ -126,6 +127,7 @@ export function launch() {
   return {
     ...boot,
     profile,
+    mainWindow: owner.mainWindow,
     distribution,
     ready: () => send(`READY ${token}`),
     finish: () => send(`${restart ? "RESTART" : "CLOSE"} ${token}`),

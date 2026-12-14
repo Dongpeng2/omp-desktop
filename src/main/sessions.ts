@@ -271,6 +271,10 @@ export class Sessions {
     if (this.closing) throw new DesktopError("busy")
     this.closing = true
     let thaw: (() => void) | undefined
+    const resume = () => {
+      this.closing = false
+      thaw?.()
+    }
     try {
       thaw = await this.freeze()
       const entries = Array.from(this.openSessions.values())
@@ -293,9 +297,9 @@ export class Sessions {
         await this.stop(entries)
       }
       await this.release()
+      return resume
     } catch (error) {
-      this.closing = false
-      thaw?.()
+      resume()
       throw error
     }
   }
