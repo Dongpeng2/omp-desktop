@@ -23,7 +23,7 @@ import { type Frame, type Rpc, RpcError } from "./omp/rpc"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
 import { Objects } from "./protection/objects"
-import type { Context } from "./protection/records"
+import type { Context, WorkspaceContext } from "./protection/records"
 import { Recovery } from "./protection/recovery"
 import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
@@ -311,6 +311,56 @@ export class Sessions {
     this.trees = new Worktrees(db, projects)
   }
 
+  private protection(s: Location, assertAccess: () => void) {
+    assertAccess()
+    const w = this.trees.require(s.projectId, s.workspaceId)
+    const project = this.projects.require(s.projectId)
+    this.objects ??= new Objects(this.userData)
+    return {
+      projectId: s.projectId,
+      workspaceId: s.workspaceId,
+      db: this.db,
+      objects: this.objects,
+      helper: {
+        path: join(
+          app.isPackaged ? process.resourcesPath : __dirname,
+          "protection",
+          "mutation.exe",
+        ),
+        sha256: __MUTATION_SHA256__,
+      },
+      root: inspectRoot(w.displayPath),
+      repository: w.kind === "local" ? undefined : inspectRoot(project.displayPath),
+      assertAccess,
+    }
+  }
+
+  private workspaceReview<T>(
+    s: Location,
+    generation: string,
+    run: (ctx: WorkspaceContext) => Promise<T>,
+  ) {
+    return this.runtime.exclusive(async () => {
+      const { revision } = this.projects.require(s.projectId)
+      const active = this.current
+      const assertAccess = () => {
+        const project = this.projects.require(s.projectId)
+        if (
+          this.win.isDestroyed() ||
+          this.current !== active ||
+          project.revision !== revision ||
+          !this.db.prepare("SELECT 1 FROM appState WHERE selectedProjectId=?").get(s.projectId) ||
+          (active?.workspaceId ?? project.workspaceId) !== s.workspaceId
+        )
+          throw new DesktopError("stale")
+      }
+      const ctx = { ...this.protection(s, assertAccess), sessionId: null, generation }
+      const result = await run(ctx)
+      assertAccess()
+      return result
+    })
+  }
+
   private checkpoint<T>(s: RecoverySession, run: (ctx: Context) => Promise<T>) {
     return this.runtime.exclusive(async () => {
       const assertAccess = () => {
@@ -329,28 +379,10 @@ export class Sessions {
           throw new DesktopError("stale")
         this.saved(s)
       }
-      assertAccess()
-      const w = this.trees.require(s.projectId, s.workspaceId)
-      const project = this.projects.require(s.projectId)
-      this.objects ??= new Objects(this.userData)
       const ctx: Context = {
-        projectId: s.projectId,
-        workspaceId: s.workspaceId,
+        ...this.protection(s, assertAccess),
         sessionId: s.sessionId,
         generation: s.generation,
-        db: this.db,
-        objects: this.objects,
-        helper: {
-          path: join(
-            app.isPackaged ? process.resourcesPath : __dirname,
-            "protection",
-            "mutation.exe",
-          ),
-          sha256: __MUTATION_SHA256__,
-        },
-        root: inspectRoot(w.displayPath),
-        repository: w.kind === "local" ? undefined : inspectRoot(project.displayPath),
-        assertAccess,
       }
       const result = await run(ctx)
       assertAccess()
@@ -359,6 +391,15 @@ export class Sessions {
   }
 
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(checkpointApi.pending, (s) =>
+      this.workspaceReview(s, randomUUID(), async (ctx) => {
+        const { interruptions } = await this.recovery.list(ctx)
+        return { generation: ctx.generation, interruptions }
+      }),
+    )
+    handle(checkpointApi.resolve, (s) =>
+      this.workspaceReview(s, s.generation, (ctx) => this.recovery.acknowledge(ctx, s.id)),
+    )
     handle(checkpointApi.list, (s) => this.checkpoint(s, (ctx) => this.recovery.list(ctx)))
     handle(checkpointApi.preview, (s) =>
       this.checkpoint(s, (ctx) => this.recovery.preview(ctx, s.sourceId)),

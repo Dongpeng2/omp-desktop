@@ -294,15 +294,19 @@ export function Workspace({
         <Close ko={ko} onClose={actions.tools} />
       </div>
       <div role="tabpanel" id="tool-content" aria-labelledby={active.id} className="tool-content">
-        {active.id === "changes" && view ? (
+        {active.id === "changes" && current?.trusted ? (
           <CheckpointPanel
             ko={ko}
-            link={{
-              projectId: view.session.projectId,
-              workspaceId: view.session.workspaceId,
-              sessionId: view.session.sessionId,
-              generation: view.generation,
-            }}
+            link={
+              view
+                ? {
+                    projectId: view.session.projectId,
+                    workspaceId: view.session.workspaceId,
+                    sessionId: view.session.sessionId,
+                    generation: view.generation,
+                  }
+                : { projectId: current.projectId, workspaceId: current.workspaceId }
+            }
           />
         ) : (
           <>
@@ -311,8 +315,8 @@ export function Workspace({
               {needsFolder ??
                 (active.id === "changes"
                   ? ko
-                    ? "세션을 열어 변경 기록을 확인하세요."
-                    : "Open a session to review changes."
+                    ? "폴더를 신뢰한 후 변경 기록을 확인하세요."
+                    : "Trust this folder to review changes."
                   : active.hint)}
             </p>
           </>

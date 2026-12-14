@@ -61,6 +61,9 @@ const interruption = z.strictObject({
   unknownResidue: z.boolean(),
 })
 const listing = z.strictObject({ items: z.array(source), interruptions: z.array(interruption) })
+const location = scopeSchema.omit({ sessionId: true })
+const workspaceReview = z.strictObject({ generation: id, interruptions: z.array(interruption) })
+export type WorkspaceReview = z.infer<typeof workspaceReview>
 const outcome = z.strictObject({
   applied: z.array(path),
   skipped: z.array(path),
@@ -71,6 +74,8 @@ export type Changes = z.infer<typeof preview>
 export type RecoveryList = z.infer<typeof listing>
 export type Restored = z.infer<typeof outcome>
 export const checkpointApi = {
+  pending: operation("checkpoint:pending", location, workspaceReview),
+  resolve: operation("checkpoint:resolve", location.extend({ generation: id, id }), z.null()),
   list: operation("checkpoint:list", link, listing),
   preview: operation("checkpoint:preview", link.extend({ sourceId: id }), preview),
   restore: operation(

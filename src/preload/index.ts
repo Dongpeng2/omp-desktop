@@ -69,6 +69,8 @@ const desktop = {
     catalog: () => call(catalogApi, {}),
   },
   checkpoint: {
+    pending: method(checkpointApi.pending),
+    resolve: method(checkpointApi.resolve),
     list: method(checkpointApi.list),
     preview: method(checkpointApi.preview),
     restore: method(checkpointApi.restore),

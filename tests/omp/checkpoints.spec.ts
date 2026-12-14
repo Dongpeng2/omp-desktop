@@ -35,6 +35,12 @@ for (const denied of [false, true]) {
         await panel.getByRole("button", { name: "새로 고침" }).press("Enter")
         await expect(panel).toContainText("이 세션에 체크포인트가 없습니다.")
         await page.screenshot({ path: info.outputPath("checkpoints-empty.png") })
+        const mode = panel.getByRole("combobox", { name: "기록 범위" })
+        await mode.selectOption("workspace")
+        await expect(panel).toContainText("확인할 작업이 없습니다.")
+        await page.screenshot({ path: info.outputPath("checkpoints-workspace.png") })
+        await mode.selectOption("session")
+        await expect(panel).toContainText("이 세션에 체크포인트가 없습니다.")
         await app.close()
       } finally {
         if (safe) await rm(safe, { recursive: true, force: true, maxRetries: 5 })

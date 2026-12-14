@@ -1,19 +1,27 @@
 import { ChevronRight, RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
-import type { Changes, RecoveryList, RecoverySession, Restored } from "../shared/recovery"
+import type {
+  Changes,
+  RecoveryList,
+  RecoverySession,
+  Restored,
+  WorkspaceReview,
+} from "../shared/recovery"
 import "./checkpoint.css"
 
 type Source = RecoveryList["items"][number]
 type Change = Changes["changes"][number]
 type Interrupted = RecoveryList["interruptions"][number]
-type Props = { ko: boolean; link: RecoverySession }
+type Props = {
+  ko: boolean
+  link: RecoverySession | Pick<RecoverySession, "projectId" | "workspaceId">
+}
 
 export function CheckpointPanel({ ko, link }: Props) {
-  const { projectId, workspaceId, sessionId, generation } = link
-  return (
-    <Recovery key={`${projectId}:${workspaceId}:${sessionId}:${generation}`} ko={ko} link={link} />
-  )
+  const { projectId, workspaceId } = link
+  const key = "sessionId" in link ? `${link.sessionId}:${link.generation}` : "workspace"
+  return <Recovery key={`${projectId}:${workspaceId}:${key}`} ko={ko} link={link} />
 }
 
 const reasons = {
@@ -376,18 +384,25 @@ function focusOnEntry(button: HTMLButtonElement | null) {
 
 function Recovery({ ko, link }: Props) {
   const [query, setQuery] = useState<{ source?: Source; returnTo?: string }>({})
-  const [view, setView] = useState<RecoveryList | Changes>()
+  const [view, setView] = useState<RecoveryList | Changes | WorkspaceReview>()
+  const [workspace, setWorkspace] = useState(!("sessionId" in link))
   const [error, setError] = useState<ErrorCode>()
   const [pending, setPending] = useState(false)
   const [outcome, setOutcome] = useState<Restored | "returned" | "kept">()
-  const { projectId, workspaceId, sessionId, generation } = link
+  const { projectId, workspaceId } = link
+  const selected = "sessionId" in link && !workspace ? link : undefined
+  const sessionId = selected?.sessionId
+  const generation = selected?.generation
   useEffect(() => {
     let current = true
-    const session = { projectId, workspaceId, sessionId, generation }
     const api = window.desktop.checkpoint
-    const request = query.source
-      ? api.preview({ ...session, sourceId: query.source.id })
-      : api.list(session)
+    const session =
+      sessionId && generation ? { projectId, workspaceId, sessionId, generation } : undefined
+    const request = !session
+      ? api.pending({ projectId, workspaceId })
+      : query.source
+        ? api.preview({ ...session, sourceId: query.source.id })
+        : api.list(session)
     request.then(
       (reply) => {
         if (!current) return
@@ -418,12 +433,23 @@ function Recovery({ ko, link }: Props) {
     setOutcome(undefined)
     setPending(true)
     try {
-      const session = { projectId, workspaceId, sessionId, generation }
       const api = window.desktop.checkpoint
-      const result =
-        "previewId" in request
-          ? await api.restore({ ...session, ...request })
-          : await api.acknowledge({ ...session, id: request.id })
+      const result = selected
+        ? "previewId" in request
+          ? await api.restore({ ...selected, ...request })
+          : await api.acknowledge({ ...selected, id: request.id })
+        : view && "generation" in view && "id" in request
+          ? await api.resolve({
+              projectId,
+              workspaceId,
+              generation: view.generation,
+              id: request.id,
+            })
+          : undefined
+      if (!result) {
+        setError("stale")
+        return
+      }
       if (!result.ok) {
         if (result.error.code === "denied") setView(undefined)
         setError(result.error.code)
@@ -472,8 +498,21 @@ function Recovery({ ko, link }: Props) {
               <time>{time.format(query.source.createdAt)}</time>
             </div>
           </>
+        ) : "sessionId" in link ? (
+          <select
+            aria-label={ko ? "기록 범위" : "History scope"}
+            disabled={pending}
+            value={workspace ? "workspace" : "session"}
+            onChange={(event) => {
+              setWorkspace(event.currentTarget.value === "workspace")
+              load({})
+            }}
+          >
+            <option value="session">{ko ? "세션 체크포인트" : "Session checkpoints"}</option>
+            <option value="workspace">{ko ? "작업 위치 복구" : "Workspace recovery"}</option>
+          </select>
         ) : (
-          <h2>{ko ? "작업별 체크포인트" : "Session checkpoints"}</h2>
+          <h2>{ko ? "작업 위치 복구" : "Workspace recovery"}</h2>
         )}
         <button
           type="button"
@@ -523,7 +562,7 @@ function Recovery({ ko, link }: Props) {
               : "Refresh the list to compare again."}
         </p>
       )}
-      {view && "items" in view && (
+      {view && "interruptions" in view && (
         <div className="checkpoint-scroll">
           <Interruptions
             ko={ko}
@@ -531,31 +570,37 @@ function Recovery({ ko, link }: Props) {
             disabled={busy || !!error}
             review={submit}
           />
-          {!view.items.length && !view.interruptions.length && (
-            <p>{ko ? "이 세션에 체크포인트가 없습니다." : "No checkpoints in this session."}</p>
-          )}
-          {view.items.map((item) => (
-            <button
-              type="button"
-              className="checkpoint-source"
-              ref={query.returnTo === item.id ? focusOnEntry : undefined}
-              disabled={view.interruptions.length > 0}
-              key={item.id}
-              onClick={() => load({ source: item })}
-            >
-              <span>{title[item.kind]}</span>
-              <time>{time.format(item.createdAt)}</time>
-              <span>
-                {ko
-                  ? `파일 ${item.files}개`
-                  : `${item.files} ${item.files === 1 ? "file" : "files"}`}
-              </span>
-              {item.interrupted && (
-                <span className="checkpoint-warning">{ko ? "중단" : "Interrupted"}</span>
-              )}
-              <ChevronRight />
-            </button>
-          ))}
+          {!view.interruptions.length &&
+            ("items" in view ? (
+              !view.items.length && (
+                <p>{ko ? "이 세션에 체크포인트가 없습니다." : "No checkpoints in this session."}</p>
+              )
+            ) : (
+              <p>{ko ? "확인할 작업이 없습니다." : "No interrupted operations."}</p>
+            ))}
+          {"items" in view &&
+            view.items.map((item) => (
+              <button
+                type="button"
+                className="checkpoint-source"
+                ref={query.returnTo === item.id ? focusOnEntry : undefined}
+                disabled={view.interruptions.length > 0}
+                key={item.id}
+                onClick={() => load({ source: item })}
+              >
+                <span>{title[item.kind]}</span>
+                <time>{time.format(item.createdAt)}</time>
+                <span>
+                  {ko
+                    ? `파일 ${item.files}개`
+                    : `${item.files} ${item.files === 1 ? "file" : "files"}`}
+                </span>
+                {item.interrupted && (
+                  <span className="checkpoint-warning">{ko ? "중단" : "Interrupted"}</span>
+                )}
+                <ChevronRight />
+              </button>
+            ))}
         </div>
       )}
       {view && "changes" in view && (
