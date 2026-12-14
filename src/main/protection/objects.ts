@@ -177,6 +177,7 @@ export async function inspectFile(root: Root, relativePath: string, limit: numbe
     failure(error)
   }
 }
+
 export function separate(root: Root, directory: string) {
   const data = join(dirname(directory), sep).toLowerCase()
   const work = join(root.displayPath, sep).toLowerCase()

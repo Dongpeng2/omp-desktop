@@ -244,22 +244,13 @@ const migrations = [
      readAt INTEGER NOT NULL CHECK (readAt BETWEEN 0 AND 8640000000000000)
    ) STRICT;`,
 
-  `CREATE TABLE terminalLeases (
-    terminalId TEXT PRIMARY KEY,
-    workspaceId TEXT NOT NULL REFERENCES workspaces(id),
-    generation TEXT NOT NULL,
-    jobKey TEXT NOT NULL UNIQUE,
-    shellId TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('opening','bound')),
-    proof TEXT,
-    CHECK ((state='opening' AND proof IS NULL) OR (state='bound' AND proof IS NOT NULL AND json_valid(proof)))
-  ) STRICT;`,
-
-  `CREATE TABLE editorDrafts (
-    draftId TEXT PRIMARY KEY, workspaceId TEXT NOT NULL REFERENCES workspaces(id),
-    rootIdentity TEXT NOT NULL, relativePath TEXT NOT NULL, pathKey TEXT NOT NULL,
-    version TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), ciphertext BLOB NOT NULL,
-    updatedAt INTEGER NOT NULL, UNIQUE(rootIdentity,pathKey)
+  `CREATE TABLE toolSessions (
+    sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
+    mode TEXT CHECK(mode IN ('plan','implement')),
+    approval TEXT CHECK(approval IS NULL OR mode IS 'plan'),
+    boundary INTEGER CHECK(boundary > 256),
+    digest TEXT CHECK(length(digest) = 64),
+    CHECK((boundary IS NULL) = (digest IS NULL))
   ) STRICT;`,
 ]
 

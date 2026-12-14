@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { operation } from "./ipc"
+import { toolMode } from "./tools"
 
 const id = z.uuid()
 const path = z.string().min(1).max(32767)
@@ -93,6 +94,7 @@ export const sessionApi = {
   ),
   create: operation("session:create", location, snapshot),
   open: operation("session:open", scopeSchema, snapshot),
+  tools: operation("session:tools", disconnected.extend({ mode: toolMode.nullable() }), snapshot),
   edit: operation(
     "session:edit",
     edit,

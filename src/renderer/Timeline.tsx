@@ -204,12 +204,11 @@ function Transcript({ ko, messages, stream }: Props) {
   })
   const follow = useRef(true)
   const viewportHeight = list.scrollRect?.height
-  useLayoutEffect(() => {
-    // 입력창·대기열이 커질 때도 맨 아래를 보던 경우에만 따라간다.
-    if (viewportHeight && follow.current) list.scrollToEnd()
-  }, [list, viewportHeight])
-
   const height = list.getTotalSize()
+  useLayoutEffect(() => {
+    // 원본 교체와 도구 카드 실측은 항목 수가 그대로여도 끝 위치를 바꾼다.
+    if (height && viewportHeight && follow.current) list.scrollToEnd()
+  }, [list, viewportHeight, height])
   const live: Message | undefined =
     stream === undefined ? undefined : { role: "assistant", text: stream }
   const start = ko ? "처음으로 이동" : "Jump to start"

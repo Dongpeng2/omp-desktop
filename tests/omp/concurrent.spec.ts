@@ -1,18 +1,6 @@
-import type { Page } from "playwright"
 import { answer, prompt } from "../e2e/consent"
-import { button, connect } from "./actions"
+import { button, connect, create } from "./actions"
 import { expect, test } from "./chat-fixture"
-
-async function create(page: Page, name: string) {
-  await button(page, "Local 세션 시작").click()
-  await expect(page.getByRole("main")).toContainText("vllm/alpha")
-  await button(page, "새 세션 메뉴").click()
-  await page.getByRole("menuitem", { name: "이름 변경", exact: true }).click()
-  const field = page.getByRole("textbox", { name: "세션 이름" })
-  await field.fill(name)
-  await field.press("Enter")
-  await expect(button(page, name)).toHaveAttribute("aria-current", "true")
-}
 
 test("R03-AC3·4 / R16-AC5 같은 폴더에서 다섯 실제 OMP 작업의 초안·응답·개별 중단을 격리한다", async ({
   launch,

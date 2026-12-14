@@ -3,6 +3,7 @@ import { catalogSchema } from "./catalog"
 import { errorCode, operation } from "./ipc"
 import { approvalMode } from "./runtime"
 import { disconnected, draft, pageSchema, sessionSchema } from "./session"
+import { plan, proposal, toolAnswer, tools } from "./tools"
 
 const link = disconnected
 export type SessionKey = z.infer<typeof link>
@@ -65,6 +66,7 @@ const state = link.extend({
     .max(64 * 1024 * 1024)
     .optional(),
   warning: errorCode.optional(),
+  tools: tools.optional(),
 })
 export type ChatState = z.infer<typeof state>
 const selected = link.extend({ model, thinking })
@@ -76,9 +78,25 @@ export const sendSchema = selected.extend({
 })
 export type Send = z.infer<typeof sendSchema>
 const active = link.extend({ runId: id })
+const implement = selected.extend({ mode: approvalMode, id, planRevision: seq, revision })
+export type Implement = z.infer<typeof implement>
 export const chatApi = {
   view: operation("chat:view", link, z.strictObject({ chat: state, options: options.optional() })),
   choose: operation("chat:choose", selected, options),
+  answer: operation("chat:answer", active.extend({ id, value: toolAnswer }), z.null()),
+  forget: operation("chat:forget", link, z.null()),
+  editPlan: operation(
+    "chat:editPlan",
+    link.extend({ revision: seq, proposal: proposal.nullable() }),
+    z.null(),
+  ),
+  review: operation("chat:review", link.extend({ revision: seq }), z.strictObject({ id, plan })),
+  cancelReview: operation("chat:cancelReview", link.extend({ id }), z.null()),
+  implement: operation(
+    "chat:implement",
+    implement,
+    z.strictObject({ draft, problem: errorCode.optional() }),
+  ),
   send: operation("chat:send", sendSchema, z.strictObject({ runId: id, draft })),
   remove: operation("chat:remove", active.extend({ id }), state),
   stop: operation("chat:stop", active, state),
