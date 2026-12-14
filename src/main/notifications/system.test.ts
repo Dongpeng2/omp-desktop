@@ -5,6 +5,7 @@ import { windowsNotices } from "./system"
 
 // 이중 클릭·닫힘 순서 역전은 시스템 표시 없이 주입한다. 실제 Windows 인수와 구분한다.
 const sent = vi.hoisted(() => [] as (EventEmitter & { close: () => void; options: unknown })[])
+const constructed = vi.hoisted(() => vi.fn())
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events")
   return {
@@ -15,6 +16,7 @@ vi.mock("electron", async () => {
       close = vi.fn()
       constructor(readonly options: unknown) {
         super()
+        constructed()
       }
       show() {
         sent.push(this)
@@ -24,6 +26,7 @@ vi.mock("electron", async () => {
 })
 afterEach(() => {
   sent.length = 0
+  constructed.mockClear()
 })
 const item = { title: "Question", body: "Session 5840fd96", silent: true }
 function setup(mode: "Portable" | (() => boolean)) {
@@ -81,12 +84,16 @@ test("R07-AC4 Portable은 앞선 풍선이 뒤바뀌어도 알림함만 열고 �
   const { notices, tray, inbox } = setup("Portable")
   notices.show("first", item)
   notices.show("second", { ...item, silent: false })
+  expect(constructed).not.toHaveBeenCalled()
   expect(sent).toHaveLength(0)
   expect(tray.displayBalloon.mock.calls.map(([options]) => options.noSound)).toEqual([true, false])
   notices.clear("first")
   expect(tray.removeBalloon).not.toHaveBeenCalled()
   tray.emit("balloon-click")
   expect(inbox.mock.calls).toEqual([[]])
+  notices.clear("second")
+  tray.emit("balloon-click")
+  expect(inbox).toHaveBeenCalledOnce()
   notices.show("third", item)
   notices.clear()
   expect(tray.removeBalloon).toHaveBeenCalled()
