@@ -1,0 +1,48 @@
+# Desktop IPC 계약
+
+[프로세스 구조](overview.md)의 앱 renderer ↔ preload ↔ main 인터페이스다. 아래 이름과 필드는 **Desktop 내부 설계**이며 [OMP RPC](omp-integration.md)의 명령이나 지원 증거가 아니다. 허용 목록과 각 입력·결과·이벤트의 Zod 스키마를 먼저 공유하고 TypeScript strict 타입을 추론한다.
+
+## 호출과 결과
+
+- preload가 작업별 함수에 고정된 채널과 일회성 `requestId`를 붙인다. main은 등록한 앱 창의 최상위 `senderFrame`과 정확한 앱 출처를 검사하고, 알려지지 않은 키·열거값, 크기 초과, 잘못된 참조를 거절한다. `ipcRenderer`, 임의 채널·RPC·셸·SQL·파일 경로 전달 함수는 노출하지 않는다.
+- 응답은 `{requestId, ok:true, data}` 또는 `{requestId, ok:false, error:{code, messageKey, retryable}}`다. 오류 코드는 `invalid`, `denied`, `notFound`, `busy`, `conflict`, `stale`, `unsupported`, `cancelled`, `timeout`, `disconnected`, `io`를 구분한다. `retryable`은 사용자가 재시도할 수 있다는 뜻이지 쓰기 요청을 자동 재전송한다는 뜻이 아니다. 예외 원문·비밀값을 반환하지 않는다.
+- 아래 `P`, `W`, `S`는 각각 `{projectId}`, `{projectId, workspaceId}`, `{projectId, workspaceId, sessionId}`다. ID는 불투명한 문자열이다. main이 저장된 소유 관계와 현재 신뢰·권한을 다시 검사한다. 변경 요청의 `revision`은 main이 발급한 대상 버전이다. 오래된 버전은 `stale`로 거절하고 최신 표시를 요청한다.
+
+## 작업 허용 목록
+
+각 그룹의 동작은 독립된 메서드다. 표의 `|`는 허용 값 중 하나, `?`는 선택 필드다. 여러 동작이 있는 행은 동작별로 해당 필드만 받는다. `id` 참조는 main이 앞선 조회·선택에서 발급한 현재 범위의 값만 허용한다.
+
+| 그룹 | 호출 입력 → 성공 데이터 |
+| --- | --- |
+| `app` (R01, R14–R15) | `snapshot()` → `{projects, sessions, selection, layout, settings, recovery, seq}`. `preferences(revision, patch)` → `{revision, settings}`. `close(tray\|quit\|cancel)` → `{state}`. `settingsTransfer(import\|export)` → `{changes, applied}`. `diagnostics(view\|copy\|save)` → `{report, saved}`. 경로는 main의 선택 창으로 정한다. |
+| `runtime` (R02, R17) | `inspect()` → `{source, version, protocol, capabilities}`. `check(desktop\|omp)` → `{releaseId, version, notes}`. Desktop은 설정한 Stable/Beta 채널을 쓴다. `install(releaseId)` → `{state:deferred\|started}`. 기존 OMP 선택은 `select()` → `{source, version}`. 설치 전 대상·승인·유휴 상태를 검사한다. |
+| `runtime` 업데이트 인증 (R17) | `updateAccounts()` / `updateLogin()` → `{accounts}`. `selectUpdateAccount(accountId)` → `{readable}`. main이 보유한 고정된 배포 원격에 한해 접근을 검증한다. 프로젝트 계정 바인딩이나 임의 URL을 사용하지 않는다. |
+| `project` (R02–R03) | `pick()` → `{candidateId, displayPath}`. `trust(candidateId, decision)` → `{projectId?, trusted}`. `permission(P, mode, revision)` → `{mode, revision}`. `workspace(P, local\|worktree, branch?)` → `{workspaceId, conflicts}`. |
+| `session` (R03–R04, R14) | `list(P, query, active\|archived\|deleted, cursor?)` → `{items, nextCursor?}`. `create(W)` / `open(S)` → `{sessionId, generation, state, seq}`. `edit(S, revision, rename\|pin\|archive\|delete\|restore\|purge, value?)` → `{revision, state}`. `purge`는 [색인 영구 삭제](data-model.md)만 별도 확인한다. `history(S, cursor?)` → `{messages, nextCursor?}`. `draft(S, itemKey, revision, body, baseHash?)` → `{savedRevision}`. |
+| `chat` (R04–R05) | `options(S, query)` → `{commands, skills, models, reasoning, permissions}`. `attach(S, fileSelection\|pastedImage)` → `{attachmentId, name, size}`. `send(S, text, attachmentIds, modelId, reasoning, revision)` → `{runId, accepted}`. `interrupt(S, runId)` / `enqueue(S, runId, steer\|followUp, text)` / `dequeue(S, runId, queueId)` → `{accepted, queueId?}`. |
+| `interaction` (R05–R06) | `answer(S, generation, interactionId, choiceId\|fields\|cancel)` → `{accepted}`. `plan(S, revision, enter\|revise\|approve\|exit, feedback?)` → `{state, revision}`. `agents(S)` → `{agents}`. `messages(S, agentId, cursor?)` → `{items, nextCursor?}`. `steer(S, runId, agentId, text)` / `stop(S, runId, agentId)` → `{accepted}`. |
+| `activity` (R07) | `usage(P, sessionId?, provider?)` → `{totals, sources}`. `inbox(cursor?)` → `{items, nextCursor?}`. `open(notificationId)` → `{sessionId, targetKey?, active}`. |
+| `activity` 구독 한도 (R07) | `quotas(provider, sessionId?, refresh?)` → `{reports, activeRef?, stale}`. [한도 조회](../guides/oauth-usage.md)의 `reports`는 `{provider, accountRef, fetchedAt, limits}`만 사용한다. 구간별 `{id, label, unit, remaining?, remainingFraction?, resetsAt?, resetLabel?, status?}`를 검증한다. `accountRef`는 응답 내 임시 별칭, `activeRef`는 해당 세션과의 연결을 확인한 경우만 반환한다. |
+| `files` (R08) | `list(W, relativePath)` / `search(W, query, cursor?)` → `{items, nextCursor?}`. `read(W, relativePath)` → `{text, hash}`. `save(W, relativePath, baseHash, text)` → `{hash}`. `editor(W, relativePath)` → `{opened}`. `selection(S, relativePath, hash, range)` → `{attachmentId}`. |
+| `terminal` (R08) | `open(W, shellId, cols, rows)` → `{terminalId}`. `input(W, terminalId, text)` / `resize(W, terminalId, cols, rows)` / `close(W, terminalId)` → `{accepted}`. `shortcut(W, terminalId, shortcutId)` → `{accepted}`. `share(S, terminalId, range)` → `{attachmentId}`. |
+| `terminal` 명령 버튼 (R08) | `shortcuts(W)` → `{items, revision}`. `saveShortcut(W, revision, title, command, shortcutId?)` / `deleteShortcut(W, revision, shortcutId)` → `{revision}`. 저장만으로 실행하지 않는다. 실행 확인은 해당 버전·경로·명령에 묶는다. |
+| `git` (R09) | `status(W)` / `diff(W, path?, staged?)` → `{revision, entries}`. `apply(W, revision, stage\|unstage\|revert, hunkIds)` / `commit(W, revision, message)` / `branch(W, revision, create\|switch\|merge, ref)` / `worktree(W, revision, add\|remove, targetId)` → `{revision, state}`. `review(S, revision, hunkIds)` → `{runId}`. |
+| `git` 작업 위치·충돌 (R09) | `worktrees(P)` → `{items, revision}`. `openWorktree(P, targetId)` → `{workspaceId}`는 실제 경로와 신뢰 확인 후 연결한다. `resolve(W, revision, fileId, baseHash, resolution)` / `finishMerge(W, revision, continue\|abort)` → `{revision, state}`. Pull은 병합 방식으로 수행하고 충돌 시 같은 경로를 사용한다. 외부 변경이 있으면 재검사 없이 취소·덮어쓰기하지 않는다. |
+| `github` (R09) | `accounts(P)` / `login(P)` → `{accounts}`. `bind(P, accountId, remoteId)` → `{bindingId}`. `publish(W, revision, bindingId, pull\|push\|pr, branch, prFields?)` → `{state, url?}`.  [계정 검증](data-model.md)은 main에서 실행 직전에 한다. |
+| `checkpoint` (R10) | `list(S)` → `{items}`. `compare(S, checkpointId)` → `{revision, changes, conflicts}`. `restore(S, checkpointId, revision, changeIds)` → `{applied, skipped, conflicts}`. |
+| `ompSettings` (R06, R11–R12) | `list(scope, kind, query?)` → `{items, revision}`. `change(scope, kind, revision, action, input)` → `{revision, effective, restartRequired}`. `scope`는 global 또는 P. `kind`별로 provider(인증·해제·편집), model·role·agent(편집), skill(설치·갱신·편집·활성화·삭제), mcp(등록·편집·인증·활성화·연결 검사·로그·삭제), rules(편집·초기화)만 해당 입력 스키마로 허용한다. 실행·AI 작성은 해당 S의 `chat` 경로를 쓴다. |
+| `preview` (R13) | `open(S, origin)` → `{viewId}`. `navigate(S, viewId, relativeUrl)` / `control(S, viewId, start\|stop)` / `close(S, viewId)` → `{state}`. `capture(S, viewId)` / `pickElement(S, viewId)` → `{attachmentId, summary}`. 공유는 별도 전송이다. |
+
+파일 경로는 작업 루트 기준으로만 받는다. main이 실제 상위 디렉터리와 최종 대상을 확인해 절대 경로·상위 이탈·장치 경로·대체 스트림·심볼릭 링크와 정션을 통한 이탈을 차단한다. 외부 드롭 파일은 main에서 선택 범위를 확인한 읽기 전용 첨부로만 쓴다. 변경·실행·외부 전송에 필요한 사용자 확인은 정확한 대상과 버전에 묶고 renderer의 `approved` 같은 자기 선언을 신뢰하지 않는다. 인증 입력은 해당 인증 경로로만 일회 전달하고 상태·이벤트에 되돌려 보내지 않는다.
+
+## 이벤트 소유권과 재연결
+
+main만 `{scope, generation, seq, type, payload}`를 발행한다. `scope`는 앱, W 또는 S이며 `generation`은 소유 연결을 교체할 때 바뀌고 `seq`는 해당 범위·세대에서 증가한다. `requestId`와 작업 `runId`, OMP 요청 ID, 승인 `interactionId`는 서로 대체하지 않는다.
+
+| 대상 | `type`과 핵심 `payload` |
+| --- | --- |
+| 앱 | `sessionSummary {sessionId, state, pendingCount}`, `notification {notificationId, sessionId, kind}`, `update {releaseId, state}`, `recovery {sessionId, kind, revision}` |
+| W | `filesChanged {paths, revision}`, `terminalData {terminalId, text}`, `terminalExit {terminalId, exitCode}` |
+| S | `delta {runId, messageId, text}`, `tool {runId, toolId, phase, summary, details}`, `interaction {runId, interactionId, kind, options?, fields?}`, `plan {runId, revision, steps}`, `agent {runId, agentId, parentId?, state, elapsedMs, result?, error?}`, `run {runId, state, settled}`, `usage {runId, sourceKey, totals}`, `preview {viewId, state}` |
+
+`subscribe(scope, listener)`는 해제 함수를 반환한다. preload는 Electron 이벤트 객체를 제거하고 검증한 데이터만 전달한다. main은 구독 시 `{scope, generation, seq, state}`를 먼저 보내고 같은 범위의 후속 이벤트를 순서대로 보낸다. 전환·창 파괴 시 상세 구독을 해제하되 작업은 유지한다. 중복·이전 세대는 버리고 누락·세대 변경은 재구독해 상태와 내역을 다시 조회한다. 복구할 수 없는 터미널 출력은 누락으로 표시한다. 만료·중복·다른 세션의 승인 응답은 OMP에 전달하지 않는다.
