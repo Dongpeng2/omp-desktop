@@ -127,8 +127,9 @@ export class SessionIndex {
       JOIN checkpoints c ON c.runId = r.id JOIN restores x ON x.checkpointId = c.id
       LEFT JOIN restoreItems f ON f.restoreId = x.id
       WHERE r.sessionId = ? AND (x.state NOT IN ('completed', 'cancelled')
-        OR f.state NOT IN ('completed', 'cancelled', 'applied'))`)
-        .get(session.sessionId)
+        OR f.state NOT IN ('completed', 'cancelled', 'applied'))
+      UNION ALL SELECT 1 FROM mutations WHERE sessionId = ? AND state NOT IN ('completed', 'cancelled')`)
+        .get(session.sessionId, session.sessionId)
     ) {
       throw new DesktopError("busy")
     }

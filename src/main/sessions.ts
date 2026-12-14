@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto"
+import { lstatSync } from "node:fs"
+import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
-import type { BrowserWindow } from "electron"
+import { app, type BrowserWindow } from "electron"
 import { chatApi, type Receipt, type Send, type SessionKey } from "../shared/chat"
+import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
 import {
   type Edit,
@@ -18,13 +21,18 @@ import { history } from "./omp/history"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Frame, type Rpc, RpcError } from "./omp/rpc"
+import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
+import { Objects } from "./protection/objects"
+import type { Context, WorkspaceContext } from "./protection/records"
+import { Recovery } from "./protection/recovery"
 import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
 import { idle } from "./updates/startup"
 import { Worktrees } from "./worktrees"
 
+declare const __MUTATION_SHA256__: string
 type Location = Pick<Workspace, "projectId" | "workspaceId">
 type Connection = Awaited<ReturnType<Runtime["startSession"]>> & {
   mode: ApprovalMode
@@ -43,6 +51,8 @@ export class Sessions {
   private readonly index: SessionIndex
   private readonly trees: Worktrees
   private current?: Active
+  private readonly recovery: Recovery
+  private objects?: Objects
   private readonly openSessions = new Map<string, Active>()
   private readonly requests: Requests
   private readonly blocked = new Set<string>()
@@ -74,6 +84,7 @@ export class Sessions {
   }
 
   deselect() {
+    this.recovery.clear()
     this.current = undefined
     this.editor = undefined
   }
@@ -296,7 +307,10 @@ export class Sessions {
     private readonly projects: Projects,
     private readonly runtime: Runtime,
     private readonly korean: () => boolean,
+    private readonly userData: string,
   ) {
+    this.recovery = new Recovery((content) => confirm(win, korean(), content), korean)
+    win.once("closed", () => this.recovery.clear())
     this.index = new SessionIndex(db)
     this.requests = new Requests(db)
     this.trees = new Worktrees(db, projects)
@@ -331,7 +345,108 @@ export class Sessions {
     return this.runtime.exclusive(run)
   }
 
+  private protection(s: Location, assertAccess: () => void) {
+    assertAccess()
+    const w = this.trees.require(s.projectId, s.workspaceId)
+    const project = this.projects.require(s.projectId)
+    const helper = {
+      path: join(app.isPackaged ? process.resourcesPath : __dirname, "protection", "mutation.exe"),
+      sha256: __MUTATION_SHA256__,
+    }
+    this.objects ??= new Objects(this.userData, helper)
+    const root = inspectRoot(w.displayPath)
+    return {
+      projectId: s.projectId,
+      workspaceId: s.workspaceId,
+      db: this.db,
+      objects: this.objects,
+      helper,
+      root,
+      repository:
+        w.kind === "worktree"
+          ? inspectRoot(project.displayPath)
+          : lstatSync(join(root.displayPath, ".git"), { throwIfNoEntry: false })
+            ? root
+            : undefined,
+      assertAccess,
+    }
+  }
+
+  private workspaceReview<T>(
+    s: Location,
+    generation: string,
+    run: (ctx: WorkspaceContext) => Promise<T>,
+  ) {
+    return this.runtime.exclusive(async () => {
+      const { revision } = this.projects.require(s.projectId)
+      const active = this.current
+      const assertAccess = () => {
+        const project = this.projects.require(s.projectId)
+        if (
+          this.win.isDestroyed() ||
+          this.current !== active ||
+          project.revision !== revision ||
+          !this.db.prepare("SELECT 1 FROM appState WHERE selectedProjectId=?").get(s.projectId) ||
+          (active?.workspaceId ?? project.workspaceId) !== s.workspaceId
+        )
+          throw new DesktopError("stale")
+      }
+      const ctx = { ...this.protection(s, assertAccess), sessionId: null, generation }
+      const result = await run(ctx)
+      assertAccess()
+      return result
+    })
+  }
+
+  private checkpoint<T>(s: RecoverySession, run: (ctx: Context) => Promise<T>) {
+    return this.runtime.exclusive(async () => {
+      const assertAccess = () => {
+        const active = this.current
+        if (
+          !active ||
+          active.sessionId !== s.sessionId ||
+          active.projectId !== s.projectId ||
+          active.workspaceId !== s.workspaceId ||
+          active.generation !== s.generation ||
+          this.win.isDestroyed() ||
+          !this.db
+            .prepare("SELECT 1 FROM appState WHERE selectedProjectId=? AND selectedSessionId=?")
+            .get(s.projectId, s.sessionId)
+        )
+          throw new DesktopError("stale")
+        this.saved(s)
+      }
+      const ctx: Context = {
+        ...this.protection(s, assertAccess),
+        sessionId: s.sessionId,
+        generation: s.generation,
+      }
+      const result = await run(ctx)
+      assertAccess()
+      return result
+    })
+  }
+
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(checkpointApi.pending, (s) =>
+      this.workspaceReview(s, randomUUID(), async (ctx) => {
+        const { interruptions } = await this.recovery.list(ctx)
+        return { generation: ctx.generation, interruptions }
+      }),
+    )
+    handle(checkpointApi.resolve, (s) =>
+      this.workspaceReview(s, s.generation, (ctx) => this.recovery.acknowledge(ctx, s.id)),
+    )
+    handle(checkpointApi.list, (s) => this.checkpoint(s, (ctx) => this.recovery.list(ctx)))
+    handle(checkpointApi.preview, (s) =>
+      this.checkpoint(s, (ctx) => this.recovery.preview(ctx, s.sourceId)),
+    )
+    handle(checkpointApi.restore, (s) =>
+      this.checkpoint(s, (ctx) => this.recovery.restore(ctx, s.previewId, s.changeIds)),
+    )
+    handle(checkpointApi.acknowledge, (s) =>
+      this.checkpoint(s, (ctx) => this.recovery.acknowledge(ctx, s.id)),
+    )
     handle(chatApi.view, (s) => {
       const { control } = this.require(s)
       return this.observe(() => control.view(), !control.busy)
@@ -452,7 +567,10 @@ export class Sessions {
     if (!link) return
     link.control.disconnect()
     this.openSessions.delete(link.sessionId)
-    if (this.current === link) this.current = undefined
+    if (this.current === link) {
+      this.recovery.clear()
+      this.current = undefined
+    }
     if (!this.win.isDestroyed()) this.win.webContents.send("session:disconnected", link.control.key)
   }
 
@@ -550,6 +668,7 @@ export class Sessions {
           ? this.index.selected(s, title)
           : this.index.add(projectId, workspaceId, link.original)
       if (!session) throw new DesktopError("stale")
+      this.recovery.clear()
       const key = existing?.control.key ?? {
         projectId,
         workspaceId,
