@@ -192,6 +192,40 @@ const migrations = [
     FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id),
     UNIQUE (sessionId, revision)
   ) STRICT;`,
+  `CREATE TABLE mutations (
+    id TEXT PRIMARY KEY,
+    sessionId TEXT NOT NULL REFERENCES sessions(id),
+    workspaceId TEXT NOT NULL REFERENCES workspaces(id),
+    kind TEXT NOT NULL CHECK(kind IN ('ai-write','editor-save','restore','restore-undo')),
+    checkpointId TEXT REFERENCES checkpoints(id),
+    runId TEXT,
+    generation TEXT NOT NULL,
+    toolCallId TEXT,
+    sourceId TEXT,
+    restoreId TEXT REFERENCES restores(id),
+    ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+    relativePath TEXT NOT NULL,
+    rootIdentity TEXT NOT NULL,
+    parentIdentity TEXT NOT NULL,
+    indexRef TEXT NOT NULL,
+    preRef TEXT NOT NULL,
+    expectedRef TEXT NOT NULL,
+    observedRef TEXT,
+    intent TEXT NOT NULL CHECK(json_valid(intent)),
+    stagedName TEXT NOT NULL,
+    detachedName TEXT NOT NULL,
+    stagedIdentity TEXT,
+    state TEXT NOT NULL CHECK(state IN ('pending','ready','prepared','detached','published','completed','cancelled','conflict')),
+    createdAt INTEGER NOT NULL,
+    FOREIGN KEY (sessionId,runId) REFERENCES runs(sessionId,id),
+    CHECK(kind != 'ai-write' OR (runId IS NOT NULL AND checkpointId IS NOT NULL AND toolCallId IS NOT NULL)),
+    CHECK(kind NOT IN ('restore','restore-undo') OR (restoreId IS NOT NULL AND sourceId IS NOT NULL)),
+    UNIQUE (runId,toolCallId,relativePath),
+    UNIQUE (restoreId,ordinal)
+  ) STRICT;
+  CREATE INDEX mutationHistory ON mutations(workspaceId,relativePath,createdAt);
+  CREATE UNIQUE INDEX pendingMutation ON mutations(rootIdentity,relativePath)
+    WHERE state NOT IN ('completed','cancelled');`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

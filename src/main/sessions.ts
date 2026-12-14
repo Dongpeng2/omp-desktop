@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
-import type { BrowserWindow } from "electron"
+import { app, type BrowserWindow } from "electron"
 import { chatApi, type Receipt, type Send, type SessionKey } from "../shared/chat"
+import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
 import {
   type Edit,
@@ -19,7 +20,11 @@ import { history } from "./omp/history"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Frame, type Rpc, RpcError } from "./omp/rpc"
+import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
+import { Objects } from "./protection/objects"
+import type { Context } from "./protection/records"
+import { Recovery } from "./protection/recovery"
 import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
@@ -45,6 +50,8 @@ export class Sessions {
   private readonly index: SessionIndex
   private readonly trees: Worktrees
   private current?: Active
+  private readonly recovery: Recovery
+  private objects?: Objects
   private readonly openSessions = new Map<string, Active>()
   private readonly requests: Requests
   private readonly blocked = new Set<string>()
@@ -76,6 +83,7 @@ export class Sessions {
   }
 
   deselect() {
+    this.recovery.clear()
     this.current = undefined
     this.editor = undefined
   }
@@ -351,6 +359,16 @@ export class Sessions {
   }
 
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(checkpointApi.list, (s) => this.checkpoint(s, (ctx) => this.recovery.list(ctx)))
+    handle(checkpointApi.preview, (s) =>
+      this.checkpoint(s, (ctx) => this.recovery.preview(ctx, s.sourceId)),
+    )
+    handle(checkpointApi.restore, (s) =>
+      this.checkpoint(s, (ctx) => this.recovery.restore(ctx, s.previewId, s.changeIds)),
+    )
+    handle(checkpointApi.acknowledge, (s) =>
+      this.checkpoint(s, (ctx) => this.recovery.acknowledge(ctx, s.id)),
+    )
     handle(chatApi.view, (s) => this.require(s).control.view())
     handle(chatApi.choose, (s) => this.require(s).control.choose(s.model, s.thinking))
     handle(chatApi.send, (s) => this.submit(s))
@@ -466,7 +484,10 @@ export class Sessions {
     if (!link) return
     link.control.disconnect()
     this.openSessions.delete(link.sessionId)
-    if (this.current === link) this.current = undefined
+    if (this.current === link) {
+      this.recovery.clear()
+      this.current = undefined
+    }
     if (!this.win.isDestroyed()) this.win.webContents.send("session:disconnected", link.control.key)
   }
 
@@ -564,6 +585,7 @@ export class Sessions {
           ? this.index.selected(s, title)
           : this.index.add(projectId, workspaceId, link.original)
       if (!session) throw new DesktopError("stale")
+      this.recovery.clear()
       const key = existing?.control.key ?? {
         projectId,
         workspaceId,
