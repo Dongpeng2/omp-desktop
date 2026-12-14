@@ -72,6 +72,22 @@ test("R09-AC1 Git v2의 UTF-8 경로와 실행 모드, 원본 blob을 구분한�
   ])
 })
 
+test("R09-AC1 읽기 전용 목록에서만 링크와 서브모듈의 인덱스 모드를 구분한다", () => {
+  const { run, git, index } = repository("sha1")
+  const oid = run(["hash-object", "-w", "--stdin"], "target")
+  git("update-index", "--add", "--cacheinfo", `120000,${oid},link`)
+  git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},module`)
+  const bytes = index()
+  unsupported(bytes)
+  expect(decodeIndex(bytes, "sha1", "capture")).toMatchObject([
+    { relativePath: "link", mode: "120000", oid },
+    { relativePath: "module", mode: "160000", oid: "1".repeat(40) },
+  ])
+  const body = bytes.subarray(0, -20)
+  body.writeUInt32BE(0o040000, 36)
+  expect(() => decodeIndex(signed(body), "sha1", "capture")).toThrow("unsupported")
+})
+
 test("R09-AC1 SHA-256 v3의 추가 예정·작업 제외·변경 무시 표시를 따로 보존한다", () => {
   const { git, cwd, index } = repository("sha256")
   for (const file of ["assume", "intent", "skip"]) writeFileSync(join(cwd, file), "content")

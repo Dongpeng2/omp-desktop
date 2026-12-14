@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  realpathSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
@@ -31,8 +32,8 @@ import {
   verify,
 } from "../protection/git-index"
 import { separate, validateName } from "../protection/objects"
-import { gitCommand } from "../worktrees"
 import { type Changes, classify } from "./changes"
+import { gitCommand } from "./command"
 import type { Version } from "./comparison"
 import { decodeIndex, type IndexFlag } from "./flags"
 import { commitTree, headRef, tip } from "./head"
@@ -57,6 +58,10 @@ type Projection = {
 const mib = 1024 * 1024
 const empty = Buffer.alloc(0)
 
+function blocked(flags: IndexFlag | null): Projection {
+  return { head: null, index: null, work: null, flags, changes: { blocked: "unsupported" } }
+}
+
 function supported(ok: unknown): asserts ok {
   if (!ok) throw new DesktopError("unsupported")
 }
@@ -71,7 +76,8 @@ function run({ executable, args, options }: Plumbing, command: string[], input?:
     [...args, ...command],
     { ...options, encoding: "buffer" },
     (error, stdout, stderr) => {
-      if (error || stderr.length) reject(new DesktopError("unsupported"))
+      const noIgnores = command[1] === "check-ignore" && error?.code === 1 && !stdout.length
+      if (stderr.length || (error && !noIgnores)) reject(new DesktopError("unsupported"))
       else resolve(stdout)
     },
   )
@@ -99,6 +105,12 @@ function configFormat(output: Buffer): Format {
     supported(!seen.has(key))
     seen.add(key)
     if (pair === "extensions.objectformat\nsha256") format = "sha256"
+    else if (
+      /^(?:remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge)|user\.(?:name|email))\n.+$/.test(
+        pair,
+      )
+    )
+      continue
     else
       supported(
         /^(?:core\.repositoryformatversion\n[01]|core\.(?:filemode|bare|autocrlf)\nfalse|core\.(?:ignorecase|logallrefupdates|symlinks)\n(?:true|false)|extensions\.objectformat\nsha1)$/.test(
@@ -115,7 +127,10 @@ function treeEntries(output: Buffer, root: string, format: Format) {
   const trees = new Map([["", { oid: root, parts: [] as Buffer[] }]])
   const entries = new Map<string, Entry>()
   for (const line of records(output)) {
-    const match = /^(040000 tree|100644 blob|100755 blob) ([0-9a-f]+)\t(.+)$/u.exec(line)
+    const match =
+      /^(040000 tree|100644 blob|100755 blob|120000 blob|160000 commit) ([0-9a-f]+)\t(.+)$/u.exec(
+        line,
+      )
     supported(match?.[1] && match[2]?.length === root.length && match[3])
     const [, kind, oid, path] = match
     const slash = path.lastIndexOf("/")
@@ -138,51 +153,116 @@ function treeEntries(output: Buffer, root: string, format: Format) {
   return entries
 }
 
-function workTree(root: string) {
-  const nodes = new Map<string, BigIntStats>()
+function workTree(root: string, observe: (path: string, max: number) => unknown) {
   const volume = present(root)?.dev
-  function visit(parent: string, prefix: string) {
-    for (const name of readdirSync(parent)) {
-      if (!prefix && name === ".git") continue
+  const nodes = new Map<string, BigIntStats | undefined>()
+  const folders = new Map<string, string>()
+  const spelling = new Map<string, string>()
+  function enter(path: string) {
+    if (folders.has(path)) return
+    const full = join(root, path)
+    const id = directory(full)
+    supported(present(full)?.dev === volume && folders.size < 10_000)
+    if (path && present(join(full, ".git"))) throw new DesktopError("denied")
+    folders.set(path, id)
+    for (const name of [".gitignore", ".gitattributes"]) observe(join(full, name), mib)
+  }
+  enter("")
+  function track(path: string, module = false) {
+    const parts = path.split("/")
+    let current = ""
+    for (const name of parts) {
       validateName(name)
-      const path = join(parent, name)
-      const relative = prefix + name
-      const stat = present(path)
-      supported(stat && stat.dev === volume && nodes.size < 10_000)
-      nodes.set(relative, stat)
-      if (stat.isDirectory()) {
-        directory(path)
-        visit(path, `${relative}/`)
-      } else {
-        file(path, stat)
-        if (/^\.git(?:ignore|attributes)$/i.test(name)) supported(stat.size <= mib)
+      supported(!/~\d+(?:\.|$)/.test(name))
+      current = current ? `${current}/${name}` : name
+      const key = current.toUpperCase()
+      supported(!spelling.has(key) || spelling.get(key) === current)
+      spelling.set(key, current)
+      const full = join(root, current)
+      if (!nodes.has(current)) {
+        supported(nodes.size < 10_000)
+        const stat = present(full)
+        if (stat) {
+          supported(stat.dev === volume)
+          if (stat.isDirectory()) directory(full)
+          else {
+            if (stat.isFile()) supported(realpathSync.native(full) === full)
+            file(full, stat)
+          }
+        }
+        nodes.set(current, stat)
+      }
+      const stat = nodes.get(current)
+      if (stat) {
+        if (current !== path) enter(current)
+        else supported(stat.isFile() || (module && stat.isDirectory()))
       }
     }
   }
-  visit(root, "")
-  return nodes
-}
-
-function validatePaths(paths: Set<string>, nodes: Map<string, BigIntStats>, root: string) {
-  const spelling = new Map<string, string>()
-  function register(name: string) {
-    const key = name.toUpperCase()
-    supported(!spelling.has(key) || spelling.get(key) === name)
-    spelling.set(key, name)
-  }
-  for (const name of nodes.keys()) register(name)
-  for (const path of paths) {
-    let current = ""
-    for (const name of path.split("/")) {
-      validateName(name)
-      supported(!/~\d+(?:\.|$)/.test(name) && !paths.has(current))
-      current = current ? `${current}/${name}` : name
-      register(current)
-      const stat = nodes.get(current)
-      if (stat) supported(current === path ? stat.isFile() : stat.isDirectory())
-      else supported(!present(join(root, current))) // 8.3 별칭은 목록에 없지만 열릴 수 있다.
+  function recheck() {
+    for (const [path, id] of folders) {
+      const full = join(root, path)
+      unchanged(directory(full) === id && (!path || !present(join(full, ".git"))))
     }
   }
+  // Git의 탐색 전에 한 단계씩 상위 폴더와 제어 파일을 검증한다.
+  async function others(
+    git: (args: string[], input?: string) => Promise<Buffer>,
+    index: Map<string, IndexFlag>,
+  ) {
+    let parents = [""]
+    while (parents.length) {
+      const candidates: string[] = []
+      for (const parent of parents) {
+        for (const child of readdirSync(join(root, parent), { withFileTypes: true })) {
+          if (child.isFile() || (!parent && child.name === ".git")) continue
+          validateName(child.name)
+          const path = parent ? `${parent}/${child.name}` : child.name
+          if (index.get(path)?.mode !== "160000") candidates.push(path)
+        }
+      }
+      if (!candidates.length) break
+      // check-ignore는 literal pathspec magic을 거부한다. 검증된 이름만 NUL로 보낸다.
+      const ignored = new Set(
+        records(
+          await git(
+            ["--no-literal-pathspecs", "check-ignore", "--no-index", "-z", "--stdin"],
+            `${candidates.join("\0")}\0`,
+          ),
+        ),
+      )
+      parents = []
+      for (const path of candidates) {
+        if (ignored.has(path)) continue
+        enter(path)
+        parents.push(path)
+      }
+    }
+    return records(await git(["ls-files", "--others", "--exclude-standard", "-z", "--"]))
+  }
+  return { nodes, track, recheck, others }
+}
+
+function previewable(bytes: Buffer) {
+  try {
+    parseChanges(bytes, bytes, empty)
+    return true
+  } catch (error) {
+    if (error instanceof DesktopError && error.code === "unsupported") return false
+    throw error
+  }
+}
+
+function blobSizes(ids: Set<string>, output: Buffer) {
+  const lines = output.toString("latin1").split("\n")
+  unchanged(lines.pop() === "" && lines.length === ids.size)
+  const sizes = new Map<string, number>()
+  for (const id of ids) {
+    const match = /^([a-f0-9]+) blob (0|[1-9]\d*)$/.exec(lines[sizes.size] ?? "")
+    unchanged(match?.[1] === id && Number.isSafeInteger(Number(match[2])))
+    sizes.set(id, Number(match[2]))
+  }
+  return sizes
 }
 
 async function snapshot({ workspace, repository, check }: Source, home: string, identity: string) {
@@ -218,13 +298,17 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
   for (const name of ["attributes", "exclude"]) observe(join(common, "info", name), mib)
   const actual = join(admin, "index")
   const bytes = observe(actual, 16 * mib)
-  const nodes = workTree(root)
-  for (const [path, stat] of nodes) {
-    if (/^(?:.*\/)?\.git(?:ignore|attributes)$/i.test(path)) {
-      supported(stat.isFile())
-      observe(join(root, path), mib)
-    }
-  }
+  // 비동기 설정 확인 전에 인덱스 경로를 고정하고 이후 저장소 형식과 대조한다.
+  if (bytes) supported(bytes.length >= 12 && bytes.readUInt32BE(8) <= 10_000)
+  const indexFormat =
+    bytes && createHash("sha1").update(bytes.subarray(0, -20)).digest().equals(bytes.subarray(-20))
+      ? "sha1"
+      : "sha256"
+  const flags = bytes ? decodeIndex(bytes, indexFormat, "capture") : []
+  unchanged(!flags.some((entry) => entry.stage))
+  const workTreeState = workTree(root, observe)
+  const { nodes } = workTreeState
+  for (const entry of flags) workTreeState.track(entry.relativePath, entry.mode === "160000")
   const copy = join(home, "index")
   let owned: BigIntStats | undefined
   function recheck() {
@@ -233,6 +317,7 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
     unchanged(directory(home) === identity && readdirSync(home).length === (owned ? 1 : 0))
     unchanged(!present(join(common, "packed-refs.lock")) && !present(join(common, "config.lock")))
     unchanged(isDeepStrictEqual(before, location(workspace, repository, { left: 10_000 })))
+    workTreeState.recheck()
     for (const [path, seen] of metadata) {
       const stat = present(path)
       unchanged(stat ? seen?.stamp === stamp(file(path, stat)) : !seen)
@@ -263,9 +348,7 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
   const oid = "oid" in target ? target.oid : tip(target.ref, loose, packed, format)
   supported(!oid || oid.length === (format === "sha1" ? 40 : 64))
   unchanged(bytes || (!oid && before.noRefs && !packed))
-  if (bytes) supported(bytes.length >= 12 && bytes.readUInt32BE(8) <= 10_000)
-  const flags = bytes ? decodeIndex(bytes, format) : []
-  unchanged(!flags.some((entry) => entry.stage))
+  supported(!bytes || indexFormat === format)
   const cmd = plumbing(root, before)
   cmd.args.push("--literal-pathspecs")
   const childEnv = { ...cmd.options.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home }
@@ -315,83 +398,154 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
     }
     const index = new Map(flags.map((entry) => [entry.relativePath, entry]))
     const paths = new Set([...heads.keys(), ...index.keys()])
-    const others = records(await git(["ls-files", "--others", "--exclude-standard", "-z", "--"]))
+    for (const [path, h] of heads)
+      workTreeState.track(path, h.mode === "160000" || index.get(path)?.mode === "160000")
+    const others = await workTreeState.others(git, index)
     const untracked = new Set(others)
     unchanged(untracked.size === others.length)
     for (const path of others) {
-      unchanged(!index.has(path) && nodes.has(path))
+      workTreeState.track(path)
+      unchanged(!index.has(path) && nodes.get(path))
       paths.add(path)
     }
-    validatePaths(paths, nodes, root)
+    const excluded = new Set<string>()
+    for (const path of paths) {
+      const h = heads.get(path)
+      const i = index.get(path)
+      if (
+        h?.mode === "160000" ||
+        i?.mode === "160000" ||
+        h?.mode === "120000" ||
+        i?.mode === "120000" ||
+        i?.skip ||
+        i?.assume
+      )
+        excluded.add(path)
+      let slash = path.indexOf("/")
+      while (slash !== -1) {
+        supported(!paths.has(path.slice(0, slash)))
+        slash = path.indexOf("/", slash + 1)
+      }
+    }
     if (paths.size) {
       const names = `${Array.from(paths).join("\0")}\0`
       for (const extra of [[], ["--cached"]]) {
         // --all은 명시적인 filter=unspecified도 빠뜨리지 않는다.
         const attributes = await git(["check-attr", ...extra, "-z", "--stdin", "--all"], names)
-        supported(!attributes.length)
+        if (!attributes.length) continue
+        supported(isUtf8(attributes))
+        const fields = attributes.toString().split("\0")
+        supported(fields.pop() === "" && fields.length % 3 === 0)
+        for (let n = 0; n < fields.length; n += 3) {
+          const path = fields[n]
+          supported(path && paths.has(path) && fields[n + 1])
+          excluded.add(path)
+        }
       }
     }
     const ids = new Set<string>()
-    for (const entry of heads.values()) ids.add(entry.oid)
-    for (const entry of flags) if (!entry.intent) ids.add(entry.oid)
     const blobs = new Map<string, Buffer>()
-    let remaining = 32 * mib
-    function text(bytes: Buffer) {
-      remaining -= bytes.length
-      supported(remaining >= 0)
-      parseChanges(bytes, bytes, empty)
-    }
-    if (ids.size)
-      await guarded(() =>
-        readBlobs(isolated, ids, mib, (id, bytes) => {
-          text(bytes)
-          blobs.set(id, bytes)
-        }),
-      )
-    function version(entry: Entry | null): Version {
-      if (!entry) return null
-      const bytes = blobs.get(entry.oid)
-      supported(bytes && (entry.mode === "100644" || entry.mode === "100755"))
-      return { mode: entry.mode, bytes }
-    }
     const entries = new Map<string, Projection>()
+    let remaining = 32 * mib
     for (const path of paths) {
       const h = heads.get(path) ?? null
       const i = index.get(path) ?? null
-      const head = version(h)
-      const staged = version(i?.intent ? null : i)
       const stat = nodes.get(path)
-      const mode = staged?.mode ?? "100644"
+      if (excluded.has(path) || (stat && stat.size > mib)) {
+        entries.set(path, blocked(i))
+        continue
+      }
       let work: Version = null
-      let workId: Entry | null = null
+      let workId: { oid: string } | null = null
       if (stat) {
-        supported(stat.size <= mib)
         const full = join(root, path)
         unchanged(stamp(file(full)) === stamp(stat))
         const bytes = read(full, stat)
-        text(bytes)
-        work = { mode, bytes }
-        workId = {
-          mode,
-          oid: createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
+        const oid = createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
+        if ((i?.oid !== oid && bytes.includes(13)) || !previewable(bytes)) {
+          entries.set(path, blocked(i))
+          continue
         }
+        remaining -= bytes.length
+        supported(remaining >= 0)
+        workId = { oid }
+        work = { mode: i?.mode === "100755" ? "100755" : "100644", bytes }
       }
       const changes = classify(h, i, workId)
+      if (changes.blocked) {
+        entries.set(path, blocked(i))
+        continue
+      }
       // 인덱스에서 제거한 파일이 디스크에 남아도 제외 규칙에 걸리면 미추적 목록에는 없다.
       if (changes.untracked && !untracked.has(path)) delete changes.untracked
-      entries.set(path, { head, index: staged, work, flags: i, changes })
+      entries.set(path, { head: null, index: null, work, flags: i, changes })
+      if (work && workId && ((!i?.intent && i?.oid === workId.oid) || h?.oid === workId.oid))
+        blobs.set(workId.oid, work.bytes)
+      if (h) ids.add(h.oid)
+      if (i && !i.intent) ids.add(i.oid)
     }
+    if (ids.size) {
+      const sizes = blobSizes(
+        ids,
+        await git(["cat-file", "--batch-check"], `${Array.from(ids).join("\n")}\n`),
+      )
+      ids.clear()
+      for (const [id, bytes] of blobs) unchanged(sizes.get(id) === bytes.length)
+      for (const [path, entry] of entries) {
+        if (entry.changes.blocked) continue
+        const h = heads.get(path)
+        const i = entry.flags?.intent ? null : entry.flags
+        if (
+          (h && (sizes.get(h.oid) ?? Infinity) > mib) ||
+          (i && (sizes.get(i.oid) ?? Infinity) > mib)
+        ) {
+          entries.set(path, blocked(entry.flags))
+          continue
+        }
+        if (h && !blobs.has(h.oid)) ids.add(h.oid)
+        if (i && !blobs.has(i.oid)) ids.add(i.oid)
+      }
+      if (ids.size)
+        await guarded(() =>
+          readBlobs(isolated, ids, mib, (id, bytes) => {
+            unchanged(sizes.get(id) === bytes.length)
+            if (!previewable(bytes)) return
+            remaining -= bytes.length
+            supported(remaining >= 0)
+            blobs.set(id, bytes)
+          }),
+        )
+      function version(entry: Entry | null | undefined): Version {
+        if (!entry) return null
+        const bytes = blobs.get(entry.oid)
+        supported(entry.mode === "100644" || entry.mode === "100755")
+        return bytes ? { mode: entry.mode, bytes } : null
+      }
+      for (const [path, entry] of entries) {
+        if (entry.changes.blocked) continue
+        const h = heads.get(path)
+        const i = entry.flags?.intent ? null : entry.flags
+        entry.head = version(h)
+        entry.index = version(i)
+        if ((h && !entry.head) || (i && !entry.index)) entries.set(path, blocked(entry.flags))
+      }
+    }
+    unchanged(isDeepStrictEqual(await workTreeState.others(git, index), others))
     recheck()
     metadataTree(join(common, "objects"), { left: 20_000 })
     for (const [path, seen] of metadata)
       if (seen) unchanged(read(path, file(path)).equals(seen.bytes))
-    const after = workTree(root)
-    unchanged(after.size === nodes.size)
-    for (const [path, stat] of after) {
-      const previous = nodes.get(path)
-      unchanged(previous && stamp(previous) === stamp(stat))
-      const work = entries.get(path)?.work
-      if (work) unchanged(read(join(root, path), stat).equals(work.bytes))
+    for (const [path, previous] of nodes) {
+      const full = join(root, path)
+      const stat = present(full)
+      if (!previous) unchanged(!stat)
+      else if (previous.isDirectory())
+        unchanged(stat && directory(full) === `${previous.dev}:${previous.ino}`)
+      else {
+        unchanged(stat && stamp(previous) === stamp(file(full, stat)))
+        const work = entries.get(path)?.work
+        if (work) unchanged(read(full, stat).equals(work.bytes))
+      }
     }
     return { ref, oid, entries }
   } finally {

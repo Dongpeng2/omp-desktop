@@ -19,8 +19,8 @@ import { join } from "node:path"
 import { expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
-import { gitCommand } from "../worktrees"
 import { capture } from "./capture"
+import { gitCommand } from "./command"
 
 function setup(format = "sha1") {
   const base = realpathSync.native(mkdtempSync(join(process.cwd(), ".capture-")))
@@ -38,6 +38,7 @@ function setup(format = "sha1") {
         ...options,
         env: {
           ...options.env,
+          GIT_ALLOW_PROTOCOL: command[0] === "clone" ? "file" : "",
           HOME: home,
           XDG_CONFIG_HOME: home,
           USERPROFILE: home,
@@ -103,6 +104,86 @@ test("R09-AC1 연결 Worktree의 HEAD·복사 인덱스·디스크 원문을 구
   expect(readdirSync(options.folder)).toEqual([])
 })
 
+test("R09-AC1 로컬 복제본의 원격·브랜치·작성자 정보는 실행하지 않고 비교한다", async () => {
+  const { base, cwd, git, options } = setup()
+  writeFileSync(join(cwd, "f"), "old")
+  git(cwd, "add", ".")
+  git(cwd, "commit", "-qm", "initial")
+  const clone = join(base, "복제본")
+  git(base, "clone", "-q", "--template=", "--no-hardlinks", cwd, clone)
+  git(clone, "config", "user.name", "Fixture")
+  git(clone, "config", "user.email", "test@example.invalid")
+  writeFileSync(join(clone, "f"), "new")
+  const repository = inspectRoot(clone)
+  const source = { ...options, workspace: repository, repository }
+  const before = hashes(base)
+  expect((await capture(source)).entries.get("f")?.changes).toEqual({ unstaged: "modified" })
+  expect(hashes(base)).toEqual(before)
+  git(clone, "config", "remote.origin.promisor", "true")
+  await expect(capture(source)).rejects.toThrow("unsupported")
+  git(clone, "config", "--unset", "remote.origin.promisor")
+  git(clone, "config", "include.path", "other")
+  await expect(capture(source)).rejects.toThrow("unsupported")
+})
+
+const blocked = { head: null, index: null, work: null, changes: { blocked: "unsupported" } }
+
+test("R09-AC1 LF 인덱스와 CRLF 디스크의 차이는 수정으로 단정하지 않는다", async () => {
+  const { cwd, git, options } = setup()
+  writeFileSync(join(cwd, "converted"), "a\n")
+  writeFileSync(join(cwd, "same"), "b\r\n")
+  git(cwd, "add", ".")
+  git(cwd, "commit", "-qm", "initial")
+  writeFileSync(join(cwd, "converted"), "a\r\n")
+  writeFileSync(join(cwd, "new"), "new\r\n")
+  expect(git(cwd, "-c", "core.autocrlf=true", "hash-object", "--path=converted", "converted")).toBe(
+    git(cwd, "rev-parse", ":converted"),
+  )
+  const before = hashes(cwd)
+  const { entries } = await capture(options)
+  expect(entries.get("converted")).toMatchObject(blocked)
+  expect(entries.get("new")).toMatchObject(blocked)
+  expect(entries.get("same")?.changes).toEqual({})
+  expect(entries.get("same")?.work?.bytes).toEqual(Buffer.from("b\r\n"))
+  expect(hashes(cwd)).toEqual(before)
+})
+
+test("R09-AC1 혼합 자료에서 대형·이진·LFS·특수 모드는 개별 차단하고 변경 원문을 보존한다", async () => {
+  const { cwd, git, options } = setup()
+  writeFileSync(join(cwd, "good"), "head\n")
+  writeFileSync(join(cwd, "binary"), Buffer.from([0, 1]))
+  writeFileSync(join(cwd, "large"), Buffer.alloc(1024 * 1024 + 1, 65))
+  writeFileSync(join(cwd, "asset"), "pointer")
+  writeFileSync(join(cwd, ".gitattributes"), "asset filter=lfs diff=lfs\n")
+  git(cwd, "add", ".")
+  const target = git(cwd, "rev-parse", ":asset")
+  git(cwd, "update-index", "--add", "--cacheinfo", `120000,${target},link`)
+  git(cwd, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},module`)
+  git(cwd, "commit", "-qm", "initial")
+  writeFileSync(join(cwd, "good"), "index\n")
+  writeFileSync(join(cwd, "binary"), "now text")
+  writeFileSync(join(cwd, "large"), "small")
+  writeFileSync(join(cwd, "invalid"), Buffer.from([255]))
+  git(cwd, "add", "good", "binary", "large", "invalid")
+  writeFileSync(join(cwd, "good"), "work")
+  writeFileSync(join(cwd, "asset"), "work")
+  writeFileSync(join(cwd, "invalid"), "work")
+  writeFileSync(join(cwd, "new"), Buffer.from([0]))
+  mkdirSync(join(cwd, "module"))
+  const before = hashes(cwd)
+  const { entries } = await capture(options)
+  for (const path of ["binary", "large", "asset", "link", "module", "invalid", "new"])
+    expect(entries.get(path)).toMatchObject(blocked)
+  expect(entries.get("good")).toMatchObject({
+    head: { bytes: Buffer.from("head\n") },
+    index: { bytes: Buffer.from("index\n") },
+    work: { bytes: Buffer.from("work") },
+    changes: { staged: "modified", unstaged: "modified" },
+  })
+  expect(hashes(cwd)).toEqual(before)
+  expect(readdirSync(options.folder)).toEqual([])
+})
+
 test("R09-AC1 같은 원문도 인덱스·디스크 변환 지시가 있으면 clean으로 오인하지 않는다", async () => {
   const { cwd, git, options } = setup()
   writeFileSync(join(cwd, "f"), "a\n")
@@ -110,10 +191,14 @@ test("R09-AC1 같은 원문도 인덱스·디스크 변환 지시가 있으면 c
   git(cwd, "add", ".")
   git(cwd, "commit", "-qm", "initial")
   writeFileSync(join(cwd, ".gitattributes"), "")
-  await expect(capture(options)).rejects.toThrow("unsupported")
+  const staged = hashes(cwd)
+  expect((await capture(options)).entries.get("f")).toMatchObject(blocked)
+  expect(hashes(cwd)).toEqual(staged)
   git(cwd, "add", ".")
   writeFileSync(join(cwd, ".gitattributes"), "f text eol=crlf\n")
-  await expect(capture(options)).rejects.toThrow("unsupported")
+  const disk = hashes(cwd)
+  expect((await capture(options)).entries.get("f")).toMatchObject(blocked)
+  expect(hashes(cwd)).toEqual(disk)
   git(cwd, "config", "filter.probe.clean", "echo bad > ran")
   git(cwd, "config", "diff.probe.textconv", "echo bad > ran")
   git(cwd, "config", "diff.external", "echo bad > ran")
@@ -253,8 +338,9 @@ test.each(["symlink", "junction", "hardlink"])(
         git(cwd, "update-index", "--add", "--cacheinfo", `120000,${id},link`)
       }
     }
-    const expected = kind === "symlink" && lstatSync(path).isFile() ? "unsupported" : "denied"
-    await expect(capture(options)).rejects.toThrow(expected)
+    if (kind === "symlink" && lstatSync(path).isFile())
+      expect((await capture(options)).entries.get("link")).toMatchObject(blocked)
+    else await expect(capture(options)).rejects.toThrow("denied")
     expect(readFileSync(data, "utf8")).toBe("private")
   },
 )
@@ -290,6 +376,32 @@ test("R09-AC1 HOME 생략·격리 양쪽에서 설치본의 .doc 속성을 적�
   expect((await capture(options)).entries.get(name)?.changes).toEqual({ untracked: true })
 })
 
+test("R09-AC1 무시된 출력 폴더의 링크·내부 저장소·변경은 비교에 관여하지 않는다", async () => {
+  const { base, cwd, git, options } = setup()
+  const generated = join(cwd, "src", "out")
+  const target = join(base, "outside")
+  mkdirSync(generated, { recursive: true })
+  mkdirSync(target)
+  writeFileSync(join(target, "private"), "outside")
+  writeFileSync(join(cwd, "src", "f"), "original")
+  writeFileSync(join(cwd, "src", ".gitignore"), "out/\nignored\n")
+  git(cwd, "add", ".")
+  git(cwd, "commit", "-qm", "initial")
+  symlinkSync(target, join(generated, "dep"), "junction")
+  mkdirSync(join(generated, ".git"))
+  linkSync(join(target, "private"), join(cwd, "src", "ignored"))
+  writeFileSync(join(cwd, "src", "f"), "edited")
+  writeFileSync(join(cwd, "src", "new"), "untracked")
+  const pending = capture(options)
+  writeFileSync(join(generated, "cache"), "changed")
+  const { entries } = await pending
+  expect(Array.from(entries.keys()).sort()).toEqual(["src/.gitignore", "src/f", "src/new"])
+  expect(entries.get("src/f")?.changes).toEqual({ unstaged: "modified" })
+  expect(entries.get("src/new")?.changes).toEqual({ untracked: true })
+  expect(readFileSync(join(target, "private"), "utf8")).toBe("outside")
+  expect(readFileSync(join(generated, "cache"), "utf8")).toBe("changed")
+})
+
 test("R09-AC1 인덱스에서만 제거한 파일은 무시 규칙과 디스크 부재를 혼동하지 않는다", async () => {
   const { cwd, git, options } = setup()
   for (const path of ["removed", "keep", "tracked"]) writeFileSync(join(cwd, path), "original")
@@ -322,13 +434,15 @@ test("R09-AC1 특수 상태는 clean으로 보고하지 않고 작업 사본과 
   await expect(capture(options)).rejects.toThrow("conflict")
   expect(readFileSync(lock, "utf8")).toBe("owner")
   rmSync(lock)
-  writeFileSync(path, Buffer.from([0, 255]))
-  await expect(capture(options)).rejects.toThrow("unsupported")
-  writeFileSync(path, Buffer.alloc(1024 * 1024 + 1))
-  await expect(capture(options)).rejects.toThrow("unsupported")
+  for (const bytes of [Buffer.from([0, 255]), Buffer.alloc(1024 * 1024 + 1)]) {
+    writeFileSync(path, bytes)
+    const before = hashes(cwd)
+    expect((await capture(options)).entries.get("f")).toMatchObject(blocked)
+    expect(hashes(cwd)).toEqual(before)
+  }
   writeFileSync(path, "normal")
   git(cwd, "update-index", "--add", "--cacheinfo", `120000,${id},link`)
   const before = hashes(cwd)
-  await expect(capture(options)).rejects.toThrow("unsupported")
+  expect((await capture(options)).entries.get("link")).toMatchObject(blocked)
   expect(hashes(cwd)).toEqual(before)
 })

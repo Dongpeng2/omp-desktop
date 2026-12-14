@@ -51,7 +51,11 @@ function checkTree(cache: Buffer, width: number, count: number) {
   requireIndex(offset === cache.length)
 }
 
-export function decodeIndex(bytes: Buffer, format: "sha1" | "sha256"): IndexFlag[] {
+export function decodeIndex(
+  bytes: Buffer,
+  format: "sha1" | "sha256",
+  purpose?: "capture",
+): IndexFlag[] {
   const width = format === "sha1" ? 20 : 32
   requireIndex(bytes.length >= 12 + width && bytes.length < 16 * 1024 * 1024)
   const body = bytes.subarray(0, -width)
@@ -69,7 +73,11 @@ export function decodeIndex(bytes: Buffer, format: "sha1" | "sha256"): IndexFlag
     const start = offset
     requireIndex(start + 42 + width <= body.length)
     const mode = body.readUInt32BE(start + 24).toString(8)
-    requireIndex(mode === "100644" || mode === "100755")
+    requireIndex(
+      mode === "100644" ||
+        mode === "100755" ||
+        (purpose === "capture" && (mode === "120000" || mode === "160000")),
+    )
     const oid = body.toString("hex", start + 40, start + 40 + width)
     requireIndex(!/^0+$/.test(oid))
     const flags = body.readUInt16BE(start + 40 + width)

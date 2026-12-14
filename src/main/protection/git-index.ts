@@ -12,9 +12,9 @@ import {
 } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { isDeepStrictEqual, promisify } from "node:util"
+import { gitCommand } from "../git/command"
 import { DesktopError } from "../ipc"
 import { inspectRoot, type Root, within } from "../paths"
-import { gitCommand } from "../worktrees"
 import { type Objects, separate, validateName } from "./objects"
 import type { IndexRef } from "./types"
 
