@@ -1,0 +1,74 @@
+import { execFile } from "node:child_process"
+import { readFile, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { promisify } from "node:util"
+import { expect, test } from "./desktop"
+
+test("R14-AC1 X는 창만 숨기고 다시 열어도 같은 작업 화면을 보여준다", async ({ home }, info) => {
+  const system = process.env.SystemRoot ?? "C:\\Windows"
+  const { stdout } = await promisify(execFile)(
+    require("electron"),
+    ["tests/e2e/visibility.cjs", `--user-data-dir=${home}`, "--lang=ko"],
+    {
+      timeout: 25000,
+      env: {
+        SystemRoot: system,
+        WINDIR: system,
+        PATH: join(system, "System32"),
+        USERPROFILE: home,
+        HOME: home,
+        APPDATA: home,
+        LOCALAPPDATA: home,
+        TEMP: home,
+        TMP: home,
+        PI_CODING_AGENT_DIR: join(home, ".omp", "agent"),
+        LIVE: info.outputPath("live.png"),
+        REOPENED: info.outputPath("reopened.png"),
+        EXTERNAL: info.outputPath("external.png"),
+        HTTP_PROXY: "http://127.0.0.1:1",
+        HTTPS_PROXY: "http://127.0.0.1:1",
+      },
+    },
+  )
+  expect(stdout).toContain("desktop visible again")
+})
+
+for (const settings of [true, false])
+  test(
+    "R14-AC2 외부 설정 파일을 보존하고 종료 실패를 한 번 알린다: " +
+      (settings ? "설정" : "빈 화면"),
+    async ({ home, launch }, info) => {
+      const desktop = await launch(settings ? "en" : "ko")
+      const page = await desktop.firstWindow()
+      const main = await desktop.browserWindow(page)
+      await main.evaluate((win) => win.setSize(640, 440))
+      const button = page.getByRole("button", { name: settings ? "Settings" : "설정", exact: true })
+      await expect(button).toBeVisible()
+      if (settings) {
+        await button.click()
+        await expect(page.getByRole("searchbox")).toBeFocused()
+      }
+      const file = join(home, "settings.json")
+      const other = JSON.stringify({ unsupported: 12 })
+      await writeFile(file, other)
+      await desktop.evaluate(({ app }) => {
+        setImmediate(() => app.quit())
+      })
+      const container = settings ? page.getByRole("dialog") : page.getByRole("main")
+      const alert = container
+        .getByRole("alert")
+        .filter({ hasText: settings ? "Window position" : "창 위치" })
+      await expect(alert).toBeVisible()
+      await expect(alert).toBeInViewport({ ratio: 1 })
+      if (settings) await expect(page.getByRole("searchbox")).toBeFocused()
+      await page.screenshot({ path: info.outputPath("cannot-save.png") })
+      await page.keyboard.press("Tab")
+      await expect(alert).toHaveCount(0)
+      const closed = desktop.waitForEvent("close")
+      await desktop.evaluate(({ app }) => {
+        setImmediate(() => app.quit())
+      })
+      await closed
+      expect(await readFile(file, "utf8")).toBe(other)
+    },
+  )

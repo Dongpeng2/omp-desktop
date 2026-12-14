@@ -5,9 +5,7 @@ import { expect, test } from "./chat-fixture"
 import { expectedRuntime } from "./environment"
 
 async function quit(app: ElectronApplication) {
-  await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0]?.close()
-  })
+  await app.evaluate(({ app }) => app.quit())
   return prompt(app, "작업을 중단하고 종료할까요?")
 }
 
@@ -27,16 +25,25 @@ for (const crash of [true, false]) {
       await button(page, "전송").click()
       await expect.poll(() => chat.calls.length).toBe(1)
       await expect(input).toHaveValue("")
-      const closed = app.waitForEvent("close")
       if (crash) {
         // Windows Playwright can spawn through cmd.exe; kill the isolated Electron main, not its shell.
         const pid = await app.evaluate(() => process.pid)
+        const closed = app.waitForEvent("close")
         expect(process.kill(pid, "SIGKILL")).toBe(true)
+        await closed
       } else {
         chat.chunk(0, "취소 전 델타")
         const log = page.getByRole("region", { name: "대화 이력" })
         await expect(log).toContainText("취소 전 델타")
+        const main = await app.browserWindow(page)
+        await main.evaluate((win) => win.close())
+        await expect.poll(() => main.evaluate((win) => win.isVisible())).toBe(false)
+        chat.chunk(0, "숨긴 뒤 델타")
         await answer(await quit(app), "중단 후 종료", false)
+        await expect(log).toContainText("숨긴 뒤 델타")
+        await expect
+          .poll(() => main.evaluate((win) => win.isEnabled() && win.isVisible()))
+          .toBe(true)
         chat.chunk(0, "취소 후 델타")
         await expect(log).toContainText("취소 후 델타")
         for (const action of ["추가 지시", "후속 요청"]) {
@@ -50,9 +57,8 @@ for (const crash of [true, false]) {
         await expect(confirmation.getByRole("alertdialog")).toContainText(workspace)
         await expect(confirmation.getByRole("alertdialog")).not.toContainText(/원문|질문|초안/)
         await confirmation.screenshot({ path: info.outputPath("exit-decision.png") })
-        await answer(confirmation, "중단 후 종료")
+        await Promise.all([app.waitForEvent("close"), answer(confirmation, "중단 후 종료")])
       }
-      await closed
       await expect.poll(() => chat.closed(0)).toBe(true)
       const reopened = await launch("ko", ompEnv)
       const next = await reopened.firstWindow()

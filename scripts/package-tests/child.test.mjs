@@ -71,6 +71,15 @@ test("격리 데스크톱에서 자식의 최소화된 주 창만 복원하고 �
   fixture("activate")
 })
 
+test("트레이에서 숨긴 자식의 주 창만 열고 도우미·확인창·잘못된 표시가 있는 창은 그대로 둔다", () => {
+  fixture("tray")
+  fixture("tray-minimized")
+})
+
+test("주 창 표시가 없는 숨긴 검사 창은 활성화 요청으로 열리지 않는다", () => {
+  fixture("check")
+})
+
 test("인계 전 런처가 강제 종료되면 자손까지 종료되고 독점 잠금이 풀린다", () => {
   fixture("crash")
 })
@@ -105,6 +114,10 @@ class Fixture {
     static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool SetProp(IntPtr window, string name, IntPtr value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
     // Both fixture processes exit on this private desktop. Never switch the input desktop.
     static void Isolate(string name) {
@@ -112,12 +125,18 @@ class Fixture {
         Check(desktop != IntPtr.Zero && SetThreadDesktop(desktop), "private desktop");
     }
 
-    static IntPtr Minimized(bool visible) {
-        var window = CreateWindowEx(0, "STATIC", "Fixture", visible ? 0x30cf0000 : 0x20cf0000,
-            0, 0, 200, 100, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    static IntPtr Window(bool visible, bool minimized = true, IntPtr owner = default(IntPtr)) {
+        int style = 0xcf0000 | (visible ? 0x10000000 : 0) | (minimized ? 0x20000000 : 0);
+        var window = CreateWindowEx(0, "STATIC", "Fixture", style,
+            0, 0, 200, 100, owner, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         if (visible) ShowWindow(window, 7); // SW_SHOWMINNOACTIVE
-        Check(IsIconic(window) && IsWindowVisible(window) == visible, "initial window state");
+        Check(window != IntPtr.Zero && IsIconic(window) == minimized && IsWindowVisible(window) == visible,
+            "initial window state");
         return window;
+    }
+
+    static void Mark(IntPtr window, int pid) {
+        Check(SetProp(window, "OMPDesktop.MainWindow", new IntPtr(pid)), "mark window");
     }
 
     static readonly string Exe = Assembly.GetExecutingAssembly().Location;
@@ -168,24 +187,46 @@ class Fixture {
             }
             return 0;
         case "activate":
+        case "tray":
+        case "tray-minimized":
+        case "check":
             string desktop = Guid.NewGuid().ToString("N");
             Isolate(desktop);
             using (var c = Start("windows")) {
                 c.Send(desktop);
-                var windows = c.Read(3000).Split(' ');
-                var main = new IntPtr(long.Parse(windows[0]));
-                var hidden = new IntPtr(long.Parse(windows[1]));
-                var unrelated = Minimized(true);
+                c.Send(a[0]);
+                var main = new IntPtr(long.Parse(c.Read(3000)));
+                var unrelated = Window(true);
+                Mark(unrelated, c.Pid);
                 c.Activate();
-                Check(SpinWait.SpinUntil(() => !IsIconic(main), 1500) && IsWindowVisible(main), "still minimized");
-                Check(!IsWindowVisible(hidden) && IsIconic(unrelated), "wrong window");
+                if (a[0] != "check")
+                    Check(SpinWait.SpinUntil(() => IsWindowVisible(main) && !IsIconic(main), 1500), "main not restored");
+                Check(IsIconic(unrelated), "foreign window restored");
+                // Drain the private UI thread before checking that no decoy was shown.
+                Check(PostMessage(main, 0x12, IntPtr.Zero, IntPtr.Zero), "WM_QUIT");
+                Check(c.Wait(3000) == 0, "wrong window");
             }
             return 0;
-        case "windows":
+        case "windows": {
             Isolate(Console.ReadLine());
-            Console.Write(Minimized(true).ToInt64() + " " + Minimized(false).ToInt64() + "\n");
+            string scenario = Console.ReadLine();
+            int pid = Process.GetCurrentProcess().Id;
+            var main = Window(scenario == "activate", scenario == "activate" || scenario == "tray-minimized");
+            bool tray = scenario.StartsWith("tray");
+            if (tray) Mark(main, pid);
+            var helper = Window(tray);
+            var hidden = Window(false);
+            var stale = Window(false);
+            Mark(stale, pid + 1);
+            var owned = Window(false, true, hidden);
+            Mark(owned, pid);
+            Console.Write(main.ToInt64() + "\n");
             System.Windows.Forms.Application.Run();
+            Check(!IsWindowVisible(hidden) && !IsWindowVisible(owned) && !IsWindowVisible(stale), "decoy shown");
+            Check(IsWindowVisible(helper) == tray && IsIconic(helper), "helper restored");
+            Check(IsWindowVisible(main) == (scenario != "check"), "wrong main visibility");
             return 0;
+        }
         case "tree":
             using (var c = Start("branch"))
             using (var leaf = Process.GetProcessById(int.Parse(c.Read(3000)))) {

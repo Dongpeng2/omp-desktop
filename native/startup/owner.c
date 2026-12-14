@@ -125,10 +125,69 @@ static void release(void *parent) {
 // Electron may be renamed. Resolve the stable C ABI from the loaded EXE only.
 #define HOST(name) __typeof__(&name) host_##name = (__typeof__(&name))(void *)GetProcAddress(host, #name)
 
+static BOOL mark_window(HWND window, bool attach) {
+    static HWND bound;
+    const WCHAR *key = L"OMPDesktop.MainWindow";
+    DWORD pid;
+    // Only the creating UI thread may change its top-level window's presentation hint.
+    if (!window || GetWindowThreadProcessId(window, &pid) != GetCurrentThreadId() ||
+            pid != GetCurrentProcessId() || GetAncestor(window, GA_ROOT) != window ||
+            GetAncestor(window, GA_PARENT) != GetDesktopWindow() || GetWindow(window, GW_OWNER))
+        return FALSE;
+
+    HANDLE marker = (HANDLE)(ULONG_PTR)pid;
+    if (attach) {
+        if ((bound && bound != window) || !SetPropW(window, key, marker)) return FALSE;
+        bound = window;
+    } else {
+        if (bound != window || GetPropW(window, key) != marker ||
+                RemovePropW(window, key) != marker) return FALSE;
+        bound = NULL;
+    }
+    return TRUE;
+}
+
+static napi_value main_window(napi_env env, napi_callback_info info) {
+    HMODULE host = GetModuleHandleW(NULL);
+    HOST(napi_get_cb_info);
+    HOST(napi_get_value_bool);
+    HOST(napi_is_buffer);
+    HOST(napi_get_global);
+    HOST(napi_get_named_property);
+    HOST(napi_instanceof);
+    HOST(napi_get_buffer_info);
+    HOST(napi_get_boolean);
+    napi_value args[2], global, buffer, result;
+    size_t count = ARRAYSIZE(args), size;
+    bool attach, valid;
+    void *bytes;
+    HWND window;
+    BOOL success = FALSE;
+    // napi_is_buffer also accepts ordinary typed array views on some hosts.
+    if (host_napi_get_cb_info && host_napi_get_value_bool && host_napi_is_buffer &&
+            host_napi_get_global && host_napi_get_named_property && host_napi_instanceof &&
+            host_napi_get_buffer_info &&
+            host_napi_get_cb_info(env, info, &count, args, NULL, NULL) == napi_ok && count == 2 &&
+            host_napi_get_value_bool(env, args[1], &attach) == napi_ok &&
+            host_napi_is_buffer(env, args[0], &valid) == napi_ok && valid &&
+            host_napi_get_global(env, &global) == napi_ok &&
+            host_napi_get_named_property(env, global, "Buffer", &buffer) == napi_ok &&
+            host_napi_instanceof(env, args[0], buffer, &valid) == napi_ok && valid &&
+            host_napi_get_buffer_info(env, args[0], &bytes, &size) == napi_ok &&
+            size == sizeof(window) && bytes) {
+        memcpy(&window, bytes, sizeof(window));
+        success = mark_window(window, attach);
+    }
+    if (!host_napi_get_boolean || host_napi_get_boolean(env, success, &result) != napi_ok)
+        return NULL;
+    return result;
+}
+
 NAPI_MODULE_INIT() {
     HMODULE host = GetModuleHandleW(NULL);
     HOST(napi_throw_error);
     HOST(napi_create_uint32);
+    HOST(napi_create_function);
     HOST(napi_create_string_utf16);
     HOST(napi_set_named_property);
     HOST(napi_add_env_cleanup_hook);
@@ -153,7 +212,10 @@ NAPI_MODULE_INIT() {
         if (host_napi_create_string_utf16(env, (const char16_t *)paths[i], NAPI_AUTO_LENGTH, &value) != napi_ok ||
                 host_napi_set_named_property(env, exports, keys[i], value) != napi_ok) goto fail;
     }
-    if (WaitForSingleObject(parent, 0) != WAIT_TIMEOUT ||
+    if (!host_napi_create_function ||
+            host_napi_create_function(env, "mainWindow", NAPI_AUTO_LENGTH, main_window, NULL, &value) != napi_ok ||
+            host_napi_set_named_property(env, exports, "mainWindow", value) != napi_ok ||
+            WaitForSingleObject(parent, 0) != WAIT_TIMEOUT ||
             host_napi_add_env_cleanup_hook(env, release, parent) != napi_ok) goto fail;
     CoTaskMemFree(local);
     return exports;

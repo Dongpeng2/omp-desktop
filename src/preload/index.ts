@@ -2,7 +2,7 @@ import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
-import { appApi, type Operation } from "../shared/ipc"
+import { appApi, type Operation, quitBlocked } from "../shared/ipc"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
 import { updateSnapshot, desktopUpdateApi as updates, updatesChanged } from "../shared/updates"
@@ -39,6 +39,7 @@ const desktop = {
     preferences: method(appApi.preferences),
     settingsTransfer: method(appApi.settingsTransfer),
     diagnostics: method(diagnosticsApi),
+    onQuitBlocked: subscribe("app:quit-blocked", quitBlocked),
   },
   desktopUpdate: {
     state: () => call(updates.state, {}),
