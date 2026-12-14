@@ -62,6 +62,14 @@
 - **Plan·Todo**: `--extension`의 `registerCommand`, `setActiveTools`, `tool_call`, 계획 제안 도구로 별도 OMP 모드를 시험했다. 생성·수정 후 16단계 전체와 식별자·버전·해시를 대조했다. 거절·취소·이전 응답은 전환하지 않았고 최신 승인 뒤만 도구가 복귀했다. 기준본 미확보 시 쓰기가 차단됐고, 확보한 뒤에도 별도의 일회 승인과 다음 호출의 재승인을 확인했다. `abort`만으로는 대기 승인이 만료되지 않았다. `new_session` 후 확장 내부 상태도 남으므로 전환 시 초기화가 필요하다. 호스트 직접 명령은 우회할 수 있어 앱의 허용 목록이 필수다. `set_todos` 후 추가·재개·완료·포기를 실제 이벤트와 대조했다. 내장 Plan 전환이나 Desktop 인수의 근거는 아니다.
 - **미리보기**: 기본 브라우저의 `app`은 CDP 탐색 주소를 요구했고 `target` 선택은 접근 제한이 아니었다. 격리한 두 `WebContentsView`에서 [공식 도구 확장](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/extensions.md)이 요청한 조작을 허용된 뷰의 디버거에만 전달했다. A만 이동·클릭·한글 입력이 반영되고 B는 불변이었다. 허용 전·해제 뒤·전환 뒤 요청, 대상 변조와 응답 재사용은 거부됐다. OMP 내장 브라우저를 같은 뷰에 연결한 시험은 아니다.
 
+### 세션과 실행 경계 추가 시험
+
+Windows 11 x64, OMP 19.6.0, 임시 홈·세션·데몬과 루프백 제공자를 사용했다. 사용자 계정과 설정에는 쓰지 않았다.
+
+- **세션**: `ready`와 `set_session_name`만으로는 파일이 생기지 않았다. `new_session`은 빈 원본도 저장했고, 없는 파일이나 0바이트 원본으로 `switch_session`하면 다른 ID의 파일이 생겼다. `autoResume:true`에서 임시 난수 `--session-id`를 넣어 자동 재개를 막았다. `get_session_lease`는 같은 데몬의 점유만 보였다. 이름 저장 실패 뒤 메모리에만 새 이름이 남았고 한글 150자는 재개 시 52자로 줄었다. [제목 슬롯](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/session/session-title-slot.ts)과 ID·실제 원본을 대조해야 한다.
+- **전송**: `--no-tools`에서 `get_state.dumpTools`가 빈 배열이고 실제 모델 요청에 도구가 없었다. 그러나 `@` 참조는 해당 파일 내용을 자동 전달했고 명령형 헤더는 실행됐다. `--config`도 [값 해석](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/config/resolve-config-value.ts)을 막지 못했다. 응답을 보류하고 두 종류의 지시를 각 2건 대기시킨 뒤 `abort`는 4건을 모두 추가 전송했으나 `abort_and_restore_queue`는 4건을 회수하고 다음 요청에도 섞지 않았다.
+- **제공자**: 빈 프로필에서 기본 모델이 없으면 부팅 전에 종료됐다. 명시한 카탈로그 모델로 `--offline --no-session --no-tools` 관리 조회 시 로그인 제공자 104개, 사용 가능 모델 0개, 루프백 호출 0건이었다. `authenticated`는 유효성 증명이 아니다. 로컬 vLLM 로그인 취소 응답이 자격 행을 추가한 사례, 자체 서버가 가짜 키를 오류에 반사하자 실제 OMP 로그·JSONL에 원문이 남은 사례가 있다. `auth import -`는 해당 제공자의 API 키 전체를 교체한다. [인증 처리](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/commands/auth.ts)
+
 ## 미검증 범위
 
 - `get_login_providers` 조회는 성공했지만 실제 로그인·로그아웃, 기존 계정·세션 이전은 시험하지 않았다.

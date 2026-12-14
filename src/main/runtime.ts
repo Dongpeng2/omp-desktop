@@ -4,10 +4,12 @@ import { isAbsolute, join, relative } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import type { BrowserWindow } from "electron"
 import { z } from "zod"
+import { catalogApi } from "../shared/catalog"
 import type { ApprovalMode, Project } from "../shared/runtime"
 import { type Offer, type RuntimeStatus, runtimeApi } from "../shared/runtime-api"
 import { choose, confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
+import { readCatalog, readModels } from "./omp/catalog"
 import {
   assertUnchanged,
   discover,
@@ -17,25 +19,77 @@ import {
   latest,
   managedPath,
   type Release,
+  recheck,
   replace,
 } from "./omp/install"
-import { Rpc } from "./omp/rpc"
+import { readProfile } from "./omp/profile"
+import { type Frame, Rpc, RpcError } from "./omp/rpc"
+import type { Sessions } from "./sessions"
 
 type Candidate = RuntimeStatus["candidates"][number]
+type Verification = Pick<NonNullable<RuntimeStatus["current"]>, "protocol" | "management">
 const state = z.object({
   sessionId: z.string().min(1),
   isStreaming: z.boolean(),
   isSettled: z.boolean(),
 })
 
+const restricted = [
+  "--offline",
+  "--no-tools",
+  "--no-extensions",
+  "--no-lsp",
+  "--no-pty",
+  "--no-title",
+  "--no-skills",
+  "--no-context-files",
+  "--no-rules",
+]
+const inspectionModel = "openai/gpt-5.2"
+
+function checkedProfile(cwd: string) {
+  try {
+    return readProfile(cwd)
+  } catch (error) {
+    if (error instanceof DesktopError) throw new DesktopError("profile")
+    throw error
+  }
+}
+
+function guardFrame(frame: Frame) {
+  if (frame.type === "notice" && frame.source === "session-persistence")
+    throw new DesktopError("io")
+  if (
+    frame.type === "extension_ui_request" &&
+    !["notify", "setStatus", "setWidget", "setTitle"].includes(String(frame.method))
+  )
+    throw new DesktopError("unsupported")
+}
+
+export async function checkRestricted(rpc: Rpc, management = false) {
+  const data = await rpc.request("get_state")
+  const safe = state
+    .extend({
+      dumpTools: z.array(z.never()),
+      model: z.object({ provider: z.string(), id: z.string() }).optional(),
+    })
+    .safeParse(data)
+  if (!safe.success) throw new DesktopError("unsupported")
+  const { model, isStreaming, isSettled } = safe.data
+  if (isStreaming || !isSettled) throw new DesktopError("busy")
+  if (management && (!model || `${model.provider}/${model.id}` !== inspectionModel))
+    throw new DesktopError("unsupported")
+}
+
 export class Runtime {
   private candidates: Candidate[] = []
-  private verified = new Map<string, Executable>()
-  private selected?: { exe: Executable; candidateId: string; protocol: number }
+  private readonly verified = new Map<string, { exe: Executable; checkedAt: number }>()
+  private selected?: { exe: Executable; candidateId: string } & Verification
   private pending?: { offer: Offer; release: Release; previous?: Executable }
   private state: RuntimeStatus["state"] = "checking"
   private readonly neutral: string
-  private readonly probes = new Set<Rpc>()
+  private readonly connections = new Set<Rpc>()
+  private sessions?: Sessions
   private changing?: ReturnType<typeof Promise.withResolvers<void>>
 
   constructor(
@@ -48,13 +102,13 @@ export class Runtime {
   }
 
   get active() {
-    return Boolean(this.changing) || this.probes.size > 0
+    return Boolean(this.changing)
   }
   get idle() {
     return this.changing?.promise
   }
   get pids() {
-    return Array.from(this.probes, (rpc) => rpc.pid)
+    return Array.from(this.connections, (rpc) => rpc.pid)
   }
 
   get status(): RuntimeStatus {
@@ -66,24 +120,30 @@ export class Runtime {
         ...this.candidate(selected.exe, selected.candidateId),
         version: selected.exe.version,
         protocol: selected.protocol,
+        management: selected.management,
       },
     }
   }
 
-  bind(handle: ReturnType<typeof bindWindow>) {
+  bind(handle: ReturnType<typeof bindWindow>, sessions?: Sessions) {
+    this.sessions = sessions
+    handle(catalogApi, () => this.exclusive(() => this.observe(readCatalog)))
     handle(runtimeApi.inspect, () => this.exclusive(() => this.inspect()))
     handle(runtimeApi.select, ({ candidateId }) =>
       this.exclusive(async () => {
         const previous = candidateId && this.verified.get(candidateId)
         if (candidateId && !previous) throw new DesktopError("stale")
-        const path = previous ? previous.path : await choose(this.win, "exe")
         let exe: Executable
-        try {
-          exe = await identify(this.userData, path)
-        } catch {
-          throw new DesktopError("unsupported")
+        if (previous) {
+          exe = await recheck(this.userData, previous.exe, performance.now() - previous.checkedAt)
+        } else {
+          const path = await choose(this.win, "exe")
+          try {
+            exe = await identify(this.userData, path)
+          } catch {
+            throw new DesktopError("unsupported")
+          }
         }
-        if (previous && previous.identity !== exe.identity) throw new DesktopError("stale")
         const ko = this.korean()
         await confirm(
           this.win,
@@ -92,6 +152,7 @@ export class Runtime {
           `OMP ${exe.version}\n${exe.path}\n\n${ko ? "기존 OMP 설정과 인증을 사용합니다." : "Uses your existing OMP configuration and credentials."}`,
           ko ? "연결" : "Connect",
         )
+        await this.release()
         return this.activate(exe)
       }),
     )
@@ -131,17 +192,25 @@ export class Runtime {
     }
   }
 
+  async release(projectId?: string) {
+    await this.sessions?.release(projectId)
+  }
+
   private candidate(exe: Executable, candidateId: string): Candidate {
     return { candidateId, path: exe.path, version: exe.version, source: exe.source }
   }
 
-  private remember(exe: Executable) {
+  private remember(exe: Executable, checkedAt = -Infinity) {
+    for (const [id, item] of this.verified) {
+      if (item.exe.path === exe.path) this.verified.delete(id)
+    }
     const candidateId = randomUUID()
-    this.verified.set(candidateId, exe)
+    this.verified.set(candidateId, { exe, checkedAt })
     return this.candidate(exe, candidateId)
   }
 
   private async inspect() {
+    await this.release()
     const stored = this.db
       ?.prepare("SELECT runtimePath, runtimeIdentity FROM appState WHERE id=1")
       .get()
@@ -152,22 +221,23 @@ export class Runtime {
     this.candidates = await Promise.all(
       Array.from(paths, async (path) => {
         try {
-          return this.remember(await identify(this.userData, path))
+          return this.remember(await identify(this.userData, path), performance.now())
         } catch {
           return { candidateId: randomUUID(), path, source: "existing" as const }
         }
       }),
     )
     const prior = Array.from(this.verified.values()).find(
-      (x) => x.identity === stored?.runtimeIdentity && x.path === stored.runtimePath,
+      ({ exe }) => exe.identity === stored?.runtimeIdentity && exe.path === stored.runtimePath,
     )
     this.selected = undefined
     this.state = !paths.size ? "missing" : !this.verified.size ? "incompatible" : "disconnected"
     if (prior) {
       try {
-        await this.activate(prior)
-      } catch {
-        this.state = "failed"
+        await this.activate(prior.exe)
+      } catch (error) {
+        this.state =
+          error instanceof DesktopError && error.code === "profile" ? "profile" : "failed"
       }
     }
     return this.status
@@ -186,57 +256,119 @@ export class Runtime {
     assertUnchanged(exe)
   }
 
-  private async verify(exe: Executable, mode: ApprovalMode = "always-ask", project?: Project) {
-    mkdirSync(this.neutral, { recursive: true })
+  private async start(
+    exe: Executable,
+    cwd: string,
+    mode: ApprovalMode,
+    args: string[],
+    onExit?: (rpc: Rpc) => void,
+  ) {
+    const { fingerprint, agent } = checkedProfile(cwd)
     this.checkPath(exe)
-    const args = project ? ["--no-session"] : ["--no-session", "--no-tools", "--offline"]
-    const rpc = await Rpc.start(
-      exe.path,
-      project?.displayPath ?? this.neutral,
-      mode,
-      (frame) => {
-        if (
-          frame.type === "extension_ui_request" &&
-          !["notify", "setStatus", "setWidget", "setTitle"].includes(String(frame.method))
-        ) {
-          throw new DesktopError("unsupported")
-        }
+    let started: Rpc | undefined
+    const rpc = await Rpc.start(exe.path, cwd, mode, guardFrame, {
+      args,
+      onExit: () => {
+        if (started && this.connections.delete(started)) onExit?.(started)
       },
-      { args },
-    )
-    this.probes.add(rpc)
+    })
+    started = rpc
+    this.connections.add(rpc)
     try {
-      if (!state.safeParse(await rpc.request("get_state")).success)
-        throw new DesktopError("unsupported")
-      return rpc.protocol
+      this.checkPath(exe)
+      if (checkedProfile(cwd).fingerprint !== fingerprint) throw new DesktopError("conflict")
+      return { rpc, fingerprint, agent }
+    } catch (error) {
+      await this.finish(rpc)
+      throw error
+    }
+  }
+
+  async startSession(cwd: string, mode: ApprovalMode, seed: string, onExit: (rpc: Rpc) => void) {
+    if (!this.selected || this.state !== "ready") throw new DesktopError("disconnected")
+    return this.start(this.selected.exe, cwd, mode, [...restricted, "--session-id", seed], onExit)
+  }
+
+  async observe<T>(
+    read: (rpc: Rpc) => Promise<T>,
+    exe = this.selected?.exe,
+    management = this.state === "management",
+  ) {
+    if (!exe) throw new DesktopError("notFound")
+    mkdirSync(this.neutral, { recursive: true })
+    const args = [...restricted, "--no-session"]
+    if (management) args.push("--model", inspectionModel)
+    const { rpc } = await this.start(exe, this.neutral, "always-ask", args)
+    try {
+      await checkRestricted(rpc, management)
+      return await read(rpc)
     } finally {
       await this.finish(rpc)
     }
   }
 
-  private async finish(rpc: Rpc) {
+  private async verify(exe: Executable): Promise<Verification> {
+    const management = !this.selected || this.state === "management"
+    const supported = exe.version === "19.6.0" || exe.version === "19.6.1"
+    mkdirSync(this.neutral, { recursive: true })
+    const preflight = supported && checkedProfile(this.neutral).needsCatalog
+    if (preflight) {
+      const empty = await this.observe(
+        async (rpc) => ((await readModels(rpc)).length === 0 ? rpc.protocol : undefined),
+        exe,
+        true,
+      )
+      if (empty !== undefined) {
+        if (!management) throw new DesktopError("disconnected")
+        return { protocol: empty, management: "noModels" }
+      }
+    }
+    try {
+      return await this.observe(async (rpc) => ({ protocol: rpc.protocol }), exe, false)
+    } catch (error) {
+      if (
+        !supported ||
+        preflight ||
+        !management ||
+        !(error instanceof RpcError) ||
+        error.code !== "disconnected"
+      )
+        throw error
+      return this.observe(
+        async (rpc) => ({ protocol: rpc.protocol, management: "startupFailed" as const }),
+        exe,
+        true,
+      )
+    }
+  }
+
+  async finish(rpc: Rpc) {
     try {
       await rpc.close()
     } catch (error) {
       await rpc.terminate()
       throw error
-    } finally {
-      this.probes.delete(rpc)
     }
   }
 
   async verifyMode(project: Project, mode: ApprovalMode) {
-    if (!this.selected) throw new DesktopError("disconnected")
-    await this.verify(this.selected.exe, mode, project)
+    if (!this.selected || this.state !== "ready") throw new DesktopError("disconnected")
+    const { rpc } = await this.start(this.selected.exe, project.displayPath, mode, ["--no-session"])
+    try {
+      if (!state.safeParse(await rpc.request("get_state")).success)
+        throw new DesktopError("unsupported")
+    } finally {
+      await this.finish(rpc)
+    }
   }
 
   private async activate(exe: Executable) {
-    const protocol = await this.verify(exe).catch((error) => {
-      if (!this.selected)
+    const verified = await this.verify(exe).catch((error) => {
+      if (!this.selected) {
+        const code = error instanceof Error && "code" in error && error.code
         this.state =
-          error instanceof Error && "code" in error && error.code === "unsupported"
-            ? "incompatible"
-            : "failed"
+          code === "profile" ? "profile" : code === "unsupported" ? "incompatible" : "failed"
+      }
       throw error
     })
     this.checkPath(exe)
@@ -246,9 +378,9 @@ export class Runtime {
       .run(exe.path, exe.identity)
     const candidate = this.remember(exe)
     this.candidates = [candidate, ...this.candidates.filter((x) => x.path !== exe.path)]
-    this.selected = { exe, candidateId: candidate.candidateId, protocol }
+    this.selected = { exe, candidateId: candidate.candidateId, ...verified }
     this.pending = undefined
-    this.state = "ready"
+    this.state = verified.management ? "management" : "ready"
     return this.status
   }
 
@@ -279,6 +411,7 @@ export class Runtime {
       action,
     )
     if (!this.db || this.win.isDestroyed()) throw new DesktopError("denied")
+    await this.release()
     if (previous) this.checkPath(previous)
     const next = await install(this.userData, release)
     if (next.version !== offer.version) throw new DesktopError("conflict")

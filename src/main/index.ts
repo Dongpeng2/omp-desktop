@@ -11,6 +11,7 @@ import { bindProjects } from "./project-actions"
 import { Projects } from "./projects"
 import { bindReports } from "./report"
 import { Runtime } from "./runtime"
+import { Sessions } from "./sessions"
 import { transfer } from "./transfer"
 
 function createWindow() {
@@ -65,12 +66,20 @@ function createWindow() {
   const handle = bindWindow(win, url, (code, op) => {
     diagnostics.record(
       code,
-      op.startsWith("project:") ? "project" : op.startsWith("runtime:") ? "runtime" : "settings",
+      op.startsWith("session:")
+        ? "chat"
+        : op.startsWith("project:")
+          ? "project"
+          : op.startsWith("runtime:")
+            ? "runtime"
+            : "settings",
     )
   })
   const runtime = new Runtime(win, db, userData, ko)
-  runtime.bind(handle)
   const projects = db ? new Projects(db) : undefined
+  const sessions = db && projects ? new Sessions(win, db, projects, runtime, ko) : undefined
+  runtime.bind(handle, sessions)
+  sessions?.bind(handle)
   bindProjects(handle, win, db, projects, runtime, ko)
   bindReports(handle, win, diagnostics, runtime, ko)
   win.once("closed", () => db?.close())
@@ -92,6 +101,16 @@ function createWindow() {
       void runtime.idle.then(() => {
         if (!win.isDestroyed()) win.close()
       })
+      return
+    }
+    if (runtime.pids.length) {
+      event.preventDefault()
+      void runtime
+        .exclusive(() => runtime.release())
+        .catch(() => diagnostics.record("disconnected", "chat"))
+        .then(() => {
+          if (!win.isDestroyed() && !runtime.pids.length) win.close()
+        })
       return
     }
     const { settings, revision, readOnly } = preferences.current

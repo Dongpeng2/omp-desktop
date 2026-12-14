@@ -9,6 +9,7 @@ export const errorCode = z.enum([
   "conflict",
   "stale",
   "unsupported",
+  "profile",
   "cancelled",
   "timeout",
   "disconnected",

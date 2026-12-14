@@ -22,6 +22,7 @@ export type Executable = {
   path: string
   version: string
   identity: string
+  sha256: string
   source: "managed" | "existing"
 }
 
@@ -90,8 +91,22 @@ export function assertUnchanged(exe: Executable): void {
   if (inspect(exe.path).identity !== exe.identity) throw new DesktopError("stale")
 }
 
+async function hashFile(path: string, expected?: number) {
+  const hash = createHash("sha256")
+  let bytes = 0
+  const limit = expected ?? 1024 ** 3
+  for await (const chunk of createReadStream(path, { end: limit, highWaterMark: 1024 * 1024 })) {
+    bytes += chunk.length
+    hash.update(chunk)
+  }
+  if (bytes > limit || (expected !== undefined && bytes !== expected))
+    throw new DesktopError("conflict")
+  return hash.digest("hex")
+}
+
 export async function identify(userData: string, path: string): Promise<Executable> {
   const file = inspect(path)
+  const sha256 = await hashFile(file.path)
   const version = await signedVersion(file.path)
   if (!versionPattern.test(version)) throw new DesktopError("unsupported")
   const key = file.path.toLowerCase()
@@ -99,9 +114,25 @@ export async function identify(userData: string, path: string): Promise<Executab
   if (managed && key !== managedPath(userData, version).toLowerCase()) {
     throw new DesktopError("conflict")
   }
-  const exe: Executable = { ...file, version, source: managed ? "managed" : "existing" }
-  assertUnchanged(exe)
-  return exe
+  const exe: Executable = { ...file, sha256, version, source: managed ? "managed" : "existing" }
+  return recheck(userData, exe, 0)
+}
+
+export async function recheck(
+  userData: string,
+  candidate: Executable,
+  age: number,
+): Promise<Executable> {
+  assertUnchanged(candidate)
+  if (age < 0 || age >= 60_000) {
+    const fresh = await identify(userData, candidate.path)
+    if (fresh.identity !== candidate.identity || fresh.sha256 !== candidate.sha256)
+      throw new DesktopError("stale")
+    return fresh
+  }
+  if ((await hashFile(candidate.path)) !== candidate.sha256) throw new DesktopError("stale")
+  assertUnchanged(candidate)
+  return candidate
 }
 
 const repository = "can1357/oh-my-pi"
@@ -193,16 +224,14 @@ async function download(file: FileHandle, release: Release) {
 }
 
 async function verify(path: string, release: Release): Promise<Executable> {
-  const exe: Executable = { ...inspect(path), source: "managed", version: release.version }
-  const hash = createHash("sha256")
-  let bytes = 0
-  for await (const chunk of createReadStream(path, { end: release.size })) {
-    bytes += chunk.length
-    hash.update(chunk)
+  const exe: Executable = {
+    ...inspect(path),
+    source: "managed",
+    version: release.version,
+    sha256: release.sha256,
   }
   if (
-    bytes !== release.size ||
-    hash.digest("hex") !== release.sha256 ||
+    (await hashFile(path, release.size)) !== release.sha256 ||
     (await signedVersion(path)) !== release.version
   )
     throw new DesktopError("conflict")

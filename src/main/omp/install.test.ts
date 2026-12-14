@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -59,6 +60,26 @@ test("R02-AC1 서명이 없거나 스크립트인 설치본은 경로를 노출�
     await expect(omp.identify(dir, path)).rejects.toThrow(/^unsupported$/)
   }
 }, 30_000)
+
+test("R02-AC1 선택 전 내용과 정체를 재검사하고 기한이 지나면 서명을 다시 확인한다", async () => {
+  const dir = sandbox()
+  const path = file(dir, "omp.exe", "first")
+  const signature = vi.spyOn(windows, "signedVersion").mockResolvedValue("19.6.0")
+  const candidate = await omp.identify(dir, path)
+  signature.mockRejectedValue(new Error("expired"))
+  await expect(omp.recheck(dir, candidate, 1)).resolves.toEqual(candidate)
+  await expect(omp.recheck(dir, candidate, 60_001)).rejects.toThrow("expired")
+  await expect(omp.recheck(dir, { ...candidate, sha256: "0".repeat(64) }, 1)).rejects.toThrow(
+    "stale",
+  )
+  writeFileSync(path, "other")
+  await expect(omp.recheck(dir, candidate, 1)).rejects.toThrow("stale")
+  renameSync(path, join(dir, "changed"))
+  file(dir, "omp.exe", "first")
+  await expect(omp.recheck(dir, candidate, 1)).rejects.toThrow("stale")
+  linkSync(path, join(dir, "another"))
+  await expect(omp.recheck(dir, candidate, 1)).rejects.toThrow("denied")
+})
 
 const release = {
   version: "19.6.0",

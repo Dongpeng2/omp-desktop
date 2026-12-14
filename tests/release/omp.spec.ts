@@ -22,6 +22,10 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
     throw new Error(
       "Set OMP_OLD_EXE to the signed Windows 19.5.1 executable. Only a temporary copy is updated.",
     )
+  const version = process.env.OMP_TARGET_VERSION
+  const expected = process.env.OMP_TARGET_SHA256
+  if (!version || !/^\d+\.\d+\.\d+$/.test(version) || !expected || !/^[a-f0-9]{64}$/.test(expected))
+    throw new Error("Set OMP_TARGET_VERSION and OMP_TARGET_SHA256 from the verified x64 release.")
   const dir = join(home, "legacy")
   await mkdir(dir)
   const path = join(dir, "omp.exe")
@@ -45,7 +49,12 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
   await click("연결 확인")
   await expect(dialog).toContainText("RPC-UI v2")
   await click("업데이트 확인")
-  await expect(dialog).toContainText("19.6.0")
+  await expect(
+    dialog.getByRole("heading", {
+      name: `업데이트 대상: 기존 설치본 · OMP ${version}`,
+      exact: true,
+    }),
+  ).toBeVisible()
   await app.evaluate(({ dialog }) => {
     dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
   })
@@ -57,22 +66,29 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
     dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
   })
   await click("관리형 설치 확인")
-  await expect(dialog).toContainText("19.6.0")
+  await expect(
+    dialog.getByRole("heading", { name: `설치 대상: 관리형 설치본 · OMP ${version}`, exact: true }),
+  ).toBeVisible()
   await click("설치")
-  const managed = join(home, "omp", "19.6.0", "omp.exe")
-  await expect(dialog).toContainText(/현재 선택: 관리형 설치본 · OMP 19\.6\.0/, {
+  const managed = join(home, "omp", version, "omp.exe")
+  await expect(dialog).toContainText(`현재 선택: 관리형 설치본 · OMP ${version}`, {
     timeout: 300_000,
   })
   await expect(dialog).toContainText("RPC-UI v2")
   expect(await digest(path)).toBe(original)
   const target = await digest(managed)
-  expect(target).toBe("691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3")
+  expect(target).toBe(expected)
   await click("연결 확인")
   await expect(dialog).toContainText(/현재 선택: 기존 설치본 · OMP 19\.5\.1/)
   await click("업데이트 확인")
-  await expect(dialog).toContainText("업데이트 대상")
+  await expect(
+    dialog.getByRole("heading", {
+      name: `업데이트 대상: 기존 설치본 · OMP ${version}`,
+      exact: true,
+    }),
+  ).toBeVisible()
   await click("업데이트")
-  await expect(dialog).toContainText(/현재 선택: 기존 설치본 · OMP 19\.6\.0/, { timeout: 90_000 })
+  await expect(dialog).toContainText(`현재 선택: 기존 설치본 · OMP ${version}`, { timeout: 90_000 })
   await expect(dialog).toContainText("RPC-UI v2")
   expect(await digest(path)).toBe(target)
   const backups = (await readdir(dir)).filter((x) => x.endsWith(".bak.exe"))

@@ -17,7 +17,13 @@ const installation = z.strictObject({
 const status = z.strictObject({
   state: connectionState,
   candidates: z.array(installation),
-  current: installation.extend({ version, protocol: z.int().positive() }).optional(),
+  current: installation
+    .extend({
+      version,
+      protocol: z.int().positive(),
+      management: z.enum(["noModels", "startupFailed"]).optional(),
+    })
+    .optional(),
 })
 export type RuntimeStatus = z.infer<typeof status>
 const target = z.enum(["managed", "update"])
@@ -40,6 +46,7 @@ export const runtimeApi = {
 const selection = z.strictObject({
   projects: z.array(projectSchema),
   selectedProjectId: z.uuid().optional(),
+  selectedSessionId: z.uuid().optional(),
   storageReadOnly: z.boolean(),
 })
 export type Selection = z.infer<typeof selection>

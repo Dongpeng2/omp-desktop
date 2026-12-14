@@ -12,6 +12,7 @@ function format(data: Report, ko: boolean) {
   const unknown = ko ? "확인 불가" : "Unknown"
   const actions: Record<ErrorCode, string> = {
     invalid: ko ? "입력과 파일 형식을 확인하세요." : "Check input and file format.",
+    profile: ko ? "OMP 프로필과 환경 설정을 확인하세요." : "Check the OMP profile and environment.",
     denied: ko ? "신뢰 상태와 접근 권한을 확인하세요." : "Check trust and access permissions.",
     notFound: ko ? "원본을 다시 선택하세요." : "Select the original again.",
     busy: ko ? "진행 중인 작업이 끝난 뒤 다시 시도하세요." : "Retry when the task finishes.",
@@ -41,10 +42,12 @@ function format(data: Report, ko: boolean) {
   const states = {
     checking: "검사 중",
     ready: "연결 검증됨",
+    management: "관리 전용",
     missing: "미설치",
     failed: "연결 실패",
     disconnected: "미연결",
     incompatible: "비호환",
+    profile: "프로필 확인 실패",
   }
   return [
     `OMP Desktop ${data.desktop}`,

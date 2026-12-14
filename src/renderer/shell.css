@@ -200,6 +200,97 @@ kbd {
 .welcome kbd {
   margin-left: 16px;
 }
+.sidebar .session-folders {
+  display: flex;
+  flex-wrap: wrap;
+  margin-block: 10px 8px;
+  gap: 2px;
+}
+.session-folders button {
+  font-size: 13px;
+  padding: 6px 4px;
+  gap: 5px;
+  width: auto;
+  flex: 1;
+  white-space: nowrap;
+  min-height: 32px;
+  justify-content: center;
+  color: var(--muted);
+}
+.session-folders [aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--accent);
+}
+.session-folders svg.lucide {
+  width: 15px;
+}
+.filter-sessions {
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+.welcome.project-home {
+  justify-self: center;
+  justify-items: start;
+  text-align: start;
+  gap: 12px;
+  max-width: min(100%, 620px);
+  overflow-wrap: anywhere;
+}
+.project-home button {
+  margin-top: 0;
+  border-color: var(--line);
+  padding: 7px 10px;
+}
+.new-session {
+  display: grid;
+  min-width: 0;
+  width: 100%;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding-block: 10px;
+}
+.new-session button.primary {
+  background: var(--selected);
+  color: var(--accent);
+  font-weight: 600;
+}
+.new-session button.primary:disabled {
+  color: var(--muted);
+  background: var(--input);
+  font-weight: 400;
+}
+.session-notice {
+  padding: 0 18px;
+  text-align: center;
+  color: var(--muted);
+}
+.session-notice p {
+  padding: 10px;
+}
+.session-notice [role="alert"] {
+  color: var(--error);
+}
+.session-view {
+  display: grid;
+  grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.session-heading {
+  display: grid;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+}
+.session-heading span {
+  color: var(--muted);
+  font-size: 13px;
+}
 .tools,
 .terminal {
   background: var(--tool);

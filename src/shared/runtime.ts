@@ -19,10 +19,12 @@ export type Area = z.infer<typeof areaSchema>
 export const connectionState = z.enum([
   "checking",
   "ready",
+  "management",
   "missing",
   "failed",
   "disconnected",
   "incompatible",
+  "profile",
 ])
 const version = z
   .string()

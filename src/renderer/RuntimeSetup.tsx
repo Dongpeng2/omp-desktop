@@ -3,6 +3,10 @@ import type { ErrorCode } from "../shared/ipc"
 import type { Offer, RuntimeStatus } from "../shared/runtime-api"
 
 const recovery: Record<ErrorCode, [string, string]> = {
+  profile: [
+    "OMP 프로필을 확인할 수 없습니다. 설정 파일, 동적 값·환경 변수와 .env 사용 여부를 확인한 뒤 다시 연결하세요.",
+    "Cannot verify the OMP profile. Check configuration files, dynamic values, environment variables and .env files, then reconnect.",
+  ],
   unsupported: [
     "서명·제품·버전 또는 RPC-UI 호환성을 확인하지 못했습니다. 공식 서명된 OMP를 선택하세요.",
     "Could not verify the signature, product, version or RPC-UI compatibility. Choose an officially signed copy of OMP.",
@@ -124,7 +128,16 @@ export function RuntimeSetup({
     incompatible: ko
       ? "설치본을 검증하지 못했습니다. 공식 서명된 OMP를 선택하세요."
       : "Could not verify the installation. Choose an officially signed copy of OMP.",
+    profile: recovery.profile[ko ? 0 : 1],
     ready: ko ? "연결 검증됨" : "Connection verified",
+    management:
+      current?.management === "noModels"
+        ? ko
+          ? "관리 전용 · 기본 모델을 확인할 수 없습니다. 제공자·모델에서 구성을 확인하고 다시 연결하세요. 대화를 전송하지 않습니다."
+          : "Management only. No available model. Check Providers & models and reconnect. Chat is disabled."
+        : ko
+          ? "관리 전용 · 기본 연결을 시작하지 못했습니다. 제공자·모델에서 구성을 확인하고 다시 연결하세요. 대화를 전송하지 않습니다."
+          : "Management only. Normal startup failed. Check Providers & models and reconnect. Chat is disabled.",
   }
   return (
     <div className="grid min-w-0 gap-2 text-sm wrap-anywhere break-keep">

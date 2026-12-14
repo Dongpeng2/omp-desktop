@@ -1,14 +1,28 @@
 import { execFileSync } from "node:child_process"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test as desktop } from "../e2e/desktop"
 
 export { expect } from "../e2e/desktop"
-export const test = desktop.extend<{
-  agent: string
-  ompEnv: Record<string, string>
-  workspace: string
-}>({
+export const expectedVersion = process.env.OMP_TEST_VERSION ?? "19.6.0"
+if (!/^\d+\.\d+\.\d+$/.test(expectedVersion)) throw new Error("Invalid OMP_TEST_VERSION")
+export const expectedRuntime = `OMP ${expectedVersion} · RPC-UI v2`
+export const test = desktop.extend<
+  { agent: string; ompEnv: Record<string, string>; workspace: string },
+  { nativeDir: string }
+>({
+  nativeDir: [
+    async ({ browserName }, use) => {
+      const dir = await mkdtemp(join(await realpath(tmpdir()), `omp-native-${browserName}-`))
+      try {
+        await use(dir)
+      } finally {
+        await rm(dir, { recursive: true, force: true, maxRetries: 5 })
+      }
+    },
+    { scope: "worker" },
+  ],
   agent: async ({ home }, use) => {
     const dir = join(home, "profile", ".omp", "agent")
     await mkdir(dir, { recursive: true })
@@ -23,7 +37,7 @@ export const test = desktop.extend<{
     await mkdir(root)
     await use(root)
   },
-  ompEnv: async ({ agent }, use) => {
+  ompEnv: async ({ agent, nativeDir }, use) => {
     const windows = process.env.SystemRoot ?? "C:\\Windows"
     const system = join(windows, "System32")
     const exe =
@@ -58,6 +72,10 @@ export const test = desktop.extend<{
       PATH: [dirname(exe), system, join(system, "WindowsPowerShell", "v1.0")].join(";"),
       PI_NO_TITLE: "1",
       PI_NO_PTY: "1",
+      PI_NATIVES_DIR: nativeDir,
+      OMP_DAEMON_DIR: join(agent, "daemon"),
+      OMP_DAEMON_IDLE_GRACE_MS: "30",
+      AWS_EC2_METADATA_DISABLED: "true",
     })
   },
 })

@@ -124,10 +124,34 @@ test.each([
   expectProtected(dir)
 })
 
+test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기존 세션을 함께 찾는다", () => {
+  const dir = directory()
+  using old = openDatabase(dir)
+  old.exec(`${project}
+    DROP TABLE IF EXISTS worktreeIntents;
+    PRAGMA user_version=2;
+  `)
+  old.close()
+  using db = openDatabase(dir)
+  db.exec(`INSERT INTO worktreeIntents(id, projectId, displayPath, branch, oid, repoKey, createdAt)
+    VALUES('intent', 'p', '별도 위치', 'topic', 'commit', 'common', 101)`)
+  db.close()
+  using reopened = openDatabase(dir)
+  expect(
+    reopened
+      .prepare(`SELECT i.title, t.displayPath, t.branch FROM worktreeIntents t
+      JOIN workspaces w ON w.projectId=t.projectId JOIN sessions s ON s.workspaceId=w.id
+      JOIN sessionIndex i ON i.sessionId=s.id WHERE t.id='intent'`)
+      .get(),
+  ).toEqual({ title: "제목", displayPath: "별도 위치", branch: "topic" })
+  expect(readdirSync(dir).some((name) => name.startsWith("desktop-v2-"))).toBe(true)
+})
+
 function versionOne(dir: string) {
   using db = openDatabase(dir)
   db.exec(`${project}
     UPDATE appState SET selectedSessionId='s', cleanExit=0;
+    DROP TABLE IF EXISTS worktreeIntents;
     ALTER TABLE appState DROP COLUMN runtimeIdentity;
     ALTER TABLE appState DROP COLUMN runtimePath;
     ALTER TABLE appState DROP COLUMN selectedProjectId;
@@ -161,7 +185,7 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   })
 
   using upgraded = openDatabase(dir)
-  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(2)
+  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(3)
   expect(
     upgraded
       .prepare(`SELECT i.title, i.revision, a.cleanExit FROM appState a

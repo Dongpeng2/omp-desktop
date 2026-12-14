@@ -1,5 +1,5 @@
 import { Folder, FolderOpen, FolderPlus } from "lucide-react"
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react"
+import { Fragment, type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Selection } from "../shared/runtime-api"
@@ -14,6 +14,7 @@ export interface ProjectControls {
   revoke: () => void
   permission: (mode: ApprovalMode) => void
   modeConfirmed: boolean
+  refresh: () => Promise<void>
 }
 
 function projectError(code: ErrorCode, ko: boolean) {
@@ -25,6 +26,10 @@ function projectError(code: ErrorCode, ko: boolean) {
       return ko
         ? "프로젝트가 변경되었습니다. 폴더를 다시 선택하세요."
         : "The project changed. Select the folder again."
+    case "profile":
+      return ko
+        ? "OMP 프로필과 환경 설정을 확인하고 다시 시도하세요."
+        : "Check the OMP profile and environment, then retry."
     case "unsupported":
       return ko
         ? "지원하지 않는 작업입니다. OMP 버전과 권한 모드를 확인하세요."
@@ -89,6 +94,7 @@ export function useProjects(ko: boolean): ProjectControls {
     pending,
     modeConfirmed,
     error: code && projectError(code, ko),
+    refresh: () => run(api.list),
     open: () =>
       run(async () => {
         const result = await api.pick()
@@ -113,7 +119,11 @@ export function useProjects(ko: boolean): ProjectControls {
 
 type Props = { ko: boolean; projects: ProjectControls }
 
-export function ProjectList({ ko, projects }: Props) {
+export function ProjectList({
+  ko,
+  projects,
+  children,
+}: Props & { children?: (item: Project) => ReactNode }) {
   const { selection, pending, select } = projects
   const disabled = pending || selection.storageReadOnly
   return (
@@ -121,23 +131,25 @@ export function ProjectList({ ko, projects }: Props) {
       {selection.projects.map((item) => {
         const active = item.projectId === selection.selectedProjectId
         return (
-          <button
-            type="button"
-            key={item.projectId}
-            title={item.displayPath}
-            aria-current={active}
-            className={active ? "bg-(--selected) text-(--accent)" : undefined}
-            disabled={disabled}
-            onClick={() => select(item.projectId)}
-          >
-            {active ? <FolderOpen /> : <Folder />}
-            <bdi className="truncate">{item.name}</bdi>
-            {!item.trusted && (
-              <span className="ml-auto shrink-0 text-[13px] text-(--warning)">
-                {ko ? "신뢰 필요" : "Trust required"}
-              </span>
-            )}
-          </button>
+          <Fragment key={item.projectId}>
+            <button
+              type="button"
+              title={item.displayPath}
+              aria-current={active}
+              className={active ? "bg-(--selected) text-(--accent)" : undefined}
+              disabled={disabled}
+              onClick={() => select(item.projectId)}
+            >
+              {active ? <FolderOpen /> : <Folder />}
+              <bdi className="truncate">{item.name}</bdi>
+              {!item.trusted && (
+                <span className="ml-auto shrink-0 text-[13px] text-(--warning)">
+                  {ko ? "신뢰 필요" : "Trust required"}
+                </span>
+              )}
+            </button>
+            {children?.(item)}
+          </Fragment>
         )
       })}
       {!pending && !selection.projects.length && (
