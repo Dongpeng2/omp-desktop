@@ -1,6 +1,6 @@
 # OMP Desktop v1.0 제품 요구사항
 
-결정일 2026-12-14 · 요구사항 확정, 구현 전 · [요구사항 색인](requirements.md) · [실행 계획](../development/implementation-plan.md)
+결정일 2026-12-14 · 요구사항 확정 · [요구사항 색인](requirements.md) · [실행 계획](../development/implementation-plan.md) · [구현 상태](../development/task-tracker.md)
 
 ## 누구의 어떤 문제를 해결하는가
 

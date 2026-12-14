@@ -1,0 +1,84 @@
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { app, BrowserWindow, Menu, nativeTheme, screen, session } from "electron"
+import { appApi } from "../shared/ipc"
+import { bindWindow, DesktopError } from "./ipc"
+import { Preferences } from "./preferences"
+
+function createWindow() {
+  Menu.setApplicationMenu(null)
+  const preferences = new Preferences(join(app.getPath("userData"), "settings.json"))
+  const { bounds } = preferences.current.settings.layout
+  const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea
+  const width = Math.min(area.width, Math.max(640, bounds?.width ?? 1536))
+  const height = Math.min(area.height, Math.max(440, bounds?.height ?? 960))
+  const win = new BrowserWindow({
+    width,
+    height,
+    ...(bounds && {
+      x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
+      y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)),
+    }),
+    minWidth: 640,
+    minHeight: 440,
+    titleBarStyle: "hidden",
+    titleBarOverlay: { height: 49 },
+    webPreferences: {
+      preload: join(__dirname, "../preload/index.js"),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+    },
+  })
+  const local = pathToFileURL(join(__dirname, "../renderer/index.html")).href
+  const url = import.meta.env.DEV ? new URL(process.env.ELECTRON_RENDERER_URL ?? local).href : local
+  function updateFrame() {
+    const { theme } = preferences.current.settings
+    const dark = theme === "system" ? nativeTheme.shouldUseDarkColors : theme === "dark"
+    win.setTitleBarOverlay({
+      color: dark ? "#191a1d" : "#fafafa",
+      symbolColor: dark ? "#eeeff2" : "#202126",
+    })
+  }
+  updateFrame()
+  nativeTheme.on("updated", updateFrame)
+  win.once("closed", () => nativeTheme.removeListener("updated", updateFrame))
+  const handle = bindWindow(win, url)
+  handle(appApi.snapshot, () => preferences.current)
+  handle(appApi.preferences, ({ revision, patch }) => {
+    const code = preferences.update(revision, patch)
+    if (code) throw new DesktopError(code)
+    if (patch.theme) updateFrame()
+    return preferences.current
+  })
+  win.on("close", () => {
+    const { settings, revision, readOnly } = preferences.current
+    if (!readOnly)
+      preferences.update(revision, {
+        layout: { ...settings.layout, bounds: win.getNormalBounds() },
+      })
+  })
+  session.defaultSession.setPermissionCheckHandler(() => false)
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) =>
+    callback(false),
+  )
+  session.defaultSession.on("will-download", (event) => event.preventDefault())
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
+  win.webContents.on("will-navigate", (event) => event.preventDefault())
+  win.webContents.on("will-frame-navigate", (event) => event.preventDefault())
+  win.webContents.on("will-attach-webview", (event) => event.preventDefault())
+  app.on("second-instance", () => {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  })
+  return win.loadURL(url)
+}
+
+if (app.requestSingleInstanceLock()) {
+  app.whenReady().then(createWindow)
+  app.on("window-all-closed", () => app.quit())
+} else {
+  app.quit()
+}

@@ -14,11 +14,11 @@
 
 ## 명령과 실행 환경
 
-T01에서 아래 pnpm 스크립트를 실제 동작과 함께 도입한다. **현재 문서 저장소에는 아직 실행할 앱이 없다.** 명령의 대상이 생기기 전 성공만 반환하는 스크립트를 만들지 않는다.
+Windows 11에서 [매니페스트](../../package.json)의 Node·pnpm 버전을 사용한다. 저장소 루트에서 `pnpm install --frozen-lockfile`과 `pnpm exec install-electron`으로 준비한다. `pnpm test:e2e`는 직전 `pnpm build` 결과로 새 임시 사용자 데이터 폴더에서 실제 Electron 창을 연다. 개발 서버를 실행하면 main과 preload 산출물이 바뀌므로 종료한 뒤 다시 빌드한다.
 
 - `pnpm dev`: 실제 데스크톱 실행. `pnpm format`: 로컬 명시적 포맷. CI에서 소스 파일을 수정하지 않는다.
 - `pnpm typecheck`는 모든 실행 영역, `pnpm lint`는 Biome 검사, `pnpm test`는 단위·컴포넌트·격리 통합을 비대화식 실행한다. `pnpm check`는 셋 중 하나라도 실패하면 실패한다.
-- `pnpm test:e2e`: 실제 창과 로컬 프로세스 인수 경로. `pnpm build`: 프로덕션 번들. `pnpm package`: 대상 아키텍처의 설치형과 Portable 생성, 발행하지 않는다.
+- `pnpm test:e2e`: 실제 창과 로컬 프로세스 인수 경로. `pnpm build`: 프로덕션 번들. 설치형과 Portable을 발행 없이 만드는 `pnpm package`는 T17에서 도입한다.
 - 개발 중에는 영향받은 기능과 호출 경로를 먼저 실행한다. PR에서는 Windows의 고정된 도구 버전과 동결 lockfile로 설치해 관련 검사·빌드·E2E를 필수화한다. 출시 후보는 같은 커밋에서 전체 검증을 수행한다. CI 구성 전 문서 전용 PR은 링크·추적·시안·리뷰로 검증한다.
 
 ## 테스트 오염과 허위 통과 방지

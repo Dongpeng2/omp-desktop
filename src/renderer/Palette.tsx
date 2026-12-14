@@ -1,0 +1,101 @@
+import { Search, X } from "lucide-react"
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
+
+export function Modal({
+  title,
+  children,
+  onClose,
+  className,
+}: {
+  title: string
+  children: ReactNode
+  onClose: () => void
+  className?: string
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    dialog?.showModal()
+    return () => dialog?.close()
+  }, [])
+  return (
+    <dialog ref={ref} className={className} aria-label={title} onCancel={onClose}>
+      {children}
+    </dialog>
+  )
+}
+
+export function Close({ ko, onClose }: { ko: boolean; onClose: () => void }) {
+  return (
+    <button type="button" title={ko ? "닫기" : "Close"} onClick={onClose}>
+      <X />
+    </button>
+  )
+}
+
+export type Command = { title: string; shortcut?: string; run: () => void }
+
+export function Palette({
+  ko,
+  commands,
+  onClose,
+}: {
+  ko: boolean
+  commands: Command[]
+  onClose: () => void
+}) {
+  const [search, setSearch] = useState("")
+  const [cursor, setCursor] = useState(0)
+  const results = commands.filter(({ title }) =>
+    title.toLowerCase().includes(search.trim().toLowerCase()),
+  )
+  const run = (command: Command) => {
+    onClose()
+    command.run()
+  }
+  return (
+    <Modal title={ko ? "명령 팔레트" : "Command palette"} onClose={onClose} className="palette">
+      <div className="flex items-center gap-3">
+        <Search />
+        <input
+          type="search"
+          aria-label={ko ? "명령 검색" : "Search commands"}
+          placeholder={ko ? "명령 검색" : "Search commands"}
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value)
+            setCursor(0)
+          }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return
+            if (event.key === "Escape") {
+              event.preventDefault()
+              onClose()
+            } else if (event.key === "Enter" && results[cursor]) {
+              event.preventDefault()
+              run(results[cursor])
+            } else if (results.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+              event.preventDefault()
+              setCursor(
+                (cursor + (event.key === "ArrowDown" ? 1 : -1) + results.length) % results.length,
+              )
+            }
+          }}
+        />
+        <Close ko={ko} onClose={onClose} />
+      </div>
+      {results.map((cmd, index) => (
+        <button
+          key={cmd.title}
+          type="button"
+          aria-current={cursor === index}
+          onClick={() => run(cmd)}
+        >
+          {cmd.title}
+          {cmd.shortcut && <kbd>{cmd.shortcut}</kbd>}
+        </button>
+      ))}
+      {!results.length && <p>{ko ? "일치하는 명령이 없습니다." : "No matching commands."}</p>}
+    </Modal>
+  )
+}

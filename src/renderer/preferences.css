@@ -1,0 +1,35 @@
+.preferences p {
+  margin-block: 4px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  word-break: keep-all;
+}
+
+.preferences label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding-block: 4px;
+}
+
+.preferences :is(select, input) {
+  width: min(100%, 180px);
+  height: 32px;
+  padding-inline: 8px;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  background: var(--input);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.preferences input {
+  font-family: Consolas, monospace;
+}
+
+.preferences input:focus {
+  background: var(--selected);
+  border-color: var(--accent);
+}
