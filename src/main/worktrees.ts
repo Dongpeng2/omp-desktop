@@ -44,6 +44,7 @@ export function gitCommand(cwd: string) {
         GIT_CEILING_DIRECTORIES: dirname(cwd),
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
+        GIT_ATTR_NOSYSTEM: "1",
         GIT_TERMINAL_PROMPT: "0",
         GCM_INTERACTIVE: "never",
         GIT_ALLOW_PROTOCOL: "",

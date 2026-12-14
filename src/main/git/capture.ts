@@ -1,0 +1,431 @@
+import { isUtf8 } from "node:buffer"
+import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
+import {
+  type BigIntStats,
+  closeSync,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import { DesktopError } from "../ipc"
+import type { Root } from "../paths"
+import {
+  directory,
+  file,
+  location,
+  metadataTree,
+  type Plumbing,
+  parseEntries,
+  plumbing,
+  present,
+  read,
+  readBlobs,
+  stamp,
+  verify,
+} from "../protection/git-index"
+import { separate, validateName } from "../protection/objects"
+import { gitCommand } from "../worktrees"
+import { type Changes, classify } from "./changes"
+import type { Version } from "./comparison"
+import { decodeIndex, type IndexFlag } from "./flags"
+import { commitTree, headRef, tip } from "./head"
+import { parseChanges } from "./selection"
+
+type Source = {
+  workspace: Root
+  repository: Root
+  folder: string
+  // 합성 시험 전용. 호출자가 로컬 NTFS·전용 임시 폴더·신뢰·선택 및 출처를 매번 확인한다.
+  check: () => void
+}
+type Format = "sha1" | "sha256"
+type Entry = { oid: string; mode: string }
+type Projection = {
+  head: Version
+  index: Version
+  work: Version
+  flags: IndexFlag | null
+  changes: Changes
+}
+const mib = 1024 * 1024
+const empty = Buffer.alloc(0)
+
+function supported(ok: unknown): asserts ok {
+  if (!ok) throw new DesktopError("unsupported")
+}
+function unchanged(ok: unknown): asserts ok {
+  if (!ok) throw new DesktopError("conflict")
+}
+
+function run({ executable, args, options }: Plumbing, command: string[], input?: string) {
+  const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
+  const child = execFile(
+    executable,
+    [...args, ...command],
+    { ...options, encoding: "buffer" },
+    (error, stdout, stderr) => {
+      if (error || stderr.length) reject(new DesktopError("unsupported"))
+      else resolve(stdout)
+    },
+  )
+  child.stdin?.on("error", () => child.kill()).end(input)
+  return promise
+}
+
+function records(output: Buffer) {
+  supported(!output.length || (output.at(-1) === 0 && isUtf8(output)))
+  const lines: string[] = []
+  for (let start = 0; start < output.length; ) {
+    const end = output.indexOf(0, start)
+    supported(end > start && lines.length < 10_000)
+    lines.push(output.toString("utf8", start, end))
+    start = end + 1
+  }
+  return lines
+}
+
+function configFormat(output: Buffer): Format {
+  let format: Format = "sha1"
+  const seen = new Set<string>()
+  for (const pair of records(output)) {
+    const key = pair.slice(0, pair.indexOf("\n"))
+    supported(!seen.has(key))
+    seen.add(key)
+    if (pair === "extensions.objectformat\nsha256") format = "sha256"
+    else
+      supported(
+        /^(?:core\.repositoryformatversion\n[01]|core\.(?:filemode|bare|autocrlf)\nfalse|core\.(?:ignorecase|logallrefupdates|symlinks)\n(?:true|false)|extensions\.objectformat\nsha1)$/.test(
+          pair,
+        ),
+      )
+  }
+  supported(seen.has("core.repositoryformatversion"))
+  return format
+}
+
+// ls-tree -t도 포함해 모든 하위 트리의 원래 객체 바이트와 OID를 대조한다.
+function treeEntries(output: Buffer, root: string, format: Format) {
+  const trees = new Map([["", { oid: root, parts: [] as Buffer[] }]])
+  const entries = new Map<string, Entry>()
+  for (const line of records(output)) {
+    const match = /^(040000 tree|100644 blob|100755 blob) ([0-9a-f]+)\t(.+)$/u.exec(line)
+    supported(match?.[1] && match[2]?.length === root.length && match[3])
+    const [, kind, oid, path] = match
+    const slash = path.lastIndexOf("/")
+    const parent = trees.get(path.slice(0, slash + 1))
+    supported(parent && !entries.has(path) && !trees.has(`${path}/`))
+    const mode = kind.slice(0, 6)
+    const name = path.slice(slash + 1)
+    validateName(name)
+    parent.parts.push(Buffer.from(`${Number(mode)} ${name}\0`), Buffer.from(oid, "hex"))
+    if (mode === "040000") trees.set(`${path}/`, { oid, parts: [] })
+    else entries.set(path, { mode, oid })
+    supported(trees.size + entries.size <= 10_000)
+  }
+  for (const { oid, parts } of trees.values()) {
+    const size = parts.reduce((n, bytes) => n + bytes.length, 0)
+    const hash = createHash(format).update(`tree ${size}\0`)
+    for (const part of parts) hash.update(part)
+    unchanged(hash.digest("hex") === oid)
+  }
+  return entries
+}
+
+function workTree(root: string) {
+  const nodes = new Map<string, BigIntStats>()
+  const volume = present(root)?.dev
+  function visit(parent: string, prefix: string) {
+    for (const name of readdirSync(parent)) {
+      if (!prefix && name === ".git") continue
+      validateName(name)
+      const path = join(parent, name)
+      const relative = prefix + name
+      const stat = present(path)
+      supported(stat && stat.dev === volume && nodes.size < 10_000)
+      nodes.set(relative, stat)
+      if (stat.isDirectory()) {
+        directory(path)
+        visit(path, `${relative}/`)
+      } else {
+        file(path, stat)
+        if (/^\.git(?:ignore|attributes)$/i.test(name)) supported(stat.size <= mib)
+      }
+    }
+  }
+  visit(root, "")
+  return nodes
+}
+
+function validatePaths(paths: Set<string>, nodes: Map<string, BigIntStats>, root: string) {
+  const spelling = new Map<string, string>()
+  function register(name: string) {
+    const key = name.toUpperCase()
+    supported(!spelling.has(key) || spelling.get(key) === name)
+    spelling.set(key, name)
+  }
+  for (const name of nodes.keys()) register(name)
+  for (const path of paths) {
+    let current = ""
+    for (const name of path.split("/")) {
+      validateName(name)
+      supported(!/~\d+(?:\.|$)/.test(name) && !paths.has(current))
+      current = current ? `${current}/${name}` : name
+      register(current)
+      const stat = nodes.get(current)
+      if (stat) supported(current === path ? stat.isFile() : stat.isDirectory())
+      else supported(!present(join(root, current))) // 8.3 별칭은 목록에 없지만 열릴 수 있다.
+    }
+  }
+}
+
+async function snapshot({ workspace, repository, check }: Source, home: string, identity: string) {
+  const root = workspace.displayPath
+  const before = location(workspace, repository, { left: 10_000 })
+  const { admin, common } = before
+  metadataTree(join(common, "objects"), { left: 20_000 })
+  const metadata = new Map<string, { stamp: string; bytes: Buffer } | undefined>()
+  let metadataLeft = 32 * mib
+  function observe(path: string, max: number) {
+    const stat = present(path)
+    if (!stat) {
+      metadata.set(path, undefined)
+      return undefined
+    }
+    supported(stat.size <= max && stat.size <= metadataLeft)
+    metadataLeft -= Number(stat.size)
+    const bytes = read(path, file(path, stat))
+    metadata.set(path, { stamp: stamp(stat), bytes })
+    return bytes
+  }
+  if (admin !== common) {
+    unchanged(observe(join(root, ".git"), 128 * 1024))
+    for (const name of ["gitdir", "commondir"]) unchanged(observe(join(admin, name), 128 * 1024))
+  }
+  const head = observe(join(admin, "HEAD"), 4096)
+  unchanged(head && observe(join(common, "config"), mib))
+  const target = headRef(head, head.length === 65 ? "sha256" : "sha1")
+  const ref = "ref" in target ? target.ref : undefined
+  if (ref) for (const part of ref.split("/")) validateName(part)
+  const loose = ref ? observe(join(common, ref), 65) : undefined
+  const packed = observe(join(common, "packed-refs"), 4 * mib)
+  for (const name of ["attributes", "exclude"]) observe(join(common, "info", name), mib)
+  const actual = join(admin, "index")
+  const bytes = observe(actual, 16 * mib)
+  const nodes = workTree(root)
+  for (const [path, stat] of nodes) {
+    if (/^(?:.*\/)?\.git(?:ignore|attributes)$/i.test(path)) {
+      supported(stat.isFile())
+      observe(join(root, path), mib)
+    }
+  }
+  const copy = join(home, "index")
+  let owned: BigIntStats | undefined
+  function recheck() {
+    check()
+    verify(workspace)
+    unchanged(directory(home) === identity && readdirSync(home).length === (owned ? 1 : 0))
+    unchanged(!present(join(common, "packed-refs.lock")) && !present(join(common, "config.lock")))
+    unchanged(isDeepStrictEqual(before, location(workspace, repository, { left: 10_000 })))
+    for (const [path, seen] of metadata) {
+      const stat = present(path)
+      unchanged(stat ? seen?.stamp === stamp(file(path, stat)) : !seen)
+    }
+    if (owned) unchanged(stamp(file(copy)) === stamp(owned))
+    else unchanged(!present(copy))
+  }
+  async function guarded<T>(task: () => Promise<T>) {
+    recheck()
+    try {
+      return await task()
+    } finally {
+      recheck()
+    }
+  }
+  const neutral = gitCommand(home)
+  const env = { ...neutral.options.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home }
+  const config = await guarded(() =>
+    run({ ...neutral, options: { ...neutral.options, env } }, [
+      "config",
+      "--no-includes",
+      `--file=${join(common, "config")}`,
+      "--null",
+      "--list",
+    ]),
+  )
+  const format = configFormat(config)
+  const oid = "oid" in target ? target.oid : tip(target.ref, loose, packed, format)
+  supported(!oid || oid.length === (format === "sha1" ? 40 : 64))
+  unchanged(bytes || (!oid && before.noRefs && !packed))
+  if (bytes) supported(bytes.length >= 12 && bytes.readUInt32BE(8) <= 10_000)
+  const flags = bytes ? decodeIndex(bytes, format) : []
+  unchanged(!flags.some((entry) => entry.stage))
+  const cmd = plumbing(root, before)
+  cmd.args.push("--literal-pathspecs")
+  const childEnv = { ...cmd.options.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home }
+  const command = { ...cmd, options: { ...cmd.options, env: childEnv } }
+  const resolved = await guarded(() =>
+    run(command, ["rev-parse", "--path-format=absolute", "--git-path", "index"]),
+  )
+  unchanged(resolved.equals(Buffer.from(`${actual.replaceAll("\\", "/")}\n`)))
+  try {
+    if (bytes) {
+      const fd = openSync(copy, "wx", 0o600)
+      try {
+        writeFileSync(fd, bytes)
+      } finally {
+        owned = fstatSync(fd, { bigint: true })
+        closeSync(fd)
+      }
+      unchanged(read(copy, file(copy)).equals(bytes))
+    }
+    const isolated = {
+      ...command,
+      options: { ...command.options, env: { ...childEnv, GIT_INDEX_FILE: copy } },
+    }
+    const git = (args: string[], input?: string) => guarded(() => run(isolated, args, input))
+    const stage = await git(["ls-files", "--stage", "--sparse", "-z", "--"])
+    if (bytes) {
+      const parsed = parseEntries(stage, bytes)
+      for (const [i, entry] of flags.entries()) {
+        const listed = parsed[i]
+        unchanged(
+          listed &&
+            entry.oid === listed.oid &&
+            entry.mode === listed.mode &&
+            entry.stage === listed.stage &&
+            entry.relativePath === listed.relativePath,
+        )
+      }
+    } else unchanged(!stage.length)
+    let heads = new Map<string, Entry>()
+    if (oid) {
+      const tree = commitTree(await git(["cat-file", "commit", oid]), oid)
+      heads = treeEntries(
+        await git(["ls-tree", "--full-tree", "-r", "-t", "-z", tree, "--"]),
+        tree,
+        format,
+      )
+    }
+    const index = new Map(flags.map((entry) => [entry.relativePath, entry]))
+    const paths = new Set([...heads.keys(), ...index.keys()])
+    const others = records(await git(["ls-files", "--others", "--exclude-standard", "-z", "--"]))
+    const untracked = new Set(others)
+    unchanged(untracked.size === others.length)
+    for (const path of others) {
+      unchanged(!index.has(path) && nodes.has(path))
+      paths.add(path)
+    }
+    validatePaths(paths, nodes, root)
+    if (paths.size) {
+      const names = `${Array.from(paths).join("\0")}\0`
+      for (const extra of [[], ["--cached"]]) {
+        // --all은 명시적인 filter=unspecified도 빠뜨리지 않는다.
+        const attributes = await git(["check-attr", ...extra, "-z", "--stdin", "--all"], names)
+        supported(!attributes.length)
+      }
+    }
+    const ids = new Set<string>()
+    for (const entry of heads.values()) ids.add(entry.oid)
+    for (const entry of flags) if (!entry.intent) ids.add(entry.oid)
+    const blobs = new Map<string, Buffer>()
+    let remaining = 32 * mib
+    function text(bytes: Buffer) {
+      remaining -= bytes.length
+      supported(remaining >= 0)
+      parseChanges(bytes, bytes, empty)
+    }
+    if (ids.size)
+      await guarded(() =>
+        readBlobs(isolated, ids, mib, (id, bytes) => {
+          text(bytes)
+          blobs.set(id, bytes)
+        }),
+      )
+    function version(entry: Entry | null): Version {
+      if (!entry) return null
+      const bytes = blobs.get(entry.oid)
+      supported(bytes && (entry.mode === "100644" || entry.mode === "100755"))
+      return { mode: entry.mode, bytes }
+    }
+    const entries = new Map<string, Projection>()
+    for (const path of paths) {
+      const h = heads.get(path) ?? null
+      const i = index.get(path) ?? null
+      const head = version(h)
+      const staged = version(i?.intent ? null : i)
+      const stat = nodes.get(path)
+      const mode = staged?.mode ?? "100644"
+      let work: Version = null
+      let workId: Entry | null = null
+      if (stat) {
+        supported(stat.size <= mib)
+        const full = join(root, path)
+        unchanged(stamp(file(full)) === stamp(stat))
+        const bytes = read(full, stat)
+        text(bytes)
+        work = { mode, bytes }
+        workId = {
+          mode,
+          oid: createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
+        }
+      }
+      const changes = classify(h, i, workId)
+      // 인덱스에서 제거한 파일이 디스크에 남아도 제외 규칙에 걸리면 미추적 목록에는 없다.
+      if (changes.untracked && !untracked.has(path)) delete changes.untracked
+      entries.set(path, { head, index: staged, work, flags: i, changes })
+    }
+    recheck()
+    metadataTree(join(common, "objects"), { left: 20_000 })
+    for (const [path, seen] of metadata)
+      if (seen) unchanged(read(path, file(path)).equals(seen.bytes))
+    const after = workTree(root)
+    unchanged(after.size === nodes.size)
+    for (const [path, stat] of after) {
+      const previous = nodes.get(path)
+      unchanged(previous && stamp(previous) === stamp(stat))
+      const work = entries.get(path)?.work
+      if (work) unchanged(read(join(root, path), stat).equals(work.bytes))
+    }
+    return { ref, oid, entries }
+  } finally {
+    if (owned) {
+      unchanged(directory(home) === identity && stamp(file(copy)) === stamp(owned))
+      unlinkSync(copy)
+    }
+  }
+}
+
+export async function capture(source: Source) {
+  const { workspace, repository, folder, check } = source
+  try {
+    check()
+    supported(process.platform === "win32" && process.env.GIT_INDEX_FILE === undefined)
+    for (const root of [workspace, repository]) {
+      supported(/^[A-Z]:\\/i.test(root.displayPath))
+      verify(root)
+      separate(root, join(folder, "capture"))
+    }
+    supported(/^[A-Z]:\\/i.test(folder))
+    const parent = directory(folder)
+    const home = mkdtempSync(join(folder, "capture-"))
+    const identity = directory(home)
+    try {
+      return await snapshot(source, home, identity)
+    } finally {
+      unchanged(
+        directory(folder) === parent && directory(home) === identity && !readdirSync(home).length,
+      )
+      rmdirSync(home)
+    }
+  } catch (error) {
+    if (error instanceof DesktopError) throw error
+    throw new DesktopError("io")
+  }
+}

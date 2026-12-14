@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process"
+import { type ExecFileOptions, execFile, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   type BigIntStats,
@@ -18,7 +18,7 @@ import { gitCommand } from "../worktrees"
 import { type Objects, separate, validateName } from "./objects"
 import type { IndexRef } from "./types"
 
-function verify(root: Root) {
+export function verify(root: Root) {
   const actual = inspectRoot(root.displayPath)
   if (
     actual.displayPath !== root.displayPath ||
@@ -28,28 +28,28 @@ function verify(root: Root) {
     throw new DesktopError("stale")
 }
 
-function present(path: string) {
+export function present(path: string) {
   return lstatSync(path, { throwIfNoEntry: false, bigint: true })
 }
 
-function directory(path: string) {
+export function directory(path: string) {
   const stat = present(path)
   if (!stat?.isDirectory() || !stat.ino || realpathSync.native(path) !== path)
     throw new DesktopError("denied")
   return `${stat.dev}:${stat.ino}`
 }
 
-function file(path: string, stat = present(path)) {
+export function file(path: string, stat = present(path)) {
   if (!stat?.isFile() || !stat.ino || stat.nlink !== 1n || realpathSync.native(path) !== path)
     throw new DesktopError("denied")
   return stat
 }
 
-function stamp(stat: BigIntStats) {
+export function stamp(stat: BigIntStats) {
   return `${stat.dev}:${stat.ino}:${stat.nlink}:${stat.size}:${stat.mode}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.birthtimeNs}`
 }
 
-function read(path: string, expected: BigIntStats) {
+export function read(path: string, expected: BigIntStats) {
   if (expected.size > 0x7fffffffn) throw new DesktopError("unsupported")
   const fd = openSync(path, "r")
   try {
@@ -79,14 +79,15 @@ function pointer(base: string, name: string, prefix = "") {
   return target
 }
 
-function metadataTree(path: string): boolean {
+export function metadataTree(path: string, budget?: { left: number }): boolean {
   directory(path)
   let empty = true
   for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (budget && --budget.left < 0) throw new DesktopError("unsupported")
     if (entry.name.endsWith(".lock")) throw new DesktopError("conflict")
     if (entry.name.endsWith(".promisor")) throw new DesktopError("unsupported")
     const child = join(path, entry.name)
-    if (entry.isDirectory()) empty = metadataTree(child) && empty
+    if (entry.isDirectory()) empty = metadataTree(child, budget) && empty
     else {
       file(child)
       empty = false
@@ -112,7 +113,7 @@ function looseObjects(common: string, ids: Map<string, string>) {
   }
 }
 
-function location(root: Root, repository: Root) {
+export function location(root: Root, repository: Root, budget?: { left: number }) {
   verify(repository)
   const common = join(repository.displayPath, ".git")
   const commonIdentity = directory(common)
@@ -135,9 +136,9 @@ function location(root: Root, repository: Root) {
   }
   const db = join(common, "objects")
   const database = directory(db)
-  const noRefs = metadataTree(join(common, "refs"))
+  const noRefs = metadataTree(join(common, "refs"), budget)
   for (const path of [join(db, "pack"), join(db, "info"), join(common, "info")])
-    if (present(path)) metadataTree(path)
+    if (present(path)) metadataTree(path, budget)
   for (const name of ["packed-refs", "shallow"]) {
     const path = join(common, name)
     if (present(path)) file(path)
@@ -219,8 +220,9 @@ function symbolicHead(admin: string, oidLength: number) {
 }
 
 type GitLocation = { admin: string; common: string }
+export type Plumbing = { executable: string; args: string[]; options: ExecFileOptions }
 
-function plumbing(cwd: string, { admin, common }: GitLocation) {
+export function plumbing(cwd: string, { admin, common }: GitLocation) {
   const { executable, args, options } = gitCommand(cwd)
   args.push(
     "--no-replace-objects",
@@ -242,6 +244,10 @@ async function entriesFor(cwd: string, location: GitLocation, bytes: Buffer): Pr
     ...options,
     encoding: "buffer",
   })
+  return parseEntries(stdout, bytes)
+}
+
+export function parseEntries(stdout: Buffer, bytes: Buffer): Entries {
   const entries: Entries = []
   const spelling = new Map<string, string>()
   let start = 0
@@ -281,7 +287,20 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
   for (const entry of entries) if (entry.mode !== "160000") ids.set(entry.oid, "")
   if (!ids.size) return ids
   looseObjects(location.common, ids)
-  const { executable, args, options } = plumbing(cwd, location)
+  await readBlobs(plumbing(cwd, location), ids.keys(), 0x7fffffff, async (oid, bytes) => {
+    ids.set(oid, await objects.put(bytes))
+  })
+  for (const entry of entries) if (entry.mode !== "160000") entry.blob = ids.get(entry.oid)
+  return ids
+}
+
+export async function readBlobs(
+  { executable, args, options }: Plumbing,
+  oids: Iterable<string>,
+  maxBytes: number,
+  put: (oid: string, bytes: Buffer) => void | Promise<void>,
+) {
+  const ids = Array.from(oids)
   const child = spawn(executable, [...args, "cat-file", "--batch"], {
     ...options,
     stdio: ["pipe", "pipe", "ignore"],
@@ -291,7 +310,7 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
   child.once("close", finish)
   child.stdin.on("error", () => child.kill())
   try {
-    child.stdin.end(`${Array.from(ids.keys()).join("\n")}\n`)
+    child.stdin.end(`${ids.join("\n")}\n`)
     // --batch: 헤더와 바이너리는 서로 다른 청크에 걸칠 수 있다. 객체 하나씩 검증·저장한다.
     const stream = child.stdout[Symbol.asyncIterator]()
     let chunk: Buffer = Buffer.alloc(0)
@@ -300,7 +319,7 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
       if (next.done) throw new DesktopError("io")
       chunk = next.value
     }
-    for (const oid of ids.keys()) {
+    for (const oid of ids) {
       let header = ""
       while (true) {
         if (!chunk.length) await more()
@@ -314,7 +333,7 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
       const match = /^([0-9a-f]+) blob (\d+)\n$/.exec(header)
       if (!match || match[1] !== oid) throw new DesktopError("io")
       const length = Number(match[2])
-      if (length > 0x7fffffff) throw new DesktopError("unsupported")
+      if (length > maxBytes) throw new DesktopError("unsupported")
       const bytes = chunk.length >= length ? chunk.subarray(0, length) : Buffer.allocUnsafe(length)
       if (chunk.length >= length) chunk = chunk.subarray(length)
       else {
@@ -333,12 +352,10 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
       if (!chunk.length) await more()
       if (hash !== oid || chunk[0] !== 10) throw new DesktopError("io")
       chunk = chunk.subarray(1)
-      ids.set(oid, await objects.put(bytes))
+      await put(oid, bytes)
     }
     if (chunk.length || !(await stream.next()).done || (await closed) !== 0)
       throw new DesktopError("io")
-    for (const entry of entries) if (entry.mode !== "160000") entry.blob = ids.get(entry.oid)
-    return ids
   } finally {
     if (child.exitCode === null) child.kill()
     await closed
