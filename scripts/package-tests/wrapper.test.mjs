@@ -40,11 +40,8 @@ test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, 
   // 앱 대신 해시를 반환하는 진입점과 실제 PTY worker만 임시 폴더에 조립한다.
   const { build } = await import("vite")
   const { resolveConfig } = await import("electron-vite")
-  const index = join(options.testRoot, "index.ts")
-  await writeFile(
-    index,
-    "export const sha256 = __TERMINAL_JOB_SHA256__, mutationHash = __MUTATION_SHA256__",
-  )
+  // 임시 출력이 다른 드라이브여도 빌더의 소스 주석에는 프로젝트 기준 경로만 허용한다.
+  const index = join(import.meta.dirname, "entry-hashes.ts")
   const { config } = await resolveConfig(
     {
       envFile: false,
@@ -99,6 +96,10 @@ test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, 
     "/out/main/pty.js",
     "/package.json",
   ])
+  assert.deepEqual(
+    asar.extractFile(archive, join("out", "main", "index.js")),
+    await readFile(join(directory, "main/index.js")),
+  )
   assert.deepEqual(asar.extractFile(archive, join("out", "main", "pty.js")), worker)
   const manifest = JSON.parse(asar.extractFile(archive, "package.json"))
   assert.equal(manifest.version, version)
