@@ -228,14 +228,21 @@ const migrations = [
   CREATE UNIQUE INDEX pendingMutation ON mutations(rootIdentity,relativePath)
     WHERE state NOT IN ('completed','cancelled');`,
 
-  `CREATE TABLE toolSessions (
-    sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
-    mode TEXT CHECK(mode IN ('plan','implement')),
-    approval TEXT CHECK(approval IS NULL OR mode IS 'plan'),
-    boundary INTEGER CHECK(boundary > 256),
-    digest TEXT CHECK(length(digest) = 64),
-    CHECK((boundary IS NULL) = (digest IS NULL))
-  ) STRICT;`,
+  `ALTER TABLE usage ADD COLUMN api TEXT;
+   ALTER TABLE usage ADD COLUMN cacheRead INTEGER;
+   ALTER TABLE usage ADD COLUMN cacheWrite INTEGER;
+   ALTER TABLE usage ADD COLUMN outcome TEXT CHECK (outcome IN ('completed', 'aborted', 'error', 'unknown'));
+   ALTER TABLE usage ADD COLUMN costReason TEXT;
+   ALTER TABLE usage ADD COLUMN rowHash TEXT CHECK (rowHash IS NULL OR (
+     length(rowHash)=64 AND rowHash NOT GLOB '*[^0-9a-f]*' AND outcome IS NOT NULL
+     AND costReason IS CASE WHEN cost IS NULL THEN 'unavailable' WHEN currency IS NULL THEN 'currency' END
+   ));
+   CREATE TABLE usageCursor (
+     sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
+     offset INTEGER NOT NULL CHECK (offset BETWEEN 1 AND 9007199254740991),
+     hash TEXT NOT NULL CHECK (length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
+     readAt INTEGER NOT NULL CHECK (readAt BETWEEN 0 AND 8640000000000000)
+   ) STRICT;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

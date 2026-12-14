@@ -20,7 +20,7 @@ import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
 import { Composer } from "./Composer"
 import { sessionTitle } from "./SessionList"
-import { ToolBar } from "./ToolBar"
+import { type Meter, useMeter } from "./Usage"
 import { useChat } from "./useChat"
 import { explanations, type SessionControls } from "./useSessions"
 import "./project.css"
@@ -233,6 +233,7 @@ export function SessionView({
   onTools,
   onPermission,
   connected,
+  onMeter,
   flush,
 }: {
   ko: boolean
@@ -241,6 +242,7 @@ export function SessionView({
   onPermission: (mode: ApprovalMode) => void
   onTools?: SessionControls["tools"]
   connected: boolean
+  onMeter?: (meter: Meter | undefined) => void
   flush: RefObject<((final?: boolean) => Promise<unknown>) | null>
 }) {
   const { session, workspace, history, generation } = active
@@ -261,6 +263,14 @@ export function SessionView({
       discard: ko ? "폐기 미확인" : "Discard unconfirmed",
     }[issue.action]
   const { options, chat } = controls
+  useMeter(
+    active,
+    connected && !!options && !chat.warning,
+    options?.model,
+    options?.thinking,
+    chat.phase,
+    onMeter,
+  )
   const model = options ? undefined : active.model
   const thinking = options ? undefined : active.thinking
   useLayoutEffect(() => {

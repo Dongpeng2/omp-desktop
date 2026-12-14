@@ -14,6 +14,7 @@ import {
   sessionApi,
   type Workspace,
 } from "../shared/session"
+import { usageApi } from "../shared/usage"
 import { Chat } from "./chat"
 import { confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
@@ -34,6 +35,8 @@ import { fileReview, planReview } from "./tools/consent"
 import { Registry, type ToolMode } from "./tools/registry"
 import type { ChatClient } from "./tools/session"
 import { idle } from "./updates/startup"
+import { live } from "./usage/live"
+import { report } from "./usage/report"
 import { Worktrees } from "./worktrees"
 
 declare const __MUTATION_SHA256__: string
@@ -529,7 +532,50 @@ export class Sessions {
     })
   }
 
+  private usageSession(key: SessionKey) {
+    const owner = this.require(key)
+    const current = () => {
+      if (
+        this.current !== owner ||
+        this.closing ||
+        this.blocked.has(key.projectId) ||
+        this.openSessions.get(key.sessionId) !== owner
+      )
+        throw new DesktopError("stale")
+    }
+    current()
+    const choice = owner.control.usageOptions()
+    return { owner, choice, current }
+  }
+
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(usageApi.live, async (key) => {
+      const { owner, choice, current } = this.usageSession(key)
+      const value = await live(owner.rpc, owner.original, current)
+      await owner.source.verify(owner.original)
+      current()
+      if (
+        choice !== owner.control.usageOptions() ||
+        choice.model.provider !== value.provider ||
+        choice.model.id !== value.model ||
+        (choice.thinking !== undefined && choice.thinking !== value.thinking)
+      )
+        throw new DesktopError("conflict")
+      return value
+    })
+    handle(usageApi.report, (key) =>
+      this.observe(async () => {
+        const { owner, choice, current } = this.usageSession(key)
+        const data = await report(
+          this.db,
+          owner.agent,
+          new Set(choice.models.map((m) => m.provider)),
+          current,
+        )
+        if (owner.control.usageOptions() !== choice) throw new DesktopError("stale")
+        return data
+      }),
+    )
     handle(checkpointApi.pending, (s) =>
       this.workspaceReview(s, randomUUID(), async (ctx) => {
         const { interruptions } = await this.recovery.list(ctx)
