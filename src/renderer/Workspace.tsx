@@ -10,23 +10,69 @@ import {
   SquareTerminal,
 } from "lucide-react"
 import { useEffect, useEffectEvent, useState } from "react"
+import type { ErrorCode } from "../shared/ipc"
+import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import { Close, Modal, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences } from "./Preferences"
+import { ProjectList, ProjectPermission, useProjects } from "./ProjectControls"
+import { Report } from "./Report"
+import { RuntimeSetup } from "./RuntimeSetup"
 
 export function Workspace({
   settings,
   ko,
   onChange,
+  onTransfer,
 }: {
   settings: Settings
+  onTransfer: (
+    action: "import" | "export",
+  ) => Promise<ErrorCode | "applied" | "unchanged" | "exported">
   ko: boolean
   onChange: (patch: Partial<Settings>) => void
 }) {
   const { layout, shortcuts } = settings
-  const [modal, setModal] = useState<"palette" | "settings" | null>(null)
-  const close = () => setModal(null)
+  const [modal, setModal] = useState<"palette" | "settings" | "runtime" | "diagnostics" | null>(
+    null,
+  )
+  const projectState = useProjects(ko)
+  const { current, selection } = projectState
+  const [runtime, setRuntime] = useState<RuntimeStatus>({ state: "checking", candidates: [] })
+  useEffect(() => {
+    window.desktop.runtime
+      .inspect()
+      .then((result) => {
+        if (result.ok) setRuntime(result.data)
+        else setRuntime({ state: "failed", candidates: [] })
+      })
+      .catch(() => setRuntime({ state: "failed", candidates: [] }))
+  }, [])
+  const setup = ko ? "OMP 준비" : "Set up OMP"
+  const diagnostics = ko ? "진단 센터" : "Diagnostics"
+  const open = ko ? "폴더 열기" : "Open folder"
+  const runtimeLabel = runtime.current
+    ? `OMP ${runtime.current.version} · RPC-UI v${runtime.current.protocol}`
+    : runtime.state === "checking"
+      ? ko
+        ? "OMP 확인 중"
+        : "Checking OMP"
+      : ko
+        ? "OMP 연결 안 됨"
+        : "OMP disconnected"
+  const [transfer, setTransfer] = useState<Awaited<ReturnType<typeof onTransfer>> | "pending">()
+  const close = () => {
+    setModal(null)
+    setTransfer(undefined)
+  }
+  const feedback = {
+    applied: ko ? "설정을 적용했습니다." : "Settings applied.",
+    unchanged: ko ? "달라진 설정이 없습니다." : "No settings changed.",
+    exported: ko ? "설정을 내보냈습니다." : "Settings exported.",
+    cancelled: ko ? "취소했습니다." : "Cancelled.",
+    pending: ko ? "파일을 확인하고 있습니다." : "Checking file…",
+  }
   const names = actionNames(ko)
   const changeLayout = (patch: Partial<Layout>) => onChange({ layout: { ...layout, ...patch } })
   const actions: Record<Action, () => void> = {
@@ -99,7 +145,7 @@ export function Workspace({
         <kbd>{shortcuts.palette}</kbd>
       </button>
       <h2>{projects}</h2>
-      <p>{ko ? "열린 프로젝트가 없습니다." : "No open projects."}</p>
+      <ProjectList ko={ko} projects={projectState} />
       <button
         type="button"
         className="mt-auto"
@@ -168,7 +214,9 @@ export function Workspace({
           OMP Desktop
         </div>
         {toggle("sidebar", layout.left, PanelLeft)}
-        <div className="flex-1" />
+        <div className="flex-1 min-w-0 truncate" title={current?.displayPath}>
+          {current?.name}
+        </div>
         {toggle("terminal", layout.terminal, SquareTerminal)}
         {toggle("tools", layout.right, PanelRight)}
       </header>
@@ -183,25 +231,56 @@ export function Workspace({
         <main className="conversation">
           <div className="welcome">
             <FolderOpen strokeWidth={1.4} />
-            <h1>{ko ? "프로젝트를 열어 시작하세요" : "Open a project to get started"}</h1>
-            <p>
-              {ko
-                ? "작업할 폴더를 선택하면 이곳에서 OMP와 대화할 수 있습니다."
-                : "Choose a folder to start a conversation with OMP here."}
-            </p>
-            <button type="button" onClick={actions.palette}>
-              <Search />
-              {names.palette}
-              <kbd>{shortcuts.palette}</kbd>
-            </button>
+            <h1>
+              {current?.name ??
+                (ko ? "프로젝트를 열어 시작하세요" : "Open a project to get started")}
+            </h1>
+            {current ? (
+              <ProjectPermission ko={ko} projects={projectState} />
+            ) : (
+              <p>
+                {ko
+                  ? "작업할 폴더를 선택하고 OMP 연결을 확인하세요."
+                  : "Choose a folder and verify your OMP connection."}
+              </p>
+            )}
+            <div className="flex gap-3 justify-center flex-wrap">
+              {!current && (
+                <button
+                  type="button"
+                  onClick={projectState.open}
+                  disabled={projectState.pending || selection.storageReadOnly}
+                >
+                  {open}
+                </button>
+              )}
+              <button type="button" onClick={() => setModal("runtime")}>
+                {setup}
+              </button>
+            </div>
+            {selection.storageReadOnly && (
+              <p role="alert">
+                {ko
+                  ? "로컬 저장소를 열지 못했습니다. 원본을 보존했습니다. 백업과 쓰기 권한을 확인한 뒤 다시 시작하세요."
+                  : "Cannot open local storage. The original is preserved. Check your backup and write access, then restart."}
+              </p>
+            )}
+            {projectState.error && (
+              <p role="alert" className="text-(--error)">
+                {projectState.error}
+              </p>
+            )}
           </div>
         </main>
       </Panels>
       <footer className="statusbar">
-        <span>
-          <span className="dot" />
-          {ko ? "OMP 연결 안 됨" : "OMP disconnected"}
-        </span>
+        <button type="button" onClick={() => setModal("runtime")}>
+          <span
+            className="dot"
+            style={{ color: runtime.state === "ready" ? "var(--success)" : undefined }}
+          />
+          {runtimeLabel}
+        </button>
         <button type="button" onClick={actions.terminal}>
           <SquareTerminal />
           {names.terminal}
@@ -211,22 +290,91 @@ export function Workspace({
         <Palette
           ko={ko}
           onClose={close}
-          commands={(Object.keys(actions) as Action[])
-            .filter((id) => id !== "palette")
-            .map((id) => ({
-              title: names[id],
-              shortcut: shortcuts[id],
-              run: actions[id],
-            }))}
+          commands={[
+            ...(Object.keys(actions) as Action[])
+              .filter((id) => id !== "palette")
+              .map((id) => ({
+                title: names[id],
+                shortcut: shortcuts[id],
+                run: actions[id],
+              })),
+            { title: open, run: projectState.open },
+            ...selection.projects.map((p) => ({
+              title: `${p.name} · ${p.displayPath}`,
+              run: () => projectState.select(p.projectId),
+            })),
+            { title: setup, run: () => setModal("runtime") },
+            { title: diagnostics, run: () => setModal("diagnostics") },
+          ]}
         />
       )}
-      {modal === "settings" && (
+      {modal && modal !== "palette" && (
         <Modal title={names.settings} onClose={close} className="settings">
           <div className="flex justify-between items-center mb-4">
             <h1>{names.settings}</h1>
             <Close ko={ko} onClose={close} />
           </div>
-          <Preferences ko={ko} settings={settings} onChange={onChange} />
+          <div className="flex flex-wrap mb-3 gap-1 border-b border-(--line) pb-2">
+            <button type="button" aria-pressed={modal === "settings"} onClick={actions.settings}>
+              {ko ? "일반" : "General"}
+            </button>
+            <button
+              type="button"
+              aria-pressed={modal === "runtime"}
+              onClick={() => setModal("runtime")}
+            >
+              {setup}
+            </button>
+            <button
+              type="button"
+              aria-pressed={modal === "diagnostics"}
+              onClick={() => setModal("diagnostics")}
+            >
+              {diagnostics}
+            </button>
+          </div>
+          {modal === "runtime" && <RuntimeSetup ko={ko} status={runtime} onStatus={setRuntime} />}
+          {modal === "diagnostics" && <Report ko={ko} />}
+          {modal === "settings" && (
+            <>
+              <Preferences ko={ko} settings={settings} onChange={onChange} />
+              <div className="mt-4 border-t border-(--line) pt-3 text-sm">
+                {(["export", "import"] as const).map((action) => (
+                  <button
+                    key={action}
+                    type="button"
+                    disabled={transfer === "pending"}
+                    onClick={async () => {
+                      setTransfer("pending")
+                      setTransfer(await onTransfer(action))
+                    }}
+                  >
+                    {action === "export"
+                      ? ko
+                        ? "설정 내보내기"
+                        : "Export settings"
+                      : ko
+                        ? "설정 가져오기"
+                        : "Import settings"}
+                  </button>
+                ))}
+                {transfer &&
+                  (transfer in feedback ? (
+                    <p role="status">{feedback[transfer as keyof typeof feedback]}</p>
+                  ) : (
+                    <p role="alert" className="text-(--error)">
+                      {transfer === "invalid"
+                        ? ko
+                          ? "올바른 설정 파일을 선택하세요."
+                          : "Select a valid settings file."
+                        : ko
+                          ? "작업을 마치지 못했습니다. 파일 변경, 새 파일 이름과 권한을 확인하세요."
+                          : "Check for file changes, choose a new filename and verify permissions."}
+                    </p>
+                  ))}
+              </div>
+            </>
+          )}
         </Modal>
       )}
     </>

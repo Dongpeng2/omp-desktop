@@ -2,12 +2,30 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, Menu, nativeTheme, screen, session } from "electron"
 import { appApi } from "../shared/ipc"
+import { openDatabase } from "./database"
+import { Diagnostics } from "./diagnostics"
+import { korean } from "./dialogs"
 import { bindWindow, DesktopError } from "./ipc"
 import { Preferences } from "./preferences"
+import { bindProjects } from "./project-actions"
+import { Projects } from "./projects"
+import { bindReports } from "./report"
+import { Runtime } from "./runtime"
+import { transfer } from "./transfer"
 
 function createWindow() {
   Menu.setApplicationMenu(null)
-  const preferences = new Preferences(join(app.getPath("userData"), "settings.json"))
+  const userData = app.getPath("userData")
+  const diagnostics = new Diagnostics(userData)
+  const preferences = new Preferences(join(userData, "settings.json"))
+  const ko = () => korean(preferences.current.settings)
+  if (preferences.current.readOnly) diagnostics.record("io", "settings")
+  let db: ReturnType<typeof openDatabase> | undefined
+  try {
+    db = openDatabase(userData)
+  } catch {
+    diagnostics.record("io", "storage")
+  }
   const { bounds } = preferences.current.settings.layout
   const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea
   const width = Math.min(area.width, Math.max(640, bounds?.width ?? 1536))
@@ -44,15 +62,38 @@ function createWindow() {
   updateFrame()
   nativeTheme.on("updated", updateFrame)
   win.once("closed", () => nativeTheme.removeListener("updated", updateFrame))
-  const handle = bindWindow(win, url)
+  const handle = bindWindow(win, url, (code, op) => {
+    diagnostics.record(
+      code,
+      op.startsWith("project:") ? "project" : op.startsWith("runtime:") ? "runtime" : "settings",
+    )
+  })
+  const runtime = new Runtime(win, db, userData, ko)
+  runtime.bind(handle)
+  const projects = db ? new Projects(db) : undefined
+  bindProjects(handle, win, db, projects, runtime, ko)
+  bindReports(handle, win, diagnostics, runtime, ko)
+  win.once("closed", () => db?.close())
   handle(appApi.snapshot, () => preferences.current)
+  handle(appApi.settingsTransfer, async ({ action, revision }) => {
+    const result = await transfer(win, preferences, action, revision)
+    if (result.applied) updateFrame()
+    return result
+  })
   handle(appApi.preferences, ({ revision, patch }) => {
     const code = preferences.update(revision, patch)
     if (code) throw new DesktopError(code)
     if (patch.theme) updateFrame()
     return preferences.current
   })
-  win.on("close", () => {
+  win.on("close", (event) => {
+    if (runtime.idle) {
+      event.preventDefault()
+      void runtime.idle.then(() => {
+        if (!win.isDestroyed()) win.close()
+      })
+      return
+    }
     const { settings, revision, readOnly } = preferences.current
     if (!readOnly)
       preferences.update(revision, {

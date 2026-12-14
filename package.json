@@ -16,7 +16,9 @@
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "build": "electron-vite build",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:omp": "playwright test -c playwright.omp.config.ts",
+    "test:install": "playwright test -c playwright.release.config.ts"
   },
   "dependencies": {
     "lucide-react": "1.91.0",

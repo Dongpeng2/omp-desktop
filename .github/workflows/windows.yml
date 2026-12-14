@@ -22,3 +22,13 @@ jobs:
       - run: pnpm check
       - run: pnpm build
       - run: pnpm test:e2e
+      - name: Verify signed OMP 19.6.0
+        shell: pwsh
+        run: |
+          $dir = New-Item -Type Directory -Path "$env:RUNNER_TEMP\omp"
+          $exe = Join-Path $dir "omp.exe"
+          Invoke-WebRequest https://github.com/can1357/oh-my-pi/releases/download/v19.6.0/omp-windows-x64.exe -OutFile $exe
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne "691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3") { throw "OMP digest mismatch" }
+          if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne "Valid") { throw "Invalid OMP signature" }
+          "OMP_TEST_EXE=$exe" >> $env:GITHUB_ENV
+      - run: pnpm test:omp

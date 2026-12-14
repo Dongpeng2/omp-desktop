@@ -13,7 +13,7 @@ import {
 import { isAbsolute } from "node:path"
 import { defaults, type Settings, settingsSchema } from "../shared/settings"
 
-function readJson(path: string) {
+export function readJson(path: string) {
   let file: Stats
   try {
     file = lstatSync(path)
@@ -83,7 +83,7 @@ export class Preferences {
     }
     const json = JSON.stringify(next.data)
     try {
-      if (!this.replaceIfUnchanged(json)) {
+      if (!replaceIfUnchanged(this.path, this.original, json)) {
         this.readOnly = true
         return "conflict"
       }
@@ -95,25 +95,25 @@ export class Preferences {
     this.settings = next.data
     this.revision++
   }
+}
 
-  private replaceIfUnchanged(json: string) {
-    const temp = `${this.path}.${randomUUID()}.tmp`
-    const fd = openSync(temp, "wx", 0o600)
-    let replaced = false
+export function replaceIfUnchanged(path: string, original: string | undefined, json: string) {
+  const temp = `${path}.${randomUUID()}.tmp`
+  const fd = openSync(temp, "wx", 0o600)
+  let replaced = false
+  try {
     try {
-      try {
-        writeFileSync(fd, json)
-        fsyncSync(fd)
-      } finally {
-        closeSync(fd)
-      }
-      if (readJson(temp) !== json) throw new Error("Preferences verification failed")
-      if (readJson(this.path) !== this.original) return false
-      renameSync(temp, this.path)
-      replaced = true
-      return true
+      writeFileSync(fd, json)
+      fsyncSync(fd)
     } finally {
-      if (!replaced) unlinkSync(temp)
+      closeSync(fd)
     }
+    if (readJson(temp) !== json) throw new Error("Preferences verification failed")
+    if (readJson(path) !== original) return false
+    renameSync(temp, path)
+    replaced = true
+    return true
+  } finally {
+    if (!replaced) unlinkSync(temp)
   }
 }

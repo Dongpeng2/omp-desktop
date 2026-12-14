@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron"
-import type { z } from "zod"
 import { appApi, type Operation } from "../shared/ipc"
+import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 
 async function call<I, O>(op: Operation<I, O>, input: I) {
   const requestId = crypto.randomUUID()
@@ -11,11 +11,30 @@ async function call<I, O>(op: Operation<I, O>, input: I) {
   return response.data
 }
 
+function method<I, O>(op: Operation<I, O>) {
+  return (input: I) => call(op, input)
+}
+
 const desktop = {
   app: {
     snapshot: () => call(appApi.snapshot, {}),
-    preferences: (input: z.infer<typeof appApi.preferences.request>["input"]) =>
-      call(appApi.preferences, input),
+    preferences: method(appApi.preferences),
+    settingsTransfer: method(appApi.settingsTransfer),
+    diagnostics: method(diagnosticsApi),
+  },
+  runtime: {
+    inspect: () => call(runtimeApi.inspect, {}),
+    select: method(runtimeApi.select),
+    check: method(runtimeApi.check),
+    install: method(runtimeApi.install),
+  },
+  project: {
+    list: () => call(projectApi.list, {}),
+    pick: () => call(projectApi.pick, {}),
+    trust: method(projectApi.trust),
+    select: method(projectApi.select),
+    revoke: method(projectApi.revoke),
+    permission: method(projectApi.permission),
   },
 }
 

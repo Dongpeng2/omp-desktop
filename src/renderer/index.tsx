@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
+import type { ErrorCode } from "../shared/ipc"
 import type { Settings } from "../shared/settings"
 import { Workspace } from "./Workspace"
 import "./shell.css"
@@ -33,9 +34,30 @@ function App({
         return -1
       })
   }
+  async function transfer(action: "import" | "export") {
+    let result: ErrorCode | "applied" | "unchanged" | "exported" = "io"
+    saved.current = saved.current
+      .then(async (revision) => {
+        if (revision < 0) return revision
+        const reply = await window.desktop.app.settingsTransfer({ action, revision })
+        if (!reply.ok) {
+          result = reply.error.code
+          return revision
+        }
+        if (reply.data.applied) setSettings(reply.data.settings)
+        result = action === "export" ? "exported" : reply.data.applied ? "applied" : "unchanged"
+        return reply.data.revision
+      })
+      .catch(() => {
+        setReadOnly(true)
+        return -1
+      })
+    await saved.current
+    return result as ErrorCode | "applied" | "unchanged" | "exported"
+  }
   return (
     <>
-      <Workspace settings={settings} ko={ko} onChange={update} />
+      <Workspace settings={settings} ko={ko} onChange={update} onTransfer={transfer} />
       {readOnly && (
         <div role="alert" className="persistence-warning">
           {ko
