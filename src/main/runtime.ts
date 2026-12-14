@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
+import { isDeepStrictEqual } from "node:util"
 import type { BrowserWindow } from "electron"
 import { z } from "zod"
 import { catalogApi } from "../shared/catalog"
@@ -28,9 +29,10 @@ import { readProfile } from "./omp/profile"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
 import { inspectRoot } from "./paths"
 import type { Sessions } from "./sessions"
+import type { OmpUpdates } from "./updates/omp"
 
 type Candidate = RuntimeStatus["candidates"][number]
-type ChatAccess = { check(): void; paths: readonly string[]; initial?: ModelChoice }
+type Pending = { offer: Offer; release: Release; previous?: Executable }
 type Verification = Pick<NonNullable<RuntimeStatus["current"]>, "protocol" | "management">
 const state = z.object({
   sessionId: z.string().min(1),
@@ -131,7 +133,7 @@ export class Runtime {
   private candidates: Candidate[] = []
   private readonly verified = new Map<string, { exe: Executable; checkedAt: number }>()
   private selected?: { exe: Executable; candidateId: string } & Verification
-  private pending?: { offer: Offer; release: Release; previous?: Executable }
+  private pending: { settings?: Pending; notice?: Pending } = {}
   private state: RuntimeStatus["state"] = "checking"
   private readonly neutral: string
   private readonly connections = new Set<Rpc>()
@@ -143,6 +145,7 @@ export class Runtime {
     private readonly db: DatabaseSync | undefined,
     private readonly userData: string,
     private readonly korean: () => boolean,
+    private readonly updates: OmpUpdates,
   ) {
     this.neutral = join(userData, "connection")
   }
@@ -210,12 +213,12 @@ export class Runtime {
         return this.activate(exe)
       }),
     )
-    handle(runtimeApi.check, ({ target }) =>
+    handle(runtimeApi.check, ({ target, noticeId }) =>
       this.exclusive(async () => {
         const previous = this.selected?.exe
-        this.pending = undefined
-        if (target === "update" && !previous) throw new DesktopError("notFound")
-        const release = await latest()
+        if (target === "update" && !previous)
+          throw new DesktopError(noticeId ? "stale" : "notFound")
+        const release = previous ? await this.updates.foreground(noticeId) : await latest()
         const path =
           target === "update" && previous?.source === "existing"
             ? previous.path
@@ -228,7 +231,7 @@ export class Runtime {
           path,
           target,
         }
-        this.pending = { offer, release, previous }
+        this.pending[noticeId ? "notice" : "settings"] = { offer, release, previous }
         return offer
       }),
     )
@@ -286,6 +289,7 @@ export class Runtime {
       ({ exe }) => exe.identity === stored?.runtimeIdentity && exe.path === stored.runtimePath,
     )
     this.selected = undefined
+    this.pending = {}
     this.state = !paths.size ? "missing" : !this.verified.size ? "incompatible" : "disconnected"
     if (prior) {
       try {
@@ -295,7 +299,15 @@ export class Runtime {
           error instanceof DesktopError && error.code === "profile" ? "profile" : "failed"
       }
     }
+    if (!this.selected) this.updates.select(undefined)
     return this.status
+  }
+
+  private invalidate() {
+    this.selected = undefined
+    this.pending = {}
+    this.state = "failed"
+    this.updates.select(undefined)
   }
 
   private checkPath(exe: Executable) {
@@ -308,7 +320,12 @@ export class Runtime {
       })
     )
       throw new DesktopError("denied")
-    assertUnchanged(exe)
+    try {
+      assertUnchanged(exe)
+    } catch (error) {
+      if (this.selected?.exe === exe) this.invalidate()
+      throw error
+    }
   }
 
   private async start(
@@ -487,22 +504,24 @@ export class Runtime {
     const candidate = this.remember(exe)
     this.candidates = [candidate, ...this.candidates.filter((x) => x.path !== exe.path)]
     this.selected = { exe, candidateId: candidate.candidateId, ...verified }
-    this.pending = undefined
+    this.pending = {}
     this.state = verified.management ? "management" : "ready"
+    this.updates.select(exe)
     return this.status
   }
 
   private async apply(releaseId: string) {
-    this.sessions?.requireIdle()
-    const pending = this.pending
-    this.pending = undefined
+    const origin = this.pending.notice?.offer.releaseId === releaseId ? "notice" : "settings"
+    const pending = this.pending[origin]
     if (
       !pending ||
       pending.offer.releaseId !== releaseId ||
-      pending.previous?.identity !== this.selected?.exe.identity
+      pending.previous !== this.selected?.exe
     )
       throw new DesktopError("stale")
+    this.pending[origin] = undefined
     const { offer, release, previous } = pending
+    if (previous) this.checkPath(previous)
     if (
       offer.target === "update" &&
       previous &&
@@ -544,6 +563,8 @@ export class Runtime {
       action,
       destructive: replacing,
     })
+    const current = previous ? await this.updates.foreground() : await latest()
+    if (!isDeepStrictEqual(current, release)) throw new DesktopError("stale")
     if (!this.db || this.win.isDestroyed()) throw new DesktopError("denied")
     await this.release()
     if (previous) this.checkPath(previous)
@@ -559,8 +580,7 @@ export class Runtime {
       if (actual.version !== release.version) throw new DesktopError("stale")
       return await this.activate(actual)
     } catch (error) {
-      this.selected = undefined
-      this.state = "failed"
+      this.invalidate()
       await rollback()
       await this.activate(await identify(this.userData, previous.path))
       throw error

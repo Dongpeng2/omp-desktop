@@ -303,11 +303,14 @@ kbd {
   color: var(--warning);
 }
 dialog {
+  --caption: env(titlebar-area-height, 0px);
+  --available-height: calc(100dvh - var(--caption) - 24px);
+  inset-block-start: var(--caption);
   margin: auto;
   background: var(--bg);
   color: var(--fg);
   width: min(540px, 94vw);
-  max-height: 88dvh;
+  max-height: min(88dvh, var(--available-height));
   border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow: 0 12px 40px #0003;
@@ -317,7 +320,8 @@ dialog::backdrop {
   background: #0005;
 }
 .palette[open] {
-  margin-top: min(14vh, 128px);
+  inset-block-start: 0;
+  margin-top: max(var(--caption), min(14vh, 128px));
   max-height: 80dvh;
   overflow: hidden;
   display: grid;

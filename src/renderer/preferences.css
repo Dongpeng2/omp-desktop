@@ -3,7 +3,7 @@
   display: grid;
   grid-template: minmax(0, 1fr) / clamp(180px, 23vw, 212px) minmax(0, 1fr);
   width: min(880px, calc(100vw - 40px));
-  height: min(580px, calc(100dvh - 48px));
+  height: min(580px, var(--available-height));
   max-height: none;
   overflow: hidden;
 }

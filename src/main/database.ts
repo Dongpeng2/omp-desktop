@@ -216,7 +216,7 @@ function checkData(db: DatabaseSync) {
   }
 }
 
-function validate(db: DatabaseSync) {
+export function validate(db: DatabaseSync) {
   const version = db.prepare("PRAGMA user_version").get()?.user_version
   if (typeof version !== "number" || version < 1 || version > migrations.length) {
     throw new Error("Unsupported database version")

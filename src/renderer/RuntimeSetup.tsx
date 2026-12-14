@@ -1,7 +1,8 @@
-import { useState } from "react"
+import { useEffect, useEffectEvent, useState } from "react"
 import Markdown, { type Components } from "react-markdown"
 import type { ErrorCode } from "../shared/ipc"
 import type { Offer, RuntimeStatus } from "../shared/runtime-api"
+import type { OmpUpdate } from "../shared/updates"
 
 const recovery: Record<ErrorCode, [string, string]> = {
   profile: [
@@ -66,13 +67,16 @@ const noteComponents: Components = {
   h6: "h5",
 }
 
-function ReleaseNotes({ notes, ko }: { notes: string; ko: boolean }) {
+export function ReleaseNotes({ notes, ko }: { notes: string; ko: boolean }) {
   const [view, setView] = useState<"summary" | "all" | "source">("summary")
   const limit = 240
   const long = notes.length > limit
   const summary = long && view === "summary"
-  // 링크 같은 인라인 문법을 중간에서 자르지 않는다.
-  const end = summary ? notes.indexOf("\n", limit) : -1
+  // 링크 문법이 잘리지 않도록 완전한 줄만 미리 본다. 한 줄이 긴 경우도 제한한다.
+  let end = summary ? notes.indexOf("\n", limit) : -1
+  if (summary && (end < 0 ? notes.length : end) > limit * 2) {
+    end = Math.max(0, notes.lastIndexOf("\n", limit))
+  }
   return (
     <div className="grid min-w-0 gap-1">
       <div className="actions justify-between">
@@ -104,6 +108,12 @@ function ReleaseNotes({ notes, ko }: { notes: string; ko: boolean }) {
         <p className="hint">
           {ko ? "공개된 변경 사항이 없습니다." : "No release notes available."}
         </p>
+      ) : end === 0 ? (
+        <p className="hint">
+          {ko
+            ? "긴 변경 사항은 전체 보기에서 읽을 수 있습니다."
+            : "Select Show all to read the full release notes."}
+        </p>
       ) : view === "source" ? (
         <pre className="hint select-text whitespace-pre-wrap">{notes}</pre>
       ) : (
@@ -120,13 +130,61 @@ function ReleaseNotes({ notes, ko }: { notes: string; ko: boolean }) {
   )
 }
 
+export function CheckedAt({ time, ko }: { time: number; ko: boolean }) {
+  const date = new Date(time)
+  return (
+    <time dateTime={date.toISOString()}>
+      {date.toLocaleString(ko ? "ko-KR" : "en-US", { dateStyle: "short", timeStyle: "short" })}
+    </time>
+  )
+}
+
+function OmpCheck({ updates, ko }: { updates: OmpUpdate; ko: boolean }) {
+  const messages = {
+    checking: ko ? "확인 중…" : "Checking…",
+    current: ko ? "새 버전이 없습니다." : "No newer version available.",
+    available: updates.offer
+      ? ko
+        ? `OMP ${updates.offer.version} 사용 가능`
+        : `OMP ${updates.offer.version} available`
+      : ko
+        ? "새 버전이 있습니다."
+        : "Update available.",
+    failed: ko
+      ? "확인 실패. 네트워크를 확인한 뒤 다시 시도하세요."
+      : "Check failed. Check your connection and retry.",
+    unselected: ko ? "설치본 연결 후 시작합니다." : "Starts after you connect an installation.",
+  }
+  return (
+    <p className={updates.state === "failed" ? "text-(--warning)" : "hint"} role="status">
+      {ko ? "30분마다 자동 확인" : "Automatic checks every 30 minutes"} · {messages[updates.state]}
+      {updates.checkedAt !== undefined && (
+        <>
+          {" "}
+          · <CheckedAt time={updates.checkedAt} ko={ko} />
+        </>
+      )}
+    </p>
+  )
+}
+
+type RuntimeReply = Promise<
+  { ok: true; data: Offer | RuntimeStatus } | { ok: false; error: { code: ErrorCode } }
+>
+// 같은 알림을 검토하는 동안 화면이 다시 열려도 진행 중인 조회만 공유한다.
+let opening: { id: string; request: RuntimeReply } | undefined
+
 export function RuntimeSetup({
   ko,
   status,
+  updates,
+  noticeId,
   onStatus,
 }: {
   ko: boolean
   status: RuntimeStatus
+  updates?: OmpUpdate
+  noticeId?: string
   onStatus: (status: RuntimeStatus) => void
 }) {
   const { state, current } = status
@@ -167,16 +225,12 @@ export function RuntimeSetup({
     managed: ko ? "관리형 설치본" : "Managed installation",
   }
 
-  async function run(
-    step: Step,
-    request: Promise<
-      { ok: true; data: Offer | RuntimeStatus } | { ok: false; error: { code: ErrorCode } }
-    >,
-  ) {
+  async function run(step: Step, request: RuntimeReply, signal?: AbortSignal) {
     const target = step === "install" || step === "upgrade" ? offer : undefined
     setProgress({ step, target })
     setPreview(undefined)
     const result = await request.catch(() => null)
+    if (signal?.aborted) return
     if (!result?.ok) {
       setProgress({ step, target, code: result?.error.code ?? "disconnected" })
       return
@@ -196,6 +250,23 @@ export function RuntimeSetup({
       setPreview({ offer: result.data, current, noUpdate })
     } else onStatus(result.data)
   }
+
+  const review = useEffectEvent((id: string, signal: AbortSignal) => {
+    if (opening?.id !== id) {
+      const request = api.check({ target: "update", noticeId: id }).finally(() => {
+        if (opening?.request === request) opening = undefined
+      })
+      opening = { id, request }
+    }
+    void run("update", opening.request, signal)
+  })
+  const inspecting = state === "checking"
+  useEffect(() => {
+    if (!noticeId || inspecting) return
+    const controller = new AbortController()
+    review(noticeId, controller.signal)
+    return () => controller.abort()
+  }, [noticeId, inspecting])
 
   function connect(candidateId: string) {
     return (
@@ -291,12 +362,12 @@ export function RuntimeSetup({
                 {ko ? "대상" : "Target"}: OMP {progress.target.version}
               </h2>
               <code className="select-text">{progress.target.path}</code>
-              {!failed && <p className="hint">{verification}</p>}
             </>
           )}
         </div>
       )}
-      {offer && preview?.noUpdate && (
+      {updates && !reviewing && !pending && !failed && <OmpCheck updates={updates} ko={ko} />}
+      {!updates && offer && preview?.noUpdate && (
         <p role="status">
           {ko ? "새 버전이 없습니다. 최신 배포 버전" : "No newer version available. Latest release"}
           : OMP {offer.version}

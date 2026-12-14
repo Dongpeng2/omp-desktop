@@ -57,8 +57,15 @@ async function owned<T>(
   }
 }
 
-export function confirm(win: BrowserWindow, ko: boolean, content: Consent) {
+function decision(
+  win: BrowserWindow,
+  ko: boolean,
+  content: Consent,
+  login: boolean,
+  aborted?: AbortSignal,
+) {
   return owned(win, async (owner, signal) => {
+    if (aborted) signal = AbortSignal.any([signal, aborted])
     const wait = owner.next - performance.now()
     if (wait > 0) {
       try {
@@ -70,14 +77,36 @@ export function confirm(win: BrowserWindow, ko: boolean, content: Consent) {
     if (signal.aborted) throw new DesktopError("cancelled")
     const accepted = await showConsent(
       win,
-      { ...content, id: randomUUID(), ko, theme: owner.theme() },
+      { ...content, id: randomUUID(), ko, theme: owner.theme(), login },
       signal,
     )
     if (!accepted) {
       owner.next = performance.now() + consentDelay
       throw new DesktopError("cancelled")
     }
+    return accepted
   })
+}
+
+export async function confirm(
+  win: BrowserWindow,
+  ko: boolean,
+  content: Consent,
+  signal?: AbortSignal,
+) {
+  if ((await decision(win, ko, content, false, signal)) !== true)
+    throw new DesktopError("cancelled")
+}
+
+export async function loginToken(
+  win: BrowserWindow,
+  ko: boolean,
+  content: Consent,
+  signal: AbortSignal,
+) {
+  const secret = await decision(win, ko, content, true, signal)
+  if (typeof secret !== "string") throw new DesktopError("cancelled")
+  return secret
 }
 
 export async function choose(win: BrowserWindow, kind: "directory" | "json" | "exe") {

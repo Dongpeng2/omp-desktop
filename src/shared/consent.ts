@@ -8,5 +8,13 @@ export type Consent = {
   action: string
   destructive?: boolean
 }
-export type ConsentPrompt = Consent & { id: string; ko: boolean; theme: Settings["theme"] }
+export type ConsentPrompt = Consent & {
+  id: string
+  ko: boolean
+  theme: Settings["theme"]
+  login?: boolean
+}
+export function validToken(value: string): boolean {
+  return typeof value === "string" && /^github_pat_[A-Za-z0-9_]{20,240}$/.test(value)
+}
 export const consentDelay = 750

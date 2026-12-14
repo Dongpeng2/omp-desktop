@@ -5,6 +5,7 @@ import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { appApi, type Operation } from "../shared/ipc"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
+import { updateSnapshot, desktopUpdateApi as updates, updatesChanged } from "../shared/updates"
 
 async function call<I, O>(op: Operation<I, O>, input: I) {
   const requestId = crypto.randomUUID()
@@ -38,6 +39,26 @@ const desktop = {
     preferences: method(appApi.preferences),
     settingsTransfer: method(appApi.settingsTransfer),
     diagnostics: method(diagnosticsApi),
+  },
+  desktopUpdate: {
+    state: () => call(updates.state, {}),
+    check: () => call(updates.check, {}),
+    accounts: () => call(updates.accounts, {}),
+    select: method(updates.select),
+    login: () => call(updates.login, {}),
+    issue: () => call(updates.issue, {}),
+    disconnect: () => call(updates.disconnect, {}),
+    update: method(updates.update),
+    onChanged(callback: (value: z.infer<typeof updateSnapshot>) => void) {
+      const listener = (_event: IpcRendererEvent, payload: unknown) => {
+        const parsed = updateSnapshot.safeParse(payload)
+        if (parsed.success) callback(parsed.data)
+      }
+      ipcRenderer.on(updatesChanged, listener)
+      return () => {
+        ipcRenderer.off(updatesChanged, listener)
+      }
+    },
   },
   runtime: {
     inspect: () => call(runtimeApi.inspect, {}),
@@ -78,7 +99,15 @@ const desktop = {
   },
 }
 
-if (process.isMainFrame) contextBridge.exposeInMainWorld("desktop", desktop)
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld("desktop", desktop)
+  const observer = new MutationObserver(() => {
+    if (!document.querySelector("main") || !document.querySelector("footer.statusbar")) return
+    observer.disconnect()
+    requestAnimationFrame(() => requestAnimationFrame(() => ipcRenderer.send("startup:painted")))
+  })
+  observer.observe(document, { childList: true, subtree: true })
+}
 
 declare global {
   interface Window {
