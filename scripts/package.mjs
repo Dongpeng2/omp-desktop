@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { buildOwner } from "./build-owner.mjs"
 import { packageImage } from "./package-image.mjs"
+import { terminalPayload } from "./terminal-payload.mjs"
 
 const require = createRequire(import.meta.url)
 const production = "OMPDesktop"
@@ -186,6 +187,7 @@ export async function bundle(options) {
     await unlink(join(staged, "resources/default_app.asar"))
     await unlink(join(staged, "version"))
     await rename(binding, join(staged, "resources/owner.node"))
+    await terminalPayload(directory, join(staged, "resources"))
     const result = join(output, "win-unpacked")
     await rename(staged, result)
     return result

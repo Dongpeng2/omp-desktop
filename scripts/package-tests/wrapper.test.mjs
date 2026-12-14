@@ -37,8 +37,24 @@ async function fixture(t) {
 test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, async (t) => {
   const options = await fixture(t)
   const { directory, output, version } = options
-  await mkdir(join(directory, "main"))
-  await writeFile(join(directory, "main/index.js"), 'require("electron").app.quit()')
+  // 앱 대신 해시를 반환하는 진입점과 실제 PTY worker만 임시 폴더에 조립한다.
+  const { build } = await import("vite")
+  const { resolveConfig } = await import("electron-vite")
+  const index = join(options.testRoot, "index.ts")
+  await writeFile(index, "export const sha256 = __TERMINAL_JOB_SHA256__")
+  const { config } = await resolveConfig(
+    {
+      envFile: false,
+      logLevel: "silent",
+      build: { outDir: directory, rolldownOptions: { input: { index } } },
+    },
+    "build",
+    "production",
+  )
+  await build(config.main)
+  const worker = await readFile(join(directory, "main/pty.js"))
+  const { sha256 } = createRequire(import.meta.url)(join(directory, "main/index.js"))
+  assert.equal(hash(await readFile(join(directory, "main/terminal/terminal-job.exe"))), sha256)
   await writeFile(join(directory, "main/index.js.map"), "private source map")
   await writeFile(join(directory, ".env"), "not app data")
   await mkdir(join(directory, "node_modules"))
@@ -53,11 +69,22 @@ test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, 
     target: "Portable",
   })
   assert.equal(result, join(output, "win-unpacked"))
-  assert.deepEqual((await readdir(join(result, "resources"))).sort(), ["app.asar", "owner.node"])
+  const resources = join(result, "resources")
+  assert.deepEqual((await readdir(resources)).sort(), ["app.asar", "owner.node", "pty", "terminal"])
+  assert.equal(hash(await readFile(join(resources, "terminal/terminal-job.exe"))), sha256)
+  const pty = createRequire(import.meta.url)(join(resources, "pty/lib/index.js"))
+  assert.equal(typeof pty.spawn, "function")
   const asar = dependency("@electron/asar")
   const archive = join(result, "resources/app.asar")
   const files = asar.listPackage(archive).map((name) => name.replaceAll("\\", "/"))
-  assert.deepEqual(files.sort(), ["/out", "/out/main", "/out/main/index.js", "/package.json"])
+  assert.deepEqual(files.sort(), [
+    "/out",
+    "/out/main",
+    "/out/main/index.js",
+    "/out/main/pty.js",
+    "/package.json",
+  ])
+  assert.deepEqual(asar.extractFile(archive, join("out", "main", "pty.js")), worker)
   const manifest = JSON.parse(asar.extractFile(archive, "package.json"))
   assert.equal(manifest.version, version)
   assert.equal(manifest.main, "out/main/index.js")
