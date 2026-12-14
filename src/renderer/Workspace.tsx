@@ -11,8 +11,9 @@ import {
   SquarePen,
   SquareTerminal,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import type { FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode, QuitBlocked } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
@@ -33,6 +34,11 @@ import { UpdateNotice } from "./UpdateNotice"
 import { Updates } from "./Updates"
 import { type Meter, UsageDialog, UsageStatus } from "./Usage"
 import { useSessions } from "./useSessions"
+
+const TerminalDeck = lazy(() => import("./TerminalDeck"))
+const FileEditor = lazy(() =>
+  import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })),
+)
 
 function QuitNotice({ ko }: { ko: boolean }) {
   const [reason, set] = useState<QuitBlocked>()

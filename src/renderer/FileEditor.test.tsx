@@ -143,6 +143,7 @@ test("R08-AC1 편집본 미리 보기에 링크·이미지·HTML을 실행하지
   files.draft.mockResolvedValueOnce(ok(11))
   fireEvent.change(input, { target: { value: draft } })
   fireEvent.click(screen.getByRole("button", { name: "미리 보기" }))
+  await act(() => vi.dynamicImportSettled())
   expect(await screen.findByRole("heading", { name: "한글" })).toBeTruthy()
   expect(document.querySelector("img,a,script,[src],[href]")).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "원문" }))

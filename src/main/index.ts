@@ -2,8 +2,11 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from "electron"
 import { chatApi } from "../shared/chat"
+import { filesApi } from "../shared/files"
 import { appApi, type QuitBlocked } from "../shared/ipc"
+import { runtimeApi } from "../shared/runtime-api"
 import { sessionApi } from "../shared/session"
+import { terminalApi } from "../shared/terminal"
 import { usageApi } from "../shared/usage"
 import { background } from "./background"
 import { openDatabase } from "./database"
@@ -171,6 +174,13 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         (checking && channel !== appApi.snapshot.channel)
       )
         throw new DesktopError("busy")
+      if (
+        (channel === filesApi.read.channel &&
+          (runtime.active || closing || win.getChildWindows().length > 0)) ||
+        (channel === runtimeApi.install.channel && terminals?.locked) ||
+        (channel === terminalApi.open.channel && (runtime.active || closing))
+      )
+        throw new DesktopError("busy")
       const read =
         channel === usageApi.live.channel ||
         channel === usageApi.report.channel ||
@@ -276,7 +286,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         )
           throw new DesktopError("busy")
         resume = await runtime.exclusive(async () => {
-          if (sessions) return sessions.beforeClose()
+          if (sessions) return sessions.beforeClose(terminals && (() => terminals.shutdown()))
           await runtime.release()
         })
         if (runtime.pids.length || pending) throw new DesktopError("busy")
@@ -314,6 +324,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         !reserved &&
         !pending &&
         !sessions?.needsFlush &&
+        !terminals?.active &&
         !runtime.active &&
         !runtime.pids.length
       )
