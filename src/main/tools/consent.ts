@@ -44,7 +44,7 @@ export function fileReview(
   const proof = (label: string, body: string | null) => {
     fields.push({ label, value: text(body), code: true })
     if (body !== null)
-      fields.push({ label: label + " · SHA-256", value: hash("sha256", body), code: true })
+      fields.push({ label: `${label} · SHA-256`, value: hash("sha256", body), code: true })
   }
   proof(ko ? "변경 전" : "Before", before)
   proof(ko ? "변경 후" : "After", after)

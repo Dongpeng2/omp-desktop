@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import type { Delivery } from "../../shared/chat"
+import type { TodoPhases } from "../../shared/todo"
 import { type ToolEvidence, toolMessage } from "../tools/evidence"
 import { maxReassembledFrameBytes } from "./frames"
 import { messageOf, visible } from "./history"
@@ -71,6 +73,7 @@ async function scan(
   offset?: number,
   onUser?: Compare,
   reader?: ReturnType<ToolEvidence["reader"]>,
+  appendedRow?: (row: Record<string, unknown>) => void,
 ) {
   let result: Awaited<ReturnType<typeof journal>> | undefined
   await readOriginal(original, cwd, agent, async (handle, size) => {
@@ -81,6 +84,7 @@ async function scan(
       offset,
       (row, appended, linear, end) => {
         check(linear)
+        if (appended) appendedRow?.(row)
         if (row.type !== "message") {
           if (typeof row.type !== "string" || !Object.hasOwn(metadata, row.type))
             throw new RpcError("unsupported")
@@ -112,6 +116,60 @@ export async function anchor(
   return JSON.stringify({ offset, hash })
 }
 
+function decodeMark(mark: string) {
+  check(mark.length <= 256)
+  const before = boundary.safeParse(parseRow(mark)).data
+  check(before)
+  return before
+}
+
+// 서명된 OMP는 set_todos 때 이력에 한 줄을 쓴다. 최초 기준점은 옮기지 않는다.
+export async function verifyPrompt(
+  original: Original,
+  cwd: string,
+  agent: string,
+  prior: JournalBoundary | undefined,
+  mark: string,
+  phases?: TodoPhases,
+) {
+  if (!phases) {
+    check(mark === (await anchor(original, cwd, agent, prior)))
+    return
+  }
+  const before = decodeMark(mark)
+  let edit: Record<string, unknown> | undefined
+  const prefix = await scan(
+    original,
+    cwd,
+    agent,
+    prior,
+    before.offset,
+    undefined,
+    undefined,
+    (row) => {
+      check(!edit)
+      const { id, parentId, timestamp, runtime } = row
+      record(runtime)
+      const { version } = runtime
+      check(
+        (version === "19.6.0" || version === "19.6.1") &&
+          isDeepStrictEqual(row, {
+            id,
+            parentId,
+            timestamp,
+            runtime: { version },
+            type: "custom",
+            customType: "user_todo_edit",
+            data: { phases },
+          }),
+      )
+      edit = row
+    },
+  )
+  check(edit && prefix.hash === before.hash)
+  return edit
+}
+
 export async function persisted(
   original: Original,
   cwd: string,
@@ -119,10 +177,10 @@ export async function persisted(
   mark: string,
   consumed: readonly Consumed[],
   live?: ToolEvidence,
+  approvedEdit?: Record<string, unknown>,
 ): Promise<{ ids: string[]; proof?: JournalBoundary }> {
-  check(mark.length <= 256)
-  const before = boundary.safeParse(parseRow(mark)).data
-  check(before)
+  const before = decodeMark(mark)
+  let appended = 0
   const ids = new Set<string>()
   let matches = true
   const reader = live?.reader()
@@ -148,10 +206,26 @@ export async function persisted(
       ids.add(request.id)
     },
     reader,
+    approvedEdit
+      ? (row) => {
+          if (++appended === 1) matches = isDeepStrictEqual(row, approvedEdit)
+          else if (appended === 2) {
+            const message = row.message
+            matches &&=
+              row.type === "message" &&
+              visible(row) &&
+              !!message &&
+              typeof message === "object" &&
+              "role" in message &&
+              message.role === "user"
+          } else if (!ids.size) matches = false
+        }
+      : undefined,
   )
   if (
     before.hash !== after.hash ||
     !matches ||
+    (approvedEdit && appended < 2) ||
     !ids.size ||
     ids.size !== consumed.length ||
     (reader && !reader.complete())

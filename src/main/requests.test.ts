@@ -48,15 +48,15 @@ test("R05-AC4·5 Plan은 재시작·일반 전송·다른 모델로 우회하지
     thinking: undefined,
   }
   const first = { ...prompt(), ...index.saveDraft(s, 0, "계획해 줘") }
-  requests.useTools(s, "plan")
+  requests.setToolMode(s, "plan")
   requests.prepare(s, first, "plan")
   const blank = requests.ack(s, first.id)
   requests.finish(s, first.runId, "completed", [first.id])
   const input = { ...prompt(), ...blank }
   const proof = requests.approve(key, intent, input.id, blank.revision)
   expect(index.draft(s).body).toBe(intent.text)
-  expect(() => requests.useTools(s, "implement")).toThrow("denied")
-  expect(() => requests.useTools(s, undefined)).toThrow("denied")
+  expect(() => requests.setToolMode(s, "implement")).toThrow("denied")
+  expect(() => requests.setToolMode(s, undefined)).toThrow("denied")
   const assigned = { ...input, ...index.draft(s) }
   expect(() => requests.prepare(s, assigned, "implement")).toThrow("denied")
   expect(() =>
@@ -95,10 +95,41 @@ test("R05-AC4·5 Plan은 재시작·일반 전송·다른 모델로 우회하지
   expect(resumed.tools(s)).toBe("implement")
 })
 
+test("R05-AC5 승인 후 접수 전에 연결이 끊기면 구현 권한 없이 요청을 보관한다", () => {
+  const { db, s, dir, requests, index } = setup()
+  const plan = {
+    id: randomUUID(),
+    revision: 3,
+    text: "하나",
+    mode: "always-ask" as const,
+    model: { id: "alpha", provider: "vllm" },
+  }
+  const request = prompt()
+  requests.setToolMode(s, "plan")
+  index.saveDraft(s, 0, "")
+  const proof = requests.approve(
+    { ...s, generation: randomUUID() },
+    plan,
+    request.id,
+    index.draft(s).revision,
+  )
+  requests.prepare(s, { ...request, ...index.draft(s) }, "implement", proof)
+  db.close()
+  using reopened = openDatabase(dir)
+  const recovered = new Requests(reopened)
+  expect(recovered.interrupted()).toMatchObject([{ sessionId: s.sessionId, runId: request.runId }])
+  recovered.finish(s, request.runId, "unknown", [])
+  recovered.resetApproval(s)
+  expect(recovered.tools(s)).toBe("plan")
+  expect(recovered.record(s, request.id)).toMatchObject({ body: plan.text, reason: "unknown" })
+  expect(() => recovered.ack(s, request.id, proof)).toThrow("denied")
+  expect(recovered.tools(s)).toBe("plan")
+  expect(new SessionIndex(reopened).draft(s).body).toBe(plan.text)
+})
 test("R05-AC4 확인 입력과 도구 이력의 끝 경계는 함께 확정하고 불명·중단에는 보존한다", () => {
   const { s, index, requests, db, session } = setup()
   const proof = { offset: 512, hash: "1".repeat(64) }
-  requests.useTools(s, "implement")
+  requests.setToolMode(s, "implement")
   const input = { ...prompt(), ...index.saveDraft(s, 0, "확인") }
   requests.prepare(s, input, "implement")
   const blank = requests.ack(s, input.id)
@@ -114,7 +145,7 @@ test("R05-AC4 확인 입력과 도구 이력의 끝 경계는 함께 확정하�
   expect(requests.boundary(s)).toEqual(proof)
   expect(requests.boundary(session())).toBeUndefined()
   expect(() => requests.record(s, input.id)).toThrow("notFound")
-  requests.useTools(s, undefined)
+  requests.setToolMode(s, undefined)
   expect(requests.boundary(s)).toEqual(proof)
   const another = { ...prompt(), ...index.saveDraft(s, blank.revision, "중단") }
   requests.prepare(s, another)

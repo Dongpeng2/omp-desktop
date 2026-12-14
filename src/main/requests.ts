@@ -55,7 +55,7 @@ export class Requests {
     return mode
   }
 
-  useTools(s: Scope, mode?: ToolMode) {
+  setToolMode(s: Scope, mode?: ToolMode) {
     transaction(this.db, () => {
       if (this.active(s.sessionId) || this.held(s).length) throw new DesktopError("busy")
       if (this.tools(s) === "plan" && mode !== "plan") throw new DesktopError("denied")

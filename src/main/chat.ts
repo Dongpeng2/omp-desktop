@@ -3,6 +3,7 @@ import type {
   ChatPhase,
   ChatState,
   ChatUpdate,
+  Implement,
   ModelChoice,
   Options,
   Send,
@@ -11,30 +12,52 @@ import type {
 import type { ErrorCode } from "../shared/ipc"
 import type { ApprovalMode } from "../shared/runtime"
 import type { Session } from "../shared/session"
+import type { TodoPhases } from "../shared/todo"
+import type { Plan, ToolAnswer, ToolRequest } from "../shared/tools"
 import { DesktopError } from "./ipc"
 import { checkChat, checkInput, chooseModel, options, prepareChat } from "./omp/chat-options"
 import { watchChat } from "./omp/chat-policy"
-import type { Original, SessionSource } from "./omp/original"
+import type { JournalBoundary, Original, SessionSource } from "./omp/original"
 import { type Frame, RpcError } from "./omp/rpc"
-import { anchor, persisted } from "./omp/transcript"
+import { anchor, persisted, verifyPrompt } from "./omp/transcript"
 import { Turn } from "./omp/turn"
+import type { Context } from "./protection/records"
 import type { Requests } from "./requests"
 import type { Runtime } from "./runtime"
+import type { ToolChannel } from "./tools/channel"
+import type { ToolRun } from "./tools/run"
+import { type ChatClient, SessionTools } from "./tools/session"
 
 type Transport = Awaited<ReturnType<Runtime["startSession"]>> & {
   original: Original
+  client: ChatClient
+  channel: ToolChannel
   source: SessionSource
 }
 type Owner = {
   cwd: string
   mode: ApprovalMode
   check(): void
+  context(): Context
+  reviewFile(
+    request: Extract<ToolRequest, { kind: "read" | "write" }>,
+    remember: boolean,
+    signal: AbortSignal,
+  ): Promise<void>
+  confirmPlan(text: string, todos: TodoPhases, model: string): Promise<void>
   canSend(): void
   sameRoot(): Promise<void>
   publish(update: ChatUpdate): void
   displayed(): boolean
 }
-type Run = { id: string; mark: string; turn: Turn; stopWatch: () => void }
+type Run = {
+  id: string
+  mark: string
+  turn: Turn
+  approvedEdit?: Record<string, unknown>
+  tools?: ToolRun
+  stopWatch: () => void
+}
 
 function code(error: unknown): ErrorCode {
   return error instanceof DesktopError || error instanceof RpcError ? error.code : "io"
@@ -44,6 +67,7 @@ function code(error: unknown): ErrorCode {
 // unrelated sessions never wait for a running prompt to finish.
 export class Chat {
   private phase: ChatPhase = "idle"
+  private readonly tools: SessionTools
   private active?: Run
   private selected?: Options
   private warning?: ErrorCode
@@ -62,7 +86,27 @@ export class Chat {
     private link: Transport,
     private requests: Requests,
     private owner: Owner,
-  ) {}
+  ) {
+    this.tools = new SessionTools(link.rpc, link.client, owner.mode, {
+      context: owner.context,
+      reviewFile: owner.reviewFile,
+      update: () => this.update(true),
+      fail: () => this.uncertain(),
+      check: () => {
+        this.check()
+        if (!this.active || this.stopping) throw new DesktopError("stale")
+      },
+    })
+  }
+  get listening() {
+    return (
+      !!this.active?.tools &&
+      !this.unsafe &&
+      !this.closed &&
+      !this.stopping &&
+      !this.active.turn.done
+    )
+  }
 
   get running() {
     return !!this.active
@@ -71,6 +115,8 @@ export class Chat {
     return this.running || this.queued !== 0
   }
   get status(): Session["state"] {
+    const pending = this.active?.tools?.waiting
+    if (pending) return pending
     return this.phase === "starting" || this.phase === "stopping" ? "running" : this.phase
   }
   private serialize<T>(action: () => Promise<T>) {
@@ -97,6 +143,7 @@ export class Chat {
       messages: turn?.messages ?? [],
       stream: turn?.stream,
       warning: this.warning,
+      tools: this.tools.state(),
     }
   }
   private update(summary = false) {
@@ -129,6 +176,8 @@ export class Chat {
       await this.link.source.verify(this.link.original)
       this.requests.finish(this.key, id, "unknown", [])
     }
+    this.requests.resetApproval(this.key)
+    await this.tools.load()
     if (this.requests.held(this.key).some((item) => item.reason === "unknown"))
       this.phase = "unknown"
   }
@@ -137,8 +186,8 @@ export class Chat {
       if (!this.running && !this.unsafe && !this.selected) {
         try {
           this.check()
-          await prepareChat(this.link.rpc)
-          const choice = await options(this.link.rpc, this.link.chat?.initial)
+          await prepareChat(this.link.client)
+          const choice = await options(this.link.client, this.link.chat?.initial)
           this.check()
           this.selected = choice
           this.warning = undefined
@@ -156,7 +205,9 @@ export class Chat {
       this.guard()
       if (!this.selected) throw new DesktopError("conflict")
       try {
-        const choice = await chooseModel(this.link.rpc, model, thinking)
+        this.tools.cancel()
+        this.tools.forget()
+        const choice = await chooseModel(this.link.client, model, thinking)
         this.guard()
         this.selected = choice
         return choice
@@ -166,89 +217,210 @@ export class Chat {
       }
     })
   }
-  send(request: Send) {
-    checkInput(request.body)
+  private idlePlan() {
+    if (this.busy || !this.owner.displayed() || this.tools.mode !== "plan")
+      throw new DesktopError("busy")
+    this.guard()
+  }
+  answer(runId: string, id: string, value: ToolAnswer) {
+    const run = this.active
+    if (!run?.tools || run.id !== runId || !this.owner.displayed()) throw new DesktopError("stale")
+    return run.tools.answer(id, value)
+  }
+  forget() {
+    this.owner.check()
+    this.tools.forget()
+  }
+  editPlan(revision: number, proposal: Pick<Plan, "goal" | "steps"> | null) {
+    this.idlePlan()
+    this.tools.edit(revision, proposal)
+  }
+  review(revision: number) {
+    this.idlePlan()
+    this.model()
+    return this.tools.review(revision)
+  }
+  cancelReview(id: string) {
+    this.tools.cancel(id)
+  }
+  implement(input: Implement) {
+    this.idlePlan()
     return this.serialize(async () => {
       this.guard()
-      const { kind, body, revision } = request
-      const old = this.active
+      const { id, planRevision: revision, model, thinking, mode } = input
+      const plan = this.tools.consume(id, revision)
+      const chosen = this.model()
       if (
-        kind === "prompt" ? old || request.runId : !old || request.runId !== old.id || old.turn.done
-      )
-        throw new DesktopError("busy")
-      const { model, thinking } = this.model()
-      if (
-        model.id !== request.model.id ||
-        model.provider !== request.model.provider ||
-        thinking !== request.thinking ||
-        request.mode !== this.owner.mode
+        model.id !== chosen.model.id ||
+        model.provider !== chosen.model.provider ||
+        thinking !== chosen.thinking ||
+        mode !== this.owner.mode
       )
         throw new DesktopError("stale")
-      if (!old) await this.owner.sameRoot()
-      await this.link.source.verify(this.link.original)
-      const mark =
-        old?.mark ??
-        (await anchor(
+      await this.owner.confirmPlan(
+        plan.text,
+        this.tools.currentTodos,
+        `${model.provider}/${model.id}`,
+      )
+      this.guard()
+      if (!this.owner.displayed()) throw new DesktopError("stale")
+      const requestId = randomUUID()
+      const proof = this.requests.approve(
+        this.key,
+        { id, revision, text: plan.text, model, thinking, mode },
+        requestId,
+        input.revision,
+      )
+      try {
+        const result = await this.dispatch(
+          {
+            ...this.key,
+            kind: "prompt",
+            body: plan.text,
+            revision: proof.draftRevision,
+            model,
+            thinking,
+            mode,
+          },
+          { proof, phases: plan.phases },
+        )
+        return { draft: result.draft }
+      } catch (error) {
+        if (!this.active && !this.closed && !this.unsafe) this.requests.resetApproval(this.key)
+        return { draft: { body: plan.text, revision: proof.draftRevision }, problem: code(error) }
+      }
+    })
+  }
+  send(request: Send) {
+    checkInput(request.body)
+    return this.serialize(() => this.dispatch(request))
+  }
+  private async dispatch(
+    request: Send,
+    approved?: { proof: ReturnType<Requests["approve"]>; phases: TodoPhases },
+  ) {
+    this.guard()
+    const { kind, body, revision } = request
+    const old = this.active
+    if (
+      kind === "prompt" ? old || request.runId : !old || request.runId !== old.id || old.turn.done
+    )
+      throw new DesktopError("busy")
+    const { model, thinking } = this.model()
+    if (
+      model.id !== request.model.id ||
+      model.provider !== request.model.provider ||
+      thinking !== request.thinking ||
+      request.mode !== this.owner.mode
+    )
+      throw new DesktopError("stale")
+    if (!old) await this.owner.sameRoot()
+    await this.link.source.verify(this.link.original)
+    const mark =
+      old?.mark ??
+      (await anchor(
+        this.link.original,
+        this.owner.cwd,
+        this.link.agent,
+        this.requests.boundary(this.key),
+      ))
+    const queued = await checkChat(this.link.client, model, thinking, !!old)
+    if (old && (!old.turn.matches(queued) || old.turn.done)) throw new DesktopError("stale")
+    this.guard()
+    const id = approved?.proof.requestId ?? randomUUID(),
+      runId = old?.id ?? randomUUID()
+    const turn = old?.turn ?? new Turn()
+    const mode = approved ? "implement" : this.tools.mode
+    const stopWatch =
+      old?.stopWatch ??
+      watchChat(
+        this.link.chat?.paths ?? [],
+        () => this.check(),
+        () => this.block("profile"),
+      )
+    try {
+      this.guard()
+      this.requests.prepare(
+        this.key,
+        { id, runId, kind, body, revision, anchor: mark },
+        mode,
+        approved?.proof,
+      )
+    } catch (error) {
+      if (!old) stopWatch()
+      throw error
+    }
+    const run: Run = old ?? { id: runId, turn, mark, stopWatch }
+    if (!old) {
+      this.active = run
+      this.phase = "starting"
+      this.update(true)
+    }
+    let prompting = false
+    try {
+      if (!old && mode) {
+        const guard = () => {
+          this.guard()
+          if (this.active !== run) throw new DesktopError("stale")
+        }
+        if (approved) await this.tools.activate(approved.phases, guard)
+        const bound = await this.tools.begin(runId, guard)
+        await this.link.source.verify(this.link.original)
+        await checkChat(this.link.client, model, thinking, false)
+        run.approvedEdit = await verifyPrompt(
           this.link.original,
           this.owner.cwd,
           this.link.agent,
           this.requests.boundary(this.key),
-        ))
-      const queued = await checkChat(this.link.rpc, model, thinking, !!old)
-      if (old && (!old.turn.matches(queued) || old.turn.done)) throw new DesktopError("stale")
-      this.guard()
-      const id = randomUUID(),
-        runId = old?.id ?? randomUUID()
-      const turn = old?.turn ?? new Turn()
-      const stopWatch =
-        old?.stopWatch ??
-        watchChat(
-          this.link.chat?.paths ?? [],
-          () => this.check(),
-          () => this.block("profile"),
+          mark,
+          approved?.phases,
         )
-      try {
-        this.guard()
-        this.requests.prepare(this.key, { id, runId, kind, body, revision, anchor: mark })
-      } catch (error) {
-        if (!old) stopWatch()
-        throw error
+        guard()
+        run.tools = bound
       }
-      if (!old) {
-        this.active = { id: runId, turn, mark, stopWatch }
-        this.phase = "starting"
-        this.update(true)
-      }
-      try {
-        turn.register(id, kind, body)
-        await this.link.rpc.request(
-          "prompt",
-          { message: body, ...(old ? { streamingBehavior: kind } : {}) },
-          id,
-        )
-      } catch (error) {
-        if (!this.closed) {
-          if (error instanceof RpcError && ["busy", "io", "invalid"].includes(error.code)) {
-            turn.reject(id)
-            this.requests.hold(this.key, id, "rejected")
-            if (!old) this.finish("error", [])
-            else this.update()
-          } else this.uncertain()
-        }
-        throw error
-      }
+      turn.register(id, kind, body)
+      prompting = true
+      await this.link.rpc.request(
+        "prompt",
+        { message: body, ...(old ? { streamingBehavior: kind } : {}) },
+        id,
+      )
       if (this.closed) throw new DesktopError("disconnected")
-      const draft = this.requests.ack(this.key, id)
+      const draft = this.requests.ack(this.key, id, approved?.proof)
+      if (approved) this.tools.approved()
       this.phase = this.stopping ? "stopping" : "running"
       this.update(true)
       return { draft, runId }
-    })
+    } catch (error) {
+      if (!this.closed) {
+        const rejected =
+          prompting && error instanceof RpcError && ["busy", "io", "invalid"].includes(error.code)
+        if ((!prompting && code(error) !== "disconnected") || rejected) {
+          try {
+            if (rejected) turn.reject(id)
+            this.requests.hold(this.key, id, "rejected")
+            if (approved) await this.tools.rollback()
+            if (!old) await this.finish("error", [])
+            else this.update()
+          } catch (failure) {
+            this.uncertain()
+            throw failure
+          }
+        } else this.uncertain()
+      }
+      throw error
+    }
   }
-  private finish(state: "completed" | "aborted" | "error" | "unknown", verified: string[]) {
+  private async finish(
+    state: "completed" | "aborted" | "error" | "unknown",
+    verified: string[],
+    proof?: JournalBoundary,
+  ) {
     const run = this.active
     if (!run) return
     run.stopWatch()
-    this.requests.finish(this.key, run.id, state, verified)
+    if (this.tools.mode) await this.tools.finish(state !== "completed")
+    this.requests.finish(this.key, run.id, state, verified, proof)
     this.active = undefined
     this.stopping = false
     this.phase = this.requests.held(this.key).some((item) => item.reason === "unknown")
@@ -259,32 +431,42 @@ export class Chat {
   private uncertain() {
     this.unsafe = true
     this.warning = "disconnected"
-    this.finish("unknown", [])
+    this.tools.revoke()
+    this.update()
     void this.link.rpc.terminate()
   }
   disconnect() {
     this.closed = true
+    this.tools.revoke()
     clearTimeout(this.timer)
     this.wake?.()
-    if (this.active) {
+    if (this.active || this.queued) {
       this.warning = "disconnected"
-      this.finish("unknown", [])
+      return this.tail.then(() => this.finish("unknown", []))
     }
   }
   private async settle(run: Run) {
     if (this.active !== run || !run.turn.done) return
     const { model, thinking } = this.model()
     try {
-      await checkChat(this.link.rpc, model, thinking, false)
-      const { ids } = await persisted(
+      await checkChat(this.link.client, model, thinking, false)
+      const outcome = run.turn.outcome
+      const { ids, proof } = await persisted(
         this.link.original,
         this.owner.cwd,
         this.link.agent,
         run.mark,
         run.turn.consumed,
+        run.tools?.evidence,
+        run.approvedEdit,
       )
-      if (this.active !== run) return
-      this.finish(run.turn.outcome, ids)
+      if (this.active !== run || this.closed) return
+      if (run.tools && (!ids.length || !proof) && outcome === "completed") {
+        this.warning = "unsupported"
+        await this.finish("unknown", [])
+        return
+      }
+      await this.finish(outcome, ids, outcome === "completed" ? proof : undefined)
     } catch (error) {
       if (code(error) === "busy") return
       throw error
@@ -294,13 +476,12 @@ export class Chat {
     if (this.unsafe || this.closed) return
     this.unsafe = true
     this.warning = reason
+    this.tools.revoke()
     this.update()
     void this.serialize(async () => {
-      await this.reclaimQueue()
-      // A config change can't change the pinned, no-tools turn already in flight.
-      // Stop on a provider/model mismatch, never dispatch queued input on either path.
-      if (reason !== "profile" && this.active && !this.active.turn.done)
-        await this.abort(this.active)
+      if ((reason !== "profile" || this.tools.mode) && this.active && !this.active.turn.done)
+        if (reason !== "profile" && this.active && !this.active.turn.done)
+          await this.abort(this.active)
     }).catch(() => {
       if (!this.closed) this.uncertain()
     })
@@ -309,11 +490,12 @@ export class Chat {
     const run = this.active
     if (!run || this.closed) return
     const { turn } = run
+    if (this.listening) run.tools?.event(frame)
     const message = frame.message
     if (
       frame.type === "model_change" ||
       frame.type === "model_changed" ||
-      frame.type === "tool_execution_start"
+      (frame.type === "tool_execution_start" && !run.tools)
     )
       this.block("conflict")
     if (
@@ -438,6 +620,8 @@ export class Chat {
     const run = this.active
     if (!run || (runId && run.id !== runId)) throw new DesktopError("stale")
     this.stopping = true
+    this.tools.revoke()
+    this.update()
     return this.serialize(async () => {
       try {
         await this.abort(run)

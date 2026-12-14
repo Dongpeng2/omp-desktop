@@ -18,7 +18,7 @@ import { expect, onTestFinished, test } from "vitest"
 import { inspectRoot } from "../paths"
 import { ToolEvidence } from "../tools/evidence"
 import { type JournalBoundary, journal, readOriginal } from "./original"
-import { anchor, persisted } from "./transcript"
+import { anchor, persisted, verifyPrompt } from "./transcript"
 
 const timestamp = "2026-12-14T06:51:31.531Z"
 const prompt = { id: "p", body: "첫 질문", kind: "prompt" } as const
@@ -227,6 +227,84 @@ test("R05-AC4 실행 중 대조된 도구 이력만 제목 변경과 도구 해�
   expect(await persisted(...args, next, [prompt])).toEqual({ ids: [prompt.id] })
   append({ type: "message", message: call })
   await expect(anchor(...args, proof)).rejects.toMatchObject({ code: "unsupported" })
+})
+
+test("R05-AC5 승인한 할 일 한 건만 허용하고 결과에서도 같은 행과 이어진 사용자 입력을 확인한다", async () => {
+  const { args, user, append, file } = fixture()
+  const start = await anchor(...args)
+  user(prompt.body)
+  const live = new ToolEvidence("plan")
+  live.event({ type: "message_end", message: { role: "user", content: prompt.body } })
+  const { proof } = await persisted(...args, start, [prompt], live)
+  if (!proof) throw Error("missing proof")
+  const mark = await anchor(...args, proof)
+  const phases = [{ name: "안내서", tasks: [{ content: "제목", status: "pending" as const }] }]
+  const row = {
+    type: "custom",
+    customType: "user_todo_edit",
+    data: { phases },
+    runtime: { version: "19.6.0" },
+  }
+  const verify = () => verifyPrompt(...args, proof, mark, phases)
+  await expect(verify()).rejects.toMatchObject({ code: "conflict" })
+  append(row)
+  const added = readFileSync(file, "utf8")
+  const checked = await verify()
+  if (!checked) throw Error("인증 누락")
+  await expect(verifyPrompt(...args, proof, mark)).rejects.toMatchObject({ code: "conflict" })
+  await expect(
+    verifyPrompt(...args, { ...proof, hash: "0".repeat(64) }, mark, phases),
+  ).rejects.toMatchObject({ code: "conflict" })
+  for (const bad of [
+    added.replace("제목", "본문"),
+    added.replace("첫 질문", "둘 질문"),
+    added.replace("user_todo_edit", "user_todo_clear"),
+    added.replace('"phases":', '"extra":1,"phases":'),
+    added.replace('"customType":', '"hidden":true,"customType":'),
+    added.replace('"runtime":', '"runtime2":'),
+    added.replace("19.6.0", "19.9.0"),
+    added.replace(/"parentId":"[^"]+"/, '"parentId":null'),
+  ]) {
+    writeFileSync(file, bad)
+    await expect(verify()).rejects.toMatchObject({ code: "conflict" })
+  }
+  writeFileSync(file, added.replace("19.6.0", "19.6.1"))
+  expect(await verify()).toMatchObject({ runtime: { version: "19.6.1" } })
+  writeFileSync(file, added)
+  user(prompt.body)
+  const completed = readFileSync(file, "utf8")
+  const final = () => persisted(...args, mark, [prompt], live, checked)
+  expect((await final()).ids).toEqual([prompt.id])
+  await expect(verify()).rejects.toMatchObject({ code: "conflict" })
+  for (const invalid of [
+    completed.replace("제목", "본문"),
+    completed.replace("19.6.0", "19.6.1"),
+    completed.replace("user_todo_edit", "other"),
+  ]) {
+    writeFileSync(file, invalid)
+    expect(await final()).toEqual({ ids: [] })
+  }
+  const fresh = fixture()
+  const initial = await anchor(...fresh.args)
+  fresh.user(prompt.body)
+  fresh.append(row)
+  expect(await persisted(...fresh.args, initial, [prompt], live, checked)).toEqual({ ids: [] })
+  const altered = fixture()
+  const old = await anchor(...altered.args)
+  altered.append(row)
+  const first = await verifyPrompt(...altered.args, undefined, old, phases)
+  altered.append(row)
+  await expect(verifyPrompt(...altered.args, undefined, old, phases)).rejects.toMatchObject({
+    code: "conflict",
+  })
+  altered.user(prompt.body)
+  expect(await persisted(...altered.args, old, [prompt], live, first)).toEqual({ ids: [] })
+  const missing = fixture()
+  const zero = await anchor(...missing.args)
+  missing.user(prompt.body)
+  await expect(verifyPrompt(...missing.args, undefined, zero, phases)).rejects.toMatchObject({
+    code: "conflict",
+  })
 })
 
 test("R14-AC4 송신 직전 위치까지 같은 길이로 바꾼 과거 줄이나 다른 소유 원본을 채택하지 않는다", async () => {
