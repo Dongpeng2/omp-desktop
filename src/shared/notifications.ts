@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { receipt } from "./chat"
 import { operation } from "./ipc"
 import { pageSchema, snapshot } from "./session"
 
@@ -51,7 +52,7 @@ export const notificationApi = {
   list: operation("notifications:list", z.strictObject({ cursor: noticeId.optional() }), inbox),
   open: operation(
     "notifications:open",
-    z.strictObject({ id: noticeId }),
+    z.strictObject({ id: noticeId, editor: receipt.nullable() }),
     z.strictObject({ opened: snapshot.optional(), display }),
   ),
   seen: operation("notifications:seen", proof, z.null()),

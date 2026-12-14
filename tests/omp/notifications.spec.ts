@@ -115,12 +115,40 @@ test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에
   await expect(input).toHaveValue("")
   await input.fill("두 번째 질문")
   await expect(button(page, "전송")).toBeEnabled()
-  await button(page, "전송").click()
+  // 실제 활성 연결의 세대를 유지하고 다음 저장 전의 편집 버전으로는 이동할 수 없어야 한다.
+  const [key] = await Promise.all([
+    page.evaluate(() => {
+      const { promise, resolve } =
+        Promise.withResolvers<import("../../src/shared/chat").SessionKey>()
+      const unsubscribe = window.desktop.chat.onUpdate((event) => {
+        if (event.type !== "state") return
+        const { projectId, workspaceId, sessionId, generation } = event.chat
+        unsubscribe()
+        resolve({ projectId, workspaceId, sessionId, generation })
+      })
+      return promise
+    }),
+    button(page, "전송").click(),
+  ])
   await expect.poll(() => chat.calls.length).toBe(3)
   chat.finish(2, "더 최근의 결과")
   await expect(page.getByText("더 최근의 결과", { exact: true })).toBeVisible()
   await expect(button(page, "전송")).toBeVisible()
   await expect(bell).toHaveAccessibleName("알림함 · 읽지 않음 2개")
+  const rejected = await page.evaluate(async (key) => {
+    const listed = await window.desktop.notifications.list({})
+    if (!listed.ok) throw new Error("missing inbox")
+    const old = listed.data.items.find((item) => item.kind === "completed")
+    if (!old) throw new Error("missing receipt")
+    const result = await window.desktop.notifications.open({
+      id: old.id,
+      editor: { ...key, revision: 0 },
+    })
+    const after = await window.desktop.notifications.list({})
+    return { code: result.ok ? "opened" : result.error.code, unread: after.ok && after.data.unread }
+  }, key)
+  expect(rejected).toEqual({ code: "stale", unread: 2 })
+  await expect(page.getByText("더 최근의 결과", { exact: true })).toBeVisible()
   await bell.click()
   await expect(askRow).toHaveCount(1)
   await askRow.click()

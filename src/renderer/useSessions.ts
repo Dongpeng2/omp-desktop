@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
-import { receipt } from "../shared/chat"
+import { type Receipt, receipt } from "../shared/chat"
 import { type ErrorCode, errorCode } from "../shared/ipc"
 import type { NoticeDisplay } from "../shared/notifications"
 import type { Edit, Folder, Scope, Session, Snapshot, Workspace } from "../shared/session"
@@ -181,14 +181,20 @@ export function useSessions(
     }
   }, [api, filter, selection.storageReadOnly, selection.projects.length])
 
-  async function run(operation: () => Promise<Snapshot | undefined>, inline = false) {
-    if (lock.current || projects.pending) return inline ? ("busy" as const) : undefined
+  async function run(
+    operation: (editor: Receipt | null) => Promise<Snapshot | undefined>,
+    mode?: "notice" | "rename",
+  ) {
+    if (frozen.current || lock.current || projects.pending)
+      return mode ? ("busy" as const) : undefined
     lock.current = true
     setPending(true)
     setProblem(undefined)
     try {
-      await flush.current?.()
-      const opened = await operation()
+      const save = flush.current
+      const draft = await save?.(mode === "notice")
+      if (mode === "notice" && save !== flush.current) throw new Error("busy")
+      const opened = await operation(mode === "notice" && save ? receipt.parse(draft) : null)
       if (opened) {
         setFilter({ folder: "active", query: "" })
         setSnapshot(opened)
@@ -196,7 +202,7 @@ export function useSessions(
       await projects.refresh()
     } catch (reason) {
       const code = failure(reason)
-      if (inline) return code
+      if (mode) return code
       if (code !== "cancelled") setProblem(code)
     } finally {
       lock.current = false
@@ -222,12 +228,15 @@ export function useSessions(
     })
   }
   function edit(e: Edit) {
-    return run(async () => {
-      const { session, opened } = await value(api.edit(e))
-      if (snapshot?.session.sessionId === e.sessionId)
-        setSnapshot(session?.folder === "active" ? { ...snapshot, session } : undefined)
-      return opened
-    }, e.action === "rename")
+    return run(
+      async () => {
+        const { session, opened } = await value(api.edit(e))
+        if (snapshot?.session.sessionId === e.sessionId)
+          setSnapshot(session?.folder === "active" ? { ...snapshot, session } : undefined)
+        return opened
+      },
+      e.action === "rename" ? "rename" : undefined,
+    )
   }
   const code = problem ?? (active && lost === active.generation ? "disconnected" : undefined)
   return {
@@ -244,11 +253,19 @@ export function useSessions(
     create,
     worktree,
     follow(id: string, receive: (target: NoticeDisplay) => void) {
-      return run(async () => {
-        const { opened, display } = await value(window.desktop.notifications.open({ id }))
-        receive(display)
-        return opened
-      }, true)
+      return run(async (editor) => {
+        const focus = document.activeElement
+        document.body.inert = true
+        try {
+          const { opened, display } = await value(window.desktop.notifications.open({ id, editor }))
+          receive(display)
+          return opened
+        } finally {
+          document.body.inert = false
+          if (focus instanceof HTMLElement && focus.isConnected)
+            focus.focus({ preventScroll: true })
+        }
+      }, "notice")
     },
     tools(mode: ToolState["mode"] | null) {
       if (active)

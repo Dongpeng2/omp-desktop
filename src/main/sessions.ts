@@ -340,6 +340,30 @@ export class Sessions {
     }
   }
 
+  private checkEditor(proof: Receipt | null) {
+    const key = this.editor
+    const selected = this.db
+      .prepare(`SELECT a.selectedSessionId AS sessionId, p.id AS projectId
+      FROM appState a JOIN projects p ON a.selectedProjectId=p.id
+      WHERE a.selectedSessionId IS NOT NULL AND p.retiredAt IS NULL AND p.trustedIdentity IS NOT NULL`)
+      .get()
+    if (!proof) {
+      if (selected) throw new DesktopError("stale")
+      return
+    }
+    if (
+      !key ||
+      selected?.projectId !== key.projectId ||
+      selected.sessionId !== key.sessionId ||
+      proof.sessionId !== key.sessionId ||
+      proof.workspaceId !== key.workspaceId ||
+      proof.projectId !== key.projectId ||
+      proof.generation !== key.generation ||
+      this.index.draft(key).revision !== proof.revision
+    )
+      throw new DesktopError("stale")
+  }
+
   async freeze() {
     const key = this.editor
     if (!key) return
@@ -360,21 +384,7 @@ export class Sessions {
       this.win.webContents.send("chat:flush", { id, release: false })
       const proof = await promise
       if (proof === false || this.editor !== key) throw new DesktopError("busy")
-      const selected = this.db
-        .prepare(`SELECT 1 FROM appState a JOIN projects p ON a.selectedProjectId=p.id
-       WHERE p.id=? AND p.retiredAt IS NULL AND p.trustedIdentity IS NOT NULL AND a.selectedSessionId=?`)
-        .get(key.projectId, key.sessionId)
-      if (
-        proof
-          ? !selected ||
-            proof.sessionId !== key.sessionId ||
-            proof.workspaceId !== key.workspaceId ||
-            proof.projectId !== key.projectId ||
-            proof.generation !== key.generation ||
-            this.index.draft(key).revision !== proof.revision
-          : !!selected
-      )
-        throw new DesktopError("stale")
+      this.checkEditor(proof)
       return thaw
     } catch (error) {
       thaw()
@@ -590,8 +600,10 @@ export class Sessions {
     this.onNotifications?.(this.unread, id, owner)
   }
 
-  private async openNotice(id: string) {
+  private async openNotice(id: string, editor: Receipt | null) {
     this.shown = undefined
+    if (this.pendingFlush || this.closing) throw new DesktopError("busy")
+    this.checkEditor(editor)
     const item = this.notifications.detail(id)
     const { availability, runId, targetKey, sessionId } = item
     const receipt = randomUUID()
@@ -650,7 +662,7 @@ export class Sessions {
 
   bind(handle: ReturnType<typeof bindWindow>) {
     handle(notificationApi.list, ({ cursor }) => this.notifications.inbox(cursor))
-    handle(notificationApi.open, ({ id }) => this.change(() => this.openNotice(id)))
+    handle(notificationApi.open, ({ id, editor }) => this.change(() => this.openNotice(id, editor)))
     handle(notificationApi.seen, ({ id, receipt }) => this.markShown(id, receipt))
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
