@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { lstatSync } from "node:fs"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
@@ -316,6 +317,7 @@ export class Sessions {
     const w = this.trees.require(s.projectId, s.workspaceId)
     const project = this.projects.require(s.projectId)
     this.objects ??= new Objects(this.userData)
+    const root = inspectRoot(w.displayPath)
     return {
       projectId: s.projectId,
       workspaceId: s.workspaceId,
@@ -329,8 +331,13 @@ export class Sessions {
         ),
         sha256: __MUTATION_SHA256__,
       },
-      root: inspectRoot(w.displayPath),
-      repository: w.kind === "local" ? undefined : inspectRoot(project.displayPath),
+      root,
+      repository:
+        w.kind === "worktree"
+          ? inspectRoot(project.displayPath)
+          : lstatSync(join(root.displayPath, ".git"), { throwIfNoEntry: false })
+            ? root
+            : undefined,
       assertAccess,
     }
   }
