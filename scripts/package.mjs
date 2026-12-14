@@ -88,6 +88,7 @@ async function stageApp(directory, projectDir) {
     for (const entry of await readdir(from, { withFileTypes: true })) {
       if (from === directory && !["main", "preload", "renderer"].includes(entry.name)) continue
       if (entry.name === "node_modules" || entry.name.startsWith(".")) continue
+      if (from === join(directory, "main") && entry.name === "protection") continue
       const source = join(from, entry.name)
       const target = join(to, entry.name)
       if (entry.isDirectory()) {
@@ -186,6 +187,13 @@ export async function bundle(options) {
     await unlink(join(staged, "resources/default_app.asar"))
     await unlink(join(staged, "version"))
     await rename(binding, join(staged, "resources/owner.node"))
+    const helper = join(directory, "main/protection/mutation.exe")
+    if ((await realpath(helper)) !== helper || (await lstat(helper)).nlink !== 1)
+      throw new Error("Invalid mutation helper")
+    await x64(helper)
+    const protection = join(staged, "resources/protection")
+    await mkdir(protection)
+    await writeFile(join(protection, "mutation.exe"), await readFile(helper), { flag: "wx" })
     const result = join(output, "win-unpacked")
     await rename(staged, result)
     return result
