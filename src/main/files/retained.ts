@@ -104,6 +104,8 @@ export async function reviewDraft(
   current()
   let text: string | undefined
   try {
+    await drafts.prepare(key, ciphertext)
+    current()
     text = drafts.read(key).edited
   } catch (error) {
     if (!(error instanceof DesktopError && error.code === "disconnected")) throw error

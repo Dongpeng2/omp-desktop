@@ -1,5 +1,8 @@
+import { tmpdir } from "node:os"
 import { DatabaseSync } from "node:sqlite"
 import { expect, onTestFinished, test, vi } from "vitest"
+import { objectHelper } from "../protection/object-helper.fixture"
+import { DraftEncryption } from "./draft-encryption"
 import { type DraftKey, type EditorContent, EditorDrafts } from "./drafts"
 
 const key: DraftKey = {
@@ -46,6 +49,129 @@ function setup() {
   }
   return { db, storage, drafts: new EditorDrafts(db, storage) }
 }
+
+function stored(db: DatabaseSync, id = key.draftId) {
+  const record = db
+    .prepare("SELECT ciphertext FROM editorDrafts WHERE draftId=?")
+    .get(id)?.ciphertext
+  if (!(record instanceof Uint8Array)) throw new Error("missing")
+  return Buffer.from(record)
+}
+
+test("R08-AC3 구형 편집본을 읽고 다시 편집할 때만 Windows 독립 보관본으로 바꾼다", async () => {
+  const { db, storage, drafts } = setup()
+  const saved = drafts.save(key, body)
+  const old = stored(db)
+  const legacy = Buffer.concat([Buffer.from("v10"), old])
+  db.prepare("UPDATE editorDrafts SET ciphertext=?").run(legacy)
+  const protection = new DraftEncryption(
+    {
+      isEncryptionAvailable: () => true,
+      decryptString: (bytes) => storage.decryptString(bytes.subarray(3)),
+    },
+    () => objectHelper,
+    tmpdir(),
+  )
+  const current = new EditorDrafts(db, protection)
+  await current.prepare(saved)
+  expect(current.read(saved)).toEqual(body)
+  expect(stored(db)).toEqual(legacy)
+  const edited = { ...body, edited: "기존의 수정" }
+  const next = current.save(saved, edited)
+  const cipher = stored(db)
+  expect(cipher.includes(edited.edited)).toBe(false)
+  expect(cipher.includes("omp-desktop-editor-draft")).toBe(false)
+  expect(() => drafts.read(next)).toThrow("disconnected")
+  expect(stored(db)).toEqual(cipher)
+  protection.close()
+  expect(() => current.read(next)).toThrow("disconnected")
+  const reopen = new EditorDrafts(db, new DraftEncryption(storage, () => objectHelper, tmpdir()))
+  storage.isEncryptionAvailable.mockReturnValue(false)
+  await reopen.prepare(next)
+  expect(reopen.read(next)).toEqual(edited)
+  expect(stored(db)).toEqual(cipher)
+})
+
+test("R08-AC3 바뀐 래핑 키·길이·인증 태그·행과 헬퍼 실패에서 보관본을 덮거나 지우지 않는다", async () => {
+  const { db, storage } = setup()
+  const open = () =>
+    new EditorDrafts(db, new DraftEncryption(storage, () => objectHelper, tmpdir()))
+  const first = open()
+  expect(() => first.save(key, body)).toThrow("disconnected")
+  await first.prepare()
+  const a = first.save(key, body)
+  const b = first.save(
+    { ...key, draftId: "two", relativePath: "src/other.ts" },
+    { ...body, edited: "다른 글" },
+  )
+  const bytes = stored(db)
+  const other = stored(db, b.draftId)
+  const set = db.prepare("UPDATE editorDrafts SET ciphertext=? WHERE draftId=?")
+  const iv = 11 + bytes.readUInt16BE(9)
+  expect(bytes.subarray(iv, iv + 12)).not.toEqual(other.subarray(iv, iv + 12))
+  const failures = [
+    other,
+    bytes.subarray(0, iv - 1),
+    bytes.subarray(0, iv + 28),
+    ...[0, 1025, 1101, 65535].map((size) => {
+      const copy = Buffer.from(bytes)
+      copy.writeUInt16BE(size, 9)
+      return copy
+    }),
+    ...[0, 8, 11, iv, iv + 12, iv + 28].map((pos) => {
+      const copy = Buffer.from(bytes)
+      copy[pos] = (copy[pos] ?? 0) ^ 1
+      return copy
+    }),
+  ]
+  for (const damage of failures) {
+    set.run(damage, a.draftId)
+    expect(() => first.read(a)).toThrow("disconnected")
+    expect(() => first.save(a, body)).toThrow("disconnected")
+    expect(() => first.complete(a)).toThrow("disconnected")
+    expect(stored(db)).toEqual(damage)
+    expect(first.read(b).edited).toBe("다른 글")
+  }
+  const bad = Buffer.from(bytes)
+  bad[11] = (bad[11] ?? 0) ^ 1
+  set.run(bad, a.draftId)
+  const next = open()
+  await expect(next.prepare(a)).rejects.toThrow("disconnected")
+  expect(stored(db)).toEqual(bad)
+  set.run(bytes, a.draftId)
+  await next.prepare(a)
+  expect(next.read(a)).toEqual(body)
+  const foreign = new EditorDrafts(
+    db,
+    new DraftEncryption(storage, () => ({ ...objectHelper, sha256: "0".repeat(64) }), tmpdir()),
+  )
+  await expect(foreign.prepare(a)).rejects.toThrow("disconnected")
+  expect(() => foreign.complete(a)).toThrow("disconnected")
+  expect(stored(db)).toEqual(bytes)
+})
+
+test("R08-AC3 한 번에 한 키만 유지하며 다른 헤더로 교체된 보관본을 잘못 열지 않는다", async () => {
+  const { db, storage } = setup()
+  const open = () =>
+    new EditorDrafts(db, new DraftEncryption(storage, () => objectHelper, tmpdir()))
+  const x = open(),
+    y = open()
+  await x.prepare()
+  await y.prepare()
+  const a = x.save(key, body)
+  const b = y.save({ ...key, draftId: "y", relativePath: "src/둘.ts" }, body)
+  const original = stored(db)
+  const other = stored(db, b.draftId)
+  const reading = x.prepare(b)
+  db.prepare("UPDATE editorDrafts SET ciphertext=? WHERE draftId=?").run(original, b.draftId)
+  await expect(reading).rejects.toThrow("stale")
+  expect(() => x.read(a)).toThrow("disconnected")
+  db.prepare("UPDATE editorDrafts SET ciphertext=? WHERE draftId=?").run(other, b.draftId)
+  await x.prepare(b)
+  expect(x.read(b)).toEqual(body)
+  await x.prepare(a)
+  expect(x.read(a)).toEqual(body)
+})
 
 test("R08-AC3 미저장본은 원래 작업 위치와 파일 버전에서만 복구하고 목록에는 내용이 없다", () => {
   const { db, storage, drafts } = setup()

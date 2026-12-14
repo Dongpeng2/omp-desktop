@@ -47,6 +47,8 @@ export async function openDocument(
   const recovered = drafts
     .list(workspaceId, rootIdentity)
     .find((item) => item.relativePath === relativePath)
+  await drafts.prepare(recovered)
+  authorize()
   function freshKey(): DraftKey {
     return {
       draftId: randomUUID(),

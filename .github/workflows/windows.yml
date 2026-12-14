@@ -36,6 +36,35 @@ jobs:
           node --test --test-concurrency=1 scripts/package-tests/*.test.mjs
       - run: pnpm test:e2e
 
+  shell-startup:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Measure isolated Windows PowerShell startup without changing the desktop runner
+        shell: pwsh
+        run: |
+          $system = Join-Path $env:SystemRoot System32
+          $ps = Join-Path $system 'WindowsPowerShell\v1.0'
+          $cache = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\PowerShell\ModuleAnalysisCache'
+          Set-Content -NoNewline -Encoding ascii -LiteralPath probe.log -Value ok
+          foreach ($iteration in 1..3) {
+            $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $ps powershell.exe))
+            $psi.UseShellExecute = $false
+            $psi.Environment.Clear()
+            $psi.Environment['SystemRoot'] = $env:SystemRoot
+            $psi.Environment['PATH'] = $system
+            $psi.Environment['NoDefaultCurrentDirectoryInExePath'] = '1'
+            $psi.Environment['PSModulePath'] = Join-Path $ps Modules
+            foreach ($item in @('-NoLogo','-NoProfile','-NonInteractive','-Command','[Console]::WriteLine("dotnet="+[IO.File]::ReadAllText("probe.log").Length);$sw=[Diagnostics.Stopwatch]::StartNew();$v=Get-Content (Join-Path . probe.log);[Console]::WriteLine("cmdletMs="+$sw.ElapsedMilliseconds);if($v -ne "ok"){exit 8}')) { $psi.ArgumentList.Add($item) }
+            $existed = Test-Path -LiteralPath $cache
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $p = [Diagnostics.Process]::Start($psi)
+            if (-not $p.WaitForExit(60000)) { $p.Kill($true); throw 'PowerShell startup timed out' }
+            "attempt=$iteration elapsedMs=$($clock.ElapsedMilliseconds) hadCache=$existed exit=$($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { throw 'Expected isolated probe text' }
+            $p.Dispose()
+          }
+
   omp:
     strategy:
       fail-fast: false

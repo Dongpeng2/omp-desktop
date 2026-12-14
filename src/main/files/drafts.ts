@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util"
 import type { safeStorage } from "electron"
 import { z } from "zod"
 import { DesktopError } from "../ipc"
+import { draftHeaderLimit } from "./draft-encryption"
 
 const draftKey = z.strictObject({
   draftId: z.string(),
@@ -26,7 +27,7 @@ export type EditorContent = z.infer<typeof content>
 type Encryption = Pick<
   typeof safeStorage,
   "isEncryptionAvailable" | "encryptString" | "decryptString"
->
+> & { prepare?(record: Uint8Array | undefined, editing: boolean): Promise<void> }
 
 const match = `draftId = $draftId AND workspaceId = $workspaceId AND rootIdentity = $rootIdentity
   AND relativePath = $relativePath AND version = $version AND revision = $revision`
@@ -47,6 +48,20 @@ export class EditorDrafts {
         if (!parsed.success) throw new DesktopError("io")
         return parsed.data
       })
+  }
+
+  async prepare(key?: DraftKey, retained?: Uint8Array) {
+    if (!this.storage.prepare) return
+    if (retained) return this.storage.prepare(retained, false)
+    if (!key) return this.storage.prepare(undefined, true)
+    const select = this.db.prepare(
+      `SELECT substr(ciphertext,1,?) AS header FROM editorDrafts WHERE ${match}`,
+    )
+    const header = select.get(key, draftHeaderLimit)?.header
+    if (!(header instanceof Uint8Array)) throw new DesktopError("stale")
+    await this.storage.prepare(header, true)
+    if (!isDeepStrictEqual(select.get(key, draftHeaderLimit)?.header, header))
+      throw new DesktopError("stale")
   }
 
   private current(key: DraftKey) {

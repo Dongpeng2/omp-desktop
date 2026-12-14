@@ -11,9 +11,11 @@ import {
 import { choose, confirm } from "../dialogs"
 import { type bindWindow, DesktopError } from "../ipc"
 import { within } from "../paths"
+import type { Helper } from "../protection/mutation"
 import { assertOwner, type WorkspaceContext } from "../protection/records"
 import { assertDocument, listFolder, searchFiles } from "./browse"
 import { openDocument } from "./document"
+import { DraftEncryption } from "./draft-encryption"
 import { EditorDrafts } from "./drafts"
 import { inspectEditor, openEditor } from "./external"
 import { retained, reviewDraft } from "./retained"
@@ -24,6 +26,7 @@ type Active = {
   document: Awaited<ReturnType<typeof openDocument>>
   handle: string
   revision: number
+  retryKey?: true
 }
 
 function same(a: FileTarget, b: FileTarget) {
@@ -32,6 +35,7 @@ function same(a: FileTarget, b: FileTarget) {
 
 export class Files {
   private readonly drafts: EditorDrafts
+  private readonly storage: DraftEncryption
   private scans = new Map<string, FileTarget & { control: AbortController }>()
   private generation = randomUUID()
   private current?: Active
@@ -41,9 +45,13 @@ export class Files {
     private readonly db: DatabaseSync,
     private readonly korean: () => boolean,
     private readonly context: (target: FileTarget, generation: string) => WorkspaceContext,
+    helper: () => Helper,
+    directory: string,
   ) {
-    this.drafts = new EditorDrafts(db, safeStorage)
+    this.storage = new DraftEncryption(safeStorage, helper, directory)
+    this.drafts = new EditorDrafts(db, this.storage)
     win.once("closed", () => {
+      this.storage.close()
       this.release()
       this.reset()
     })
@@ -225,8 +233,24 @@ export class Files {
     handle(filesApi.draft, (key) => {
       if (this.busy) throw new DesktopError("busy")
       const item = this.require(key)
-      item.revision = item.document.draft(key.revision, key.text).revision
-      return item.revision
+      const apply = () => {
+        item.revision = item.document.draft(key.revision, key.text).revision
+        return item.revision
+      }
+      if (this.storage.ready) return apply()
+      if (!item.retryKey) {
+        item.retryKey = true
+        return apply()
+      }
+      return this.exclusive(async () => {
+        const check = () => {
+          if (this.win.isDestroyed() || this.require(key) !== item) throw new DesktopError("stale")
+          item.document.view()
+        }
+        await this.storage.prepare(undefined, true, check)
+        check()
+        return apply()
+      })
     })
     handle(filesApi.save, (key) =>
       this.exclusive(async () => {

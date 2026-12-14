@@ -14,6 +14,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { openDatabase } from "../database"
+import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { Projects } from "../projects"
 import { objectHelper as helper } from "../protection/object-helper.fixture"
@@ -21,6 +22,7 @@ import { inspectFile, Objects } from "../protection/objects"
 import type { WorkspaceContext } from "../protection/records"
 import { idle } from "../updates/startup"
 import { openDocument } from "./document"
+import { DraftEncryption } from "./draft-encryption"
 import { EditorDrafts } from "./drafts"
 
 const relativePath = "글.txt"
@@ -73,6 +75,38 @@ function setup() {
   const open = () => openDocument(ctx, drafts, relativePath)
   return { ctx, open, file, db, drafts, storage, objects, cwd }
 }
+
+test("R08-AC3 새 Windows 키를 만들지 못해도 원본을 열고 확인하지 못한 편집을 보관했다고 표시하지 않는다", async () => {
+  const { ctx, db, storage, cwd, file } = setup()
+  let available = false
+  const encryption = new DraftEncryption(
+    storage,
+    () => (available ? helper : { ...helper, sha256: "0".repeat(64) }),
+    cwd,
+  )
+  const drafts = new EditorDrafts(db, encryption)
+  const doc = await openDocument(ctx, drafts, relativePath)
+  expect(doc.view().edited).toBe(original)
+  expect(() => doc.draft(0, "보관 실패")).toThrow("disconnected")
+  expect(doc.view()).toMatchObject({ revision: 0, dirty: false, edited: original })
+  expect(drafts.list(ctx.workspaceId, ctx.root.identity)).toEqual([])
+  expect(readFileSync(file, "utf8")).toBe("\ufeff" + original)
+  await expect(encryption.prepare(undefined, true, () => doc.view())).rejects.toThrow(
+    "disconnected",
+  )
+  expect(drafts.list(ctx.workspaceId, ctx.root.identity)).toEqual([])
+  available = true
+  await expect(
+    encryption.prepare(undefined, true, () => {
+      throw new DesktopError("stale")
+    }),
+  ).rejects.toThrow("stale")
+  expect(() => doc.draft(0, "낡은 문서")).toThrow("disconnected")
+  await encryption.prepare(undefined, true, () => doc.view())
+  expect(doc.draft(0, "보관됨")).toMatchObject({ revision: 1, edited: "보관됨" })
+  expect(drafts.list(ctx.workspaceId, ctx.root.identity)).toHaveLength(1)
+  expect((await openDocument(ctx, drafts, relativePath)).view().edited).toBe("보관됨")
+})
 
 test("R08-AC3 현재 암호문만 버릴 수 있고 미저장본이 있으면 제품 업데이트를 보류한다", async () => {
   const { open, db, file, drafts, ctx } = setup()

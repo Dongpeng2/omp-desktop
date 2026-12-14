@@ -62,7 +62,18 @@ test("R08-AC4·5 확인한 CMD 한 탭의 실제 경로와 접기·다시 열기
   await expect(input).toBeEnabled()
   await close.click()
   await answer(await prompt(app, "터미널을 닫을까요?"), "탭 닫기")
-  await expect(panel.getByRole("tab")).toHaveCount(0)
+  const begin = Date.now()
+  try {
+    await expect(panel.getByRole("tab")).toHaveCount(0)
+  } finally {
+    console.log("CMD close", {
+      ms: Date.now() - begin,
+      tabs: await panel.getByRole("tab").count(),
+      pending: await panel.locator(".term-pending").count(),
+      alerts: await panel.getByRole("alert").count(),
+      disabled: await panel.locator("button:disabled").count(),
+    })
+  }
 })
 
 async function singleShell(launch: (lang?: string) => Promise<ElectronApplication>, home: string) {

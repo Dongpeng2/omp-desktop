@@ -54,6 +54,24 @@ function setup() {
   return { db, key, save, drafts, storage, authorize, ordinary, review }
 }
 
+test("R08-AC3 보관본 확인 후 키를 준비하는 동안 교체된 행은 열거나 지우지 않는다", async () => {
+  const { db, storage, authorize, ordinary, review } = setup()
+  const latest = Buffer.from("교체됨")
+  const drafts = new EditorDrafts(db, {
+    ...storage,
+    async prepare() {
+      expect(authorize).toHaveBeenCalledTimes(1)
+      db.prepare("UPDATE editorDrafts SET ciphertext=?").run(latest)
+    },
+  })
+  storage.decryptString.mockClear()
+  await expect(reviewDraft(db, drafts, review, authorize, ordinary)).rejects.toThrow("stale")
+  expect(storage.decryptString).not.toHaveBeenCalled()
+  expect(ordinary).not.toHaveBeenCalled()
+  expect(
+    db.prepare("SELECT draftId FROM editorDrafts WHERE ciphertext=?").get(latest)?.draftId,
+  ).toBe(review.draftId)
+})
 test("R08-AC3 목록은 원문을 해독하지 않고 정상 편집본은 전용 폐기 경로에서 처리하지 않는다", async () => {
   const { db, drafts, storage, authorize, ordinary, review } = setup()
   storage.decryptString.mockClear()

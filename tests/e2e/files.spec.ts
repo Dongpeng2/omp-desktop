@@ -132,6 +132,40 @@ test("R08-AC1·3 외부 편집기는 사용자가 재확인한 실행본에 디�
   await dialog.getByRole("button", { name: "닫기", exact: true }).click()
   await expect(dialog).toHaveCount(0)
 })
+test("R08-AC3 최초 사용 때 편집본을 보관한 직후 강제 종료해도 마지막 글 전체를 되찾는다", async ({
+  launch,
+  project,
+}) => {
+  let app = await launch("en")
+  const pid = await app.evaluate(() => process.pid)
+  const { page, file } = await files(project, app, false)
+  const original = await readFile(file)
+  await page.getByRole("button", { name: "notes", exact: true }).click()
+  await page.getByRole("button", { name: "문서.md", exact: true }).click()
+  const editor = page.getByRole("dialog")
+  const content = editor.getByRole("textbox", { name: "File contents" })
+  const last = "first use\n보관 직후 강제 종료\n\u{10437}\n"
+  await content.fill(last)
+  await editor.getByRole("button", { name: "Close", exact: true }).click()
+  await expect(editor).toHaveCount(0)
+  const closed = app.waitForEvent("close")
+  process.kill(pid, "SIGKILL")
+  await closed
+  expect(await readFile(file)).toEqual(original)
+  app = await launch("en")
+  const restarted = await app.firstWindow()
+  const tab = restarted.getByRole("tab", { name: "Files", exact: true })
+  if (!(await tab.isVisible()))
+    await restarted.getByRole("button", { name: "Right panel", exact: true }).click()
+  await tab.click()
+  await restarted.getByRole("button", { name: /notes\/문서.md/ }).click()
+  await answer(await prompt(app, "Recover unsaved changes?"), "Recover")
+  const restored = restarted.getByRole("dialog")
+  await expect(restored.getByRole("textbox", { name: "File contents" })).toHaveValue(last)
+  await restored.getByRole("button", { name: "Close", exact: true }).click()
+  await expect(restored).toHaveCount(0)
+  expect(await readFile(file)).toEqual(original)
+})
 test("R08-AC3 작은 창에서 외부 변경과 편집본을 모두 보고 재시작 뒤 확인한 초안만 정리한다", async ({
   project,
   launch,

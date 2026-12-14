@@ -42,6 +42,12 @@ import { report } from "./usage/report"
 import { Worktrees } from "./worktrees"
 
 declare const __MUTATION_SHA256__: string
+function mutationHelper() {
+  return {
+    path: join(app.isPackaged ? process.resourcesPath : __dirname, "protection", "mutation.exe"),
+    sha256: __MUTATION_SHA256__,
+  }
+}
 type Location = Pick<Workspace, "projectId" | "workspaceId">
 type Activation = { mode?: ToolMode; prior?: ToolMode }
 type Connection = Awaited<ReturnType<Runtime["startSession"]>> & {
@@ -434,7 +440,14 @@ export class Sessions {
     this.index = new SessionIndex(db)
     this.requests = new Requests(db)
     this.trees = new Worktrees(db, projects)
-    this.files = new Files(win, db, korean, (w, generation) => this.fileContext(w, generation))
+    this.files = new Files(
+      win,
+      db,
+      korean,
+      (w, generation) => this.fileContext(w, generation),
+      mutationHelper,
+      userData,
+    )
   }
 
   // Opening chat options and paging a just-finished turn may still be in flight
@@ -472,10 +485,7 @@ export class Sessions {
     assertAccess()
     const w = this.trees.require(s.projectId, s.workspaceId)
     const project = this.projects.require(s.projectId)
-    const helper = {
-      path: join(app.isPackaged ? process.resourcesPath : __dirname, "protection", "mutation.exe"),
-      sha256: __MUTATION_SHA256__,
-    }
+    const helper = mutationHelper()
     this.objects ??= new Objects(this.userData, helper)
     const root = inspectRoot(w.displayPath)
     return {
