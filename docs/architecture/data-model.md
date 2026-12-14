@@ -18,11 +18,14 @@ R01–R03, R07–R10, R14–R15, R17의 저장 기준이다. 앱 데이터는 Wi
 | `recovery` | `sessionId, kind(composer/editor), itemKey, revision, baseHash?, body, updatedAt` — `(sessionId, kind, itemKey)`별 최신 초안. 편집기는 작업 루트 기준 상대 경로와 열었을 때의 파일 해시를 쓴다. |
 | `checkpoints` / `changes` | `id, runId, state, createdAt, sourceRef?` / `checkpointId, relativePath, beforeRef, afterRef?, indexBefore, indexAfter?, attribution` — 한 지점에서 경로별 하나. 참조는 복원 가능한 원본과 해시·종류·모드를 식별한다. 파일 부재와 빈 파일을 구별한다. |
 | `restores` / `restoreItems` | `id, checkpointId, state` / `restoreId, relativePath, preRef, preHash, expectedHash, state` — 쓰기 전에 복원 직전 원본 및 기대 결과를 기록한다. 중단 후 현재본이 양쪽 어디에도 맞지 않으면 충돌이다. |
+| `mutations` | 작업·편집·복원·복원 취소별 파일 변경 원장. 의도 ID, 작업 위치·세션·실행·세대·도구 호출과 출처, 순서, 부모 정체·원래 경로·인덱스·직전/예상/관찰 원본, 고유 준비·분리 이름, 새 파일 정체와 상태를 기록한다. |
 | `usage` | `sessionId, sourceKey, provider?, model?, measuredAt, inputTokens?, outputTokens?, cost?, currency?` — `(sessionId, sourceKey)`로 중복 반영을 막는다. 같은 원천의 누적 스냅샷은 교체하고 개별 사용량과 중복 합산하지 않는다. 출처 없는 금액·한도·Provider를 추정하지 않는다. |
 | `notifications` | `id, sessionId, runId?, kind, targetKey?, createdAt, readAt?` — 내용을 복제하지 않고 상태와 이동 대상을 보관한다. 만료된 승인 요청은 실행할 수 없다. |
 | `appState` | 단일 행 `cleanExit, selectedSessionId?, openItems` — 열어 둔 탭·파일 식별자만 저장한다. PID나 활성 권한을 복원하지 않는다. |
 
 Windows 저장 세부 사항: `projects`, `sessionIndex`는 각각 변경 검사용 `revision`을 가진다. `workspaces.displayPath`는 해당 작업 위치의 실제 경로다. `appState`는 `id=1`인 단일 행이며 프로젝트만 선택한 경우를 위한 `selectedProjectId?`와 마지막으로 연결을 확인한 `runtimePath?`, `runtimeIdentity?`를 포함한다. 설치본 식별 정보는 재검증 대조용이지 실행 권한이 아니다. 설정 백업·진단으로 내보내지 않는다.
+
+**보호 자료**: `checkpoints.sourceRef`는 실행·정체·작업 위치·세대·보호 파일별 부모와 바이트 참조, 제외 사유와 검증된 인덱스를 담은 버전별 명세의 SHA-256이다. 실제 파일 내용과 인덱스의 단계별 blob은 사용자 전용 저장소에서 해시로 검증한다. 도우미를 시작하기 전 적용 대상 전체를 한 트랜잭션으로 기록한다. 각 준비 파일의 정체도 새 바이트를 쓰기 전에 확인·저장한다. 원본 분리, 새 이름의 배타 게시, 실제 최종 확인을 별도로 남긴다. 원장과 일치하지 않는 자료는 해당 경로의 쓰기와 색인 삭제를 차단한다. Git 인덱스를 자동 복구하지 않는다.
 
 세션 색인은 앱에서 생성·열기에 성공한 항목만 대상으로 한다. 이름 변경은 OMP 결과와 대조한다. 보관·삭제는 목록 상태 변경이며 삭제 표시 후에도 원본이 있으면 복원할 수 있다. 원본이 없으면 연결 실패를 표시한다. **영구 삭제는 실행 중인 작업과 미저장 자료를 먼저 처리하고 별도 확인 후 `sessionIndex` 행만 제거**한다. 검색·복원·알림 이동에서 제외하고 OMP 원본·작업 폴더·체크포인트는 연쇄 삭제하지 않는다.
 
