@@ -157,10 +157,17 @@ static partial class Mutation
                 (info[0] & ~0xa0u) == indexing, "unsupported");
         }
 
-        string CheckExistingLoose(FileStream file)
+        string CheckExistingLoose(FileStream file, bool recent = false)
         {
             var info = new uint[13];
             string id = Check(file.SafeFileHandle, current + "\\" + Leaf, volume, info, true);
+            if (recent)
+            {
+                // A handle cannot stop a prune already retrying unlink. The isolated job uses a two-week grace.
+                long modified = ((long)info[6] << 32) | info[5];
+                long now = DateTime.UtcNow.ToFileTimeUtc();
+                Require(modified <= now && modified > now - 2 * TimeSpan.TicksPerDay, "unsupported");
+            }
             // Compare with O1's temporary file or I1O's validated initial descriptor.
             Require(permissions.SequenceEqual(Permissions(file)) && (info[0] & 0x2000) == indexing, "unsupported");
             return id;
@@ -196,7 +203,7 @@ static partial class Mutation
                     new RawSecurityDescriptor(policy, 0).Group == new RawSecurityDescriptor(permissions, 0).Group, "denied");
                 Action guard = () => {
                     CheckFan(policy);
-                    Require(CheckExistingLoose(file) == request[18], "conflict");
+                    Require(CheckExistingLoose(file, true) == request[18], "conflict");
                 };
                 guard();
                 string header = "blob " + request[17] + "\0";

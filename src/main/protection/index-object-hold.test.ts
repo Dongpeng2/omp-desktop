@@ -117,7 +117,7 @@ function prune(root: string) {
   return result.stdout.trim()
 }
 
-async function fixture(format: "sha1" | "sha256", expired = false) {
+async function fixture(format: "sha1" | "sha256", ageDays?: number) {
   const root = mkdtempSync(join(base, "root-"))
   const admin = join(root, ".git")
   const objects = join(admin, "objects")
@@ -143,27 +143,28 @@ async function fixture(format: "sha1" | "sha256", expired = false) {
   const location = [Buffer.from(root).toString("base64"), chain.join(","), directory(admin)]
   const blob = [directory(objects), directory(fan), oid, work.length]
   let old: ReturnType<typeof snapshot> | undefined
-  if (expired) {
-    mkdirSync(join(admin, "refs"))
-    writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n")
-    writeFileSync(
-      join(admin, "config"),
-      `[core]\nrepositoryformatversion=1\n[extensions]\nobjectformat=${format}\n`,
-    )
+  mkdirSync(join(admin, "refs"))
+  writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n")
+  writeFileSync(
+    join(admin, "config"),
+    `[core]\nrepositoryformatversion=1\n[extensions]\nobjectformat=${format}\n`,
+  )
+  if (ageDays !== undefined) {
     const out = await run(oracle(root), ["hash-object", "-w", "--no-filters", "--stdin"], work)
     expect(out.toString().trim()).toBe(oid)
-    const stamp = Math.floor(Date.now() / 1000) - 21 * 86400
+    const stamp = Math.floor(Date.now() / 1000) - ageDays * 86400
     utimesSync(target, stamp, stamp)
     old = snapshot(target)
     expect(old.mtimeNs).toBe(BigInt(stamp) * 1000000000n)
   }
   const reply = await exchange(["O1", randomUUID(), ...location, ...blob], work)
   const object = snapshot(target)
-  expect(reply).toEqual(["READY", `${expired ? "REUSED" : "CREATED"} ${object.id}`, "DONE"])
+  expect(reply).toEqual(["READY", `${old ? "REUSED" : "CREATED"} ${object.id}`, "DONE"])
   if (old) {
     expect(object).toEqual(old)
     expect(lstatSync(target).mode & 0o777).toBe(0o444)
   }
+  const policy = snapshot(join(admin, "config"))
   const command = [
     "I1O",
     randomUUID(),
@@ -180,6 +181,8 @@ async function fixture(format: "sha1" | "sha256", expired = false) {
     ...blob,
     object.id,
     hash("sha256", object.bytes),
+    policy.id,
+    hash("sha256", policy.bytes),
   ]
   function unchanged() {
     expect(snapshot(index)).toEqual(before)
@@ -272,7 +275,13 @@ test("I1O 탐침: 필드 경계와 제품 도우미의 거절을 구별한다", 
   const output = join(base, "product")
   execFileSync(process.execPath, ["scripts/build-mutation.mjs", output], { windowsHide: true })
   const product = join(output, "mutation.exe")
-  const forms = [command.slice(0, 14), [...command, "-"], command.with(17, "1048577")]
+  const forms = [
+    command.slice(0, 14),
+    command.slice(0, 20),
+    [...command, "-"],
+    command.with(17, "1048577"),
+    command.with(21, "-"),
+  ]
   for (const fields of [...forms, command.with(0, "I1")])
     expect(await exchange(fields, next)).toEqual(["ERROR invalid"])
   for (const fields of [...forms, command])
@@ -284,7 +293,7 @@ test("I1O 탐침: 필드 경계와 제품 도우미의 거절을 구별한다", 
 test.each(["sha1", "sha256"] as const)(
   "I1O 탐침: %s 잠금 전 prune으로 사라진 오래된 원문을 복구하거나 게시하지 않는다",
   async (format) => {
-    const { root, oid, target, command, next, unchanged } = await fixture(format, true)
+    const { root, oid, target, command, next, unchanged } = await fixture(format, 21)
     expect(prune(root)).toBe(`${oid} blob`)
     expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
     expect(await exchange(command, next)).toEqual(["ERROR conflict"])
@@ -293,19 +302,71 @@ test.each(["sha1", "sha256"] as const)(
   20000,
 )
 
-// 핸들을 닫은 뒤에도 이전 prune이 삭제를 재시도하는 경합은 이 검증 범위가 아니다.
 test.each(["sha1", "sha256"] as const)(
-  "I1O 탐침: %s prune 종료까지 쥐면 원문의 정체·압축본이 유지된다",
+  "I1O 탐침: %s 오래된 원문은 잠금을 만들기 전 거절하며 Git의 시각 갱신과 구별한다",
   async (format) => {
-    const { root, oid, target, object, command, next, published } = await fixture(format, true)
-    const result = await exchange(command, next, () => {
-      expect(prune(root)).toBe(`${oid} blob`)
-      expect(snapshot(target)).toEqual(object)
-    })
-    published(result)
-    expect(await run(oracle(root), ["cat-file", "blob", oid])).toEqual(work)
-    expect(prune(root)).toBe("")
+    const { root, oid, target, object, command, next, unchanged } = await fixture(format, 21)
+    expect(await exchange(command, next)).toEqual(["ERROR unsupported"])
+    unchanged()
     expect(snapshot(target)).toEqual(object)
+    expect(lstatSync(target).mode & 0o777).toBe(0o444)
+    // 비교 대상도 refs와 외부 설정이 없는 같은 시험용 사본뿐이다.
+    const output = await run(oracle(root), ["hash-object", "-w", "--no-filters", "--stdin"], work)
+    expect(output.toString().trim()).toBe(oid)
+    const after = snapshot(target)
+    expect(after.mtimeNs).toBeGreaterThan(object.mtimeNs)
+    expect(after).toEqual({ ...object, mtimeNs: after.mtimeNs })
+    unchanged()
   },
   20000,
 )
+
+test.each([-1, 2])("I1O 탐침: %i일 된 원문은 고정한 시각 기준 밖이므로 거절한다", async (days) => {
+  const { target, object, command, next, unchanged } = await fixture("sha256", days)
+  expect(await exchange(command, next)).toEqual(["ERROR unsupported"])
+  unchanged()
+  expect(snapshot(target)).toEqual(object)
+})
+
+test.each(["gc.pid", "config"])(
+  "I1O 탐침: %s 정리 조건이 달라지면 확인한 원문도 게시하지 않는다",
+  async (kind) => {
+    const { target, object, admin, command, next, unchanged } = await fixture("sha1", 1)
+    const path = join(admin, kind)
+    const update = () =>
+      writeFileSync(path, kind === "gc.pid" ? "1 host\n" : "[gc]\npruneExpire = now\n")
+    const result = await exchange(command, next, update)
+    expect(result).toEqual([
+      expect.stringMatching(/^READY \d+:\d+$/),
+      "PREPARED",
+      expect.stringMatching(/^ERROR (conflict|unsupported)$/),
+    ])
+    unchanged()
+    const changed = snapshot(path)
+    expect(await exchange(command, next)).toEqual([
+      expect.stringMatching(/^ERROR (conflict|unsupported)$/),
+    ])
+    expect(snapshot(path)).toEqual(changed)
+    expect(snapshot(target)).toEqual(object)
+    unchanged()
+  },
+)
+
+for (const format of ["sha1", "sha256"] as const) {
+  test.each([undefined, 1])(
+    "I1O 탐침: " + format + " 새 원문 또는 %s일 된 원문은 정리와 게시 뒤에도 그대로 읽힌다",
+    async (days) => {
+      const { root, oid, target, object, command, next, published } = await fixture(format, days)
+      const result = await exchange(command, next, () => {
+        expect(prune(root)).toBe("")
+        expect(snapshot(target)).toEqual(object)
+      })
+      published(result)
+      expect(await run(oracle(root), ["cat-file", "blob", oid])).toEqual(work)
+      expect(prune(root)).toBe("")
+      expect(snapshot(target)).toEqual(object)
+      expect(await run(oracle(root), ["cat-file", "blob", oid])).toEqual(work)
+    },
+    20000,
+  )
+}

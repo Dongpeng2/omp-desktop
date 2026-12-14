@@ -25,7 +25,7 @@ static partial class Mutation
         Guid intent;
         long modified, count;
         bool hold = request[0] == "I1O";
-        Require(request.Length == (hold ? 20 : 14), "invalid");
+        Require(request.Length == (hold ? 22 : 14), "invalid");
         Require(Guid.TryParseExact(request[1], "D", out intent) && request[1] == intent.ToString("D"), "invalid");
         string root = Decode(request[2]), relative = Decode(request[5]);
         string[] chain = request[3].Split(',');
@@ -44,7 +44,7 @@ static partial class Mutation
         if (hold)
         {
             Require(Identity(request[14]) && Identity(request[15]) && Identity(request[18]) &&
-                Regex.IsMatch(request[19], hash), "invalid");
+                Regex.IsMatch(request[19], hash) && Identity(request[20]) && Regex.IsMatch(request[21], hash), "invalid");
             size = BlobRequest(root, request[16], request[17]);
         }
         Barrier();
@@ -83,6 +83,15 @@ static partial class Mutation
             foreach (var name in RepositoryOperations) Absent(name);
         }
 
+        // The test driver binds its separately reviewed expiration policy to these exact bytes.
+        void CheckCleanupPolicy(FileStream config, string[] request)
+        {
+            Absent("gc.pid");
+            Absent("config.lock");
+            Require(config.Length <= 1048576, "unsupported");
+            Verify(config, "config", request[20], request[21]);
+        }
+
         void AddCleanupRaceLink(FileStream file)
         {
             // x64 FILE_LINK_INFORMATION, ReplaceIfExists = FALSE. Use the pinned directory.
@@ -108,7 +117,11 @@ static partial class Mutation
                 Require(old.Length >= 32 && old.Length < 16777216, "unsupported");
                 Verify(old, Leaf, request[9], request[10]);
                 CheckTime(old, modified);
-                if (verifyLoose != null) verifyLoose();
+                if (verifyLoose != null)
+                {
+                    using (var config = Pin("config")) CheckCleanupPolicy(config, request);
+                    verifyLoose();
+                }
                 Barrier();
                 using (var file = new FileStream(Open(next, ReadFile | 0x102, 0, 2, 0x40), FileAccess.ReadWrite, 1))
                 {
@@ -141,11 +154,15 @@ static partial class Mutation
                         CheckTime(file, modified);
                         Verify(old, Leaf, request[9], request[10]);
                         CheckTime(old, modified);
-                        if (verifyLoose != null) verifyLoose();
-                        // The old handle excludes delete access. From here the Git lock is the interlock.
-                        old.Dispose();
-                        Require(TryRename(file, Leaf, true), "conflict");
-                        promoted = true;
+                        using (var config = verifyLoose == null ? null : Pin("config"))
+                        {
+                            if (config != null) CheckCleanupPolicy(config, request);
+                            if (verifyLoose != null) verifyLoose();
+                            // The old handle excludes delete access. From here the Git lock is the interlock.
+                            old.Dispose();
+                            Require(TryRename(file, Leaf, true), "conflict");
+                            promoted = true;
+                        }
                         if (fault == "renamed") Environment.Exit(91);
                         Require(fault != "post-rename-error", "io");
                     }
