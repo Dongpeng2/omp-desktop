@@ -192,6 +192,14 @@ const migrations = [
     FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id)
   ) STRICT;
   CREATE UNIQUE INDEX requestRevision ON requests(sessionId, revision) WHERE reason IS NOT 'rejected';`,
+  `CREATE TABLE toolSessions (
+    sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
+    mode TEXT CHECK(mode IN ('plan','implement')),
+    approval TEXT CHECK(approval IS NULL OR mode IS 'plan'),
+    boundary INTEGER CHECK(boundary > 256),
+    digest TEXT CHECK(length(digest) = 64),
+    CHECK((boundary IS NULL) = (digest IS NULL))
+  ) STRICT;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

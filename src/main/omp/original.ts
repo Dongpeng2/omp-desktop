@@ -161,7 +161,8 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-type Entry = (row: Record<string, unknown>, appended: boolean, linear: boolean) => void
+export type JournalBoundary = { offset: number; hash: string }
+type Entry = (row: Record<string, unknown>, appended: boolean, linear: boolean, end: number) => void
 
 // 같은 파일 핸들에서 원본과 이전 경계까지의 해시를 함께 확인한다.
 export async function journal(
@@ -170,11 +171,16 @@ export async function journal(
   storeKey: string,
   offset?: number,
   visit?: Entry,
+  prior?: JournalBoundary | null,
 ) {
   if (size > maxReassembledFrameBytes) throw new RpcError("unsupported")
   const hash = createHash("sha256").update(storeKey).update("\0")
   const length = offset ?? Number(size)
   check(length <= size)
+  // 도구 이력의 경계만 제목 변경을 허용한다. 전송 전후 원시 해시에는 제목도 포함한다.
+  const stable = prior === undefined ? undefined : hash.copy()
+  if (prior) check(prior.offset > 256 && prior.offset <= size)
+  let verified = !prior
   const entries = new Set<string>()
   let line = 0,
     last: string | null = null
@@ -182,6 +188,11 @@ export async function journal(
     if (at < length) {
       check(at + bytes.length <= length)
       hash.update(bytes)
+    }
+    const end = at + bytes.length
+    if (stable && at > 0) {
+      stable.update(bytes)
+      if (end === prior?.offset) verified = stable.copy().digest("hex") === prior.hash
     }
     if (++line <= 2) {
       check(at < length)
@@ -210,12 +221,16 @@ export async function journal(
       )
         throw new RpcError("unsupported")
     }
-    visit?.(row, at >= length, row.parentId === last)
+    visit?.(row, at >= length, row.parentId === last, end)
     entries.add(row.id)
     last = row.id
   })
-  check(line >= 2)
-  return { offset: length, hash: hash.digest("hex") }
+  check(line >= 2 && verified)
+  return {
+    offset: length,
+    hash: hash.digest("hex"),
+    proof: stable && { offset: Number(size), hash: stable.digest("hex") },
+  }
 }
 
 type Inspect = (handle: FileHandle, size: bigint) => Promise<void>

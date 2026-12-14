@@ -186,7 +186,14 @@ export class Chat {
         throw new DesktopError("stale")
       if (!old) await this.owner.sameRoot()
       await this.link.source.verify(this.link.original)
-      const mark = old?.mark ?? (await anchor(this.link.original, this.owner.cwd, this.link.agent))
+      const mark =
+        old?.mark ??
+        (await anchor(
+          this.link.original,
+          this.owner.cwd,
+          this.link.agent,
+          this.requests.boundary(this.key),
+        ))
       const queued = await checkChat(this.link.rpc, model, thinking, !!old)
       if (old && (!old.turn.matches(queued) || old.turn.done)) throw new DesktopError("stale")
       this.guard()
@@ -269,7 +276,7 @@ export class Chat {
     const { model, thinking } = this.model()
     try {
       await checkChat(this.link.rpc, model, thinking, false)
-      const ids = await persisted(
+      const { ids } = await persisted(
         this.link.original,
         this.owner.cwd,
         this.link.agent,
