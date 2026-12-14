@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   existsSync,
   linkSync,
@@ -21,6 +21,7 @@ import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { capture } from "./capture"
 import { gitCommand } from "./command"
+import { Review } from "./review"
 
 function setup(format = "sha1") {
   const base = realpathSync.native(mkdtempSync(join(process.cwd(), ".capture-")))
@@ -60,6 +61,85 @@ function setup(format = "sha1") {
   return { cwd, base, git, options }
 }
 
+function reviewCase() {
+  const { cwd, base, git, options } = setup()
+  const file = join(cwd, "한글.txt")
+  writeFileSync(file, "첫째\n마지막\n")
+  git(cwd, "add", ".")
+  git(cwd, "commit", "-qm", "original")
+  writeFileSync(file, "첫째\n스테이지\n")
+  git(cwd, "add", ".")
+  writeFileSync(file, "디스크\n스테이지")
+  writeFileSync(join(cwd, "새 파일"), "")
+  writeFileSync(join(cwd, "바이너리"), Buffer.from([0]))
+  const before = hashes(base)
+  const changes = new Review()
+  const link = {
+    projectId: randomUUID(),
+    workspaceId: randomUUID(),
+    sessionId: randomUUID(),
+    generation: randomUUID(),
+  }
+  return { file, base, before, changes, link, options: { ...options, revision: 1 } }
+}
+
+async function listed() {
+  const { file, base, before, changes, link, options } = reviewCase()
+  const { files, branch, revision } = await changes.list(options, link)
+  expect(branch).toBe("main")
+  function find(path: string) {
+    const entry = files.find((item) => item.path === path)
+    if (!entry) throw new Error(`Missing selection: ${path}`)
+    return entry.id
+  }
+  const id = find("한글.txt")
+  expect(files).toContainEqual({ path: "한글.txt", id, staged: "modified", unstaged: "modified" })
+  const selected = { link, revision, id, side: "staged" as const }
+  return { file, base, before, changes, link, options, selected, find }
+}
+
+test("R09-AC1 같은 파일의 두 비교에서 스테이징과 디스크를 구별하고 원본을 보존한다", async () => {
+  const { changes, options, selected, base, before } = await listed()
+  const staged = await changes.diff(options, selected)
+  expect(staged).toMatchObject({
+    before: { text: "첫째\n마지막\n" },
+    after: { text: "첫째\n스테이지\n" },
+    blocks: [{ before: { at: 1, count: 1 }, after: { at: 1, count: 1 } }],
+  })
+  expect(await changes.diff(options, { ...selected, side: "unstaged" })).toMatchObject({
+    before: { text: "첫째\n스테이지\n" },
+    after: { text: "디스크\n스테이지" },
+  })
+  expect(hashes(base)).toEqual(before)
+  expect(readdirSync(options.folder)).toEqual([])
+})
+
+test("R09-AC1 빈 파일은 없는 파일과 다르고 선택·연결·신뢰가 바뀐 요청은 거부한다", async () => {
+  const { changes, options, selected, base, before, link, find } = await listed()
+  expect(
+    await changes.diff(options, { ...selected, id: find("새 파일"), side: "untracked" }),
+  ).toEqual({ before: null, after: { text: "", mode: "100644" }, blocks: [] })
+  await expect(changes.diff(options, { ...selected, side: "untracked" })).rejects.toThrow("stale")
+  await expect(
+    changes.diff(options, { ...selected, id: find("바이너리"), side: "untracked" }),
+  ).rejects.toThrow("stale")
+  await expect(
+    changes.diff(options, { ...selected, link: { ...link, generation: randomUUID() } }),
+  ).rejects.toThrow("stale")
+  await expect(changes.diff({ ...options, revision: 2 }, selected)).rejects.toThrow("stale")
+  expect(hashes(base)).toEqual(before)
+  expect(readdirSync(options.folder)).toEqual([])
+})
+
+test("R09-AC1 비교 후 시각을 되돌린 수정과 재조회 전의 선택을 거부한다", async () => {
+  const { file, changes, options, selected, link } = await listed()
+  const old = statSync(file)
+  writeFileSync(file, "편집본\n스테이지")
+  utimesSync(file, old.atime, old.mtime)
+  await expect(changes.diff(options, { ...selected, side: "unstaged" })).rejects.toThrow("stale")
+  await changes.list(options, link)
+  await expect(changes.diff(options, selected)).rejects.toThrow("stale")
+})
 function hashes(dir: string) {
   const result = new Map<string, string>()
   for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {

@@ -1,6 +1,7 @@
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
+import { changesApi } from "../shared/changes"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { appApi, type Operation } from "../shared/ipc"
 import { checkpointApi } from "../shared/recovery"
@@ -69,6 +70,7 @@ const desktop = {
     install: method(runtimeApi.install),
     catalog: () => call(catalogApi, {}),
   },
+  changes: { list: method(changesApi.list), diff: method(changesApi.diff) },
   checkpoint: {
     pending: method(checkpointApi.pending),
     resolve: method(checkpointApi.resolve),

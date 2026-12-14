@@ -43,7 +43,7 @@ type Source = {
   workspace: Root
   repository: Root
   folder: string
-  // 합성 시험 전용. 호출자가 로컬 NTFS·전용 임시 폴더·신뢰·선택 및 출처를 매번 확인한다.
+  // 호출자가 작업 위치와 전용 임시 폴더의 신뢰·선택·출처를 매번 확인한다.
   check: () => void
 }
 type Format = "sha1" | "sha256"
@@ -311,10 +311,9 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
   for (const entry of flags) workTreeState.track(entry.relativePath, entry.mode === "160000")
   const copy = join(home, "index")
   let owned: BigIntStats | undefined
-  function recheck() {
+  function origins() {
     check()
     verify(workspace)
-    unchanged(directory(home) === identity && readdirSync(home).length === (owned ? 1 : 0))
     unchanged(!present(join(common, "packed-refs.lock")) && !present(join(common, "config.lock")))
     unchanged(isDeepStrictEqual(before, location(workspace, repository, { left: 10_000 })))
     workTreeState.recheck()
@@ -322,6 +321,10 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
       const stat = present(path)
       unchanged(stat ? seen?.stamp === stamp(file(path, stat)) : !seen)
     }
+  }
+  function recheck() {
+    origins()
+    unchanged(directory(home) === identity && readdirSync(home).length === (owned ? 1 : 0))
     if (owned) unchanged(stamp(file(copy)) === stamp(owned))
     else unchanged(!present(copy))
   }
@@ -531,23 +534,38 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
       }
     }
     unchanged(isDeepStrictEqual(await workTreeState.others(git, index), others))
-    recheck()
-    metadataTree(join(common, "objects"), { left: 20_000 })
-    for (const [path, seen] of metadata)
-      if (seen) unchanged(read(path, file(path)).equals(seen.bytes))
-    for (const [path, previous] of nodes) {
-      const full = join(root, path)
-      const stat = present(full)
-      if (!previous) unchanged(!stat)
-      else if (previous.isDirectory())
-        unchanged(stat && directory(full) === `${previous.dev}:${previous.ino}`)
-      else {
-        unchanged(stat && stamp(previous) === stamp(file(full, stat)))
-        const work = entries.get(path)?.work
-        if (work) unchanged(read(full, stat).equals(work.bytes))
+    // Git 비교가 반환되는 동안 원본이나 작업 위치가 바뀌면 결과를 폐기한다.
+    function originals() {
+      origins()
+      metadataTree(join(common, "objects"), { left: 20_000 })
+      for (const [path, seen] of metadata)
+        if (seen) unchanged(read(path, file(path)).equals(seen.bytes))
+      for (const [path, previous] of nodes) {
+        const full = join(root, path)
+        const stat = present(full)
+        if (!previous) unchanged(!stat)
+        else if (previous.isDirectory())
+          unchanged(stat && directory(full) === `${previous.dev}:${previous.ino}`)
+        else {
+          unchanged(stat && stamp(previous) === stamp(file(full, stat)))
+          const work = entries.get(path)?.work
+          if (work) unchanged(read(full, stat).equals(work.bytes))
+        }
       }
     }
-    return { ref, oid, entries }
+    recheck()
+    const proof = createHash("sha256").update(JSON.stringify([before, ref, oid]))
+    for (const [path, seen] of metadata) {
+      proof.update(JSON.stringify([path, seen?.stamp]))
+      if (seen) proof.update(seen.bytes)
+    }
+    for (const [path, stat] of nodes) {
+      proof.update(JSON.stringify([path, stat && stamp(stat)]))
+      const work = entries.get(path)?.work
+      if (work) proof.update(work.bytes)
+    }
+    originals()
+    return { ref, oid, entries, proof: proof.digest("hex"), originals }
   } finally {
     if (owned) {
       unchanged(directory(home) === identity && stamp(file(copy)) === stamp(owned))

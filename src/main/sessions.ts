@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { lstatSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
+import { changesApi, type GitLink } from "../shared/changes"
 import { chatApi, type Receipt, type Send, type SessionKey } from "../shared/chat"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
@@ -17,6 +18,7 @@ import {
 import { usageApi } from "../shared/usage"
 import { Chat } from "./chat"
 import { confirm } from "./dialogs"
+import { Review } from "./git/review"
 import { type bindWindow, DesktopError } from "./ipc"
 import { history } from "./omp/history"
 import { type Original, SessionSource } from "./omp/original"
@@ -25,7 +27,7 @@ import { type Frame, type Rpc, RpcError } from "./omp/rpc"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
 import { Objects } from "./protection/objects"
-import type { Context, WorkspaceContext } from "./protection/records"
+import type { Context, OwnerContext, WorkspaceContext } from "./protection/records"
 import { Recovery } from "./protection/recovery"
 import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
@@ -426,6 +428,12 @@ export class Sessions {
     })
   }
 
+  private gitReview<T>(link: GitLink, run: (ctx: OwnerContext) => Promise<T>) {
+    if ("sessionId" in link) return this.checkpoint(link, run)
+    if (this.current) throw new DesktopError("stale")
+    return this.workspaceReview(link, randomUUID(), run)
+  }
+
   private usageSession(key: SessionKey) {
     const owner = this.require(key)
     const current = () => {
@@ -443,6 +451,31 @@ export class Sessions {
   }
 
   bind(handle: ReturnType<typeof bindWindow>) {
+    const changes = new Review()
+    const source = (ctx: OwnerContext) => {
+      const { repository, root, objects, assertAccess } = ctx
+      if (!repository) throw new DesktopError("stale")
+      const folder = dirname(objects.directory)
+      const revision = this.projects.require(ctx.projectId).revision
+      const check = () => {
+        assertAccess()
+        if (
+          this.projects.require(ctx.projectId).revision !== revision ||
+          dirname(objects.directory) !== folder
+        )
+          throw new DesktopError("stale")
+      }
+      return { workspace: root, repository, folder, check, revision }
+    }
+    handle(changesApi.list, ({ link }) =>
+      this.gitReview(link, async (ctx) => {
+        if (!ctx.repository) return { local: true as const }
+        return changes.list(source(ctx), link)
+      }),
+    )
+    handle(changesApi.diff, (input) =>
+      this.gitReview(input.link, (ctx) => changes.diff(source(ctx), input)),
+    )
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)

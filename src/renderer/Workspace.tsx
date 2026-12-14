@@ -17,7 +17,7 @@ import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import type { UpdateSnapshot } from "../shared/updates"
 import { Catalog } from "./Catalog"
-import { CheckpointPanel } from "./CheckpointPanel"
+import { ChangesPanel } from "./ChangesPanel"
 import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
@@ -303,7 +303,8 @@ export function Workspace({
       </div>
       <div role="tabpanel" id="tool-content" aria-labelledby={active.id} className="tool-content">
         {active.id === "changes" && current?.trusted ? (
-          <CheckpointPanel
+          <ChangesPanel
+            key={view?.generation ?? current.projectId}
             ko={ko}
             link={
               view
