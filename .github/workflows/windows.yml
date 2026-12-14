@@ -19,7 +19,9 @@ jobs:
       - run: npm install --global pnpm@12.5.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec install-electron
-      - run: pnpm check
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test --maxWorkers=1
       - run: pnpm build
       - name: Verify Windows setup, update custody and recovery
         shell: pwsh
@@ -31,8 +33,24 @@ jobs:
           7z x $archive "-o$compiler" -y
           if ($LASTEXITCODE -ne 0) { throw "Cannot extract NSIS" }
           $env:MAKENSIS = (Get-Item "$compiler\Bin\makensis.exe").FullName
-          node --test --test-concurrency=2 scripts/package-tests/*.test.mjs
+          node --test --test-concurrency=1 scripts/package-tests/*.test.mjs
       - run: pnpm test:e2e
+
+  omp:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - run: npm install --global pnpm@12.5.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec install-electron
+      - run: pnpm build
       - name: Verify signed OMP 19.6.0
         shell: pwsh
         run: |

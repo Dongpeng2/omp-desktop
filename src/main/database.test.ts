@@ -139,53 +139,46 @@ test.each([
   expectProtected(dir)
 })
 
-function versionFour(db: DatabaseSync) {
-  db.exec(`DROP TABLE usageCursor;
-    ALTER TABLE usage DROP COLUMN rowHash;
-    ALTER TABLE usage DROP COLUMN costReason;
-    ALTER TABLE usage DROP COLUMN outcome;
-    ALTER TABLE usage DROP COLUMN api;
-    ALTER TABLE usage DROP COLUMN cacheRead;
-    ALTER TABLE usage DROP COLUMN cacheWrite;
-    PRAGMA user_version=4;`)
-}
-
-test("R07-AC2 v4 백업과 미확인 사용량을 보존하고 원본 검증을 추정하지 않는다", () => {
+test("R10-AC4 v3 작업의 새 보호 기록이 중단 뒤 다시 열리고 원본과 구분된다", () => {
   const dir = directory()
-  using old = openDatabase(dir)
-  versionFour(old)
-  old.exec(`${project}
-    INSERT INTO usage(sessionId, sourceKey, measuredAt, inputTokens)
-    VALUES ('s', 'legacy', 101, 7);`)
-  old.close()
-
-  using db = openDatabase(dir)
-  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(5)
+  using prior = openDatabase(dir)
+  prior.exec(`${project}
+    INSERT INTO runs(id,sessionId,state,startedAt) VALUES ('r','s','interrupted',1);
+    INSERT INTO checkpoints(id,runId,state,createdAt,sourceRef) VALUES ('c','r','ready',2,'snapshot');
+    DROP TABLE IF EXISTS mutations;
+    DROP TABLE IF EXISTS requests;
+    PRAGMA user_version=3;
+  `)
+  prior.close()
+  using next = openDatabase(dir)
+  expect(readdirSync(dir).some((name) => name.startsWith("desktop-v3-"))).toBe(true)
+  const record = next.prepare(`INSERT INTO mutations(
+    id,sessionId,workspaceId,kind,checkpointId,runId,generation,toolCallId,ordinal,relativePath,
+    rootIdentity,parentIdentity,indexRef,preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
+    VALUES (?, 's','w','ai-write','c','r','g','call',0,'한글.txt','4:1','4:1','index','old','new','{}','stage','held','detached',3)`)
+  record.run("id")
+  expect(() => record.run("duplicate")).toThrow()
+  next.close()
+  using reopened = openDatabase(dir)
   expect(
-    db
-      .prepare(`SELECT inputTokens, rowHash, outcome, costReason, readAt FROM usage
-    LEFT JOIN usageCursor USING(sessionId) WHERE sourceKey='legacy'`)
+    reopened
+      .prepare(`SELECT m.state, c.sourceRef, m.relativePath, m.preRef, m.expectedRef
+      FROM mutations m JOIN checkpoints c ON c.id=m.checkpointId WHERE m.sessionId='s'`)
       .get(),
   ).toEqual({
-    inputTokens: 7,
-    rowHash: null,
-    outcome: null,
-    costReason: null,
-    readAt: null,
+    state: "detached",
+    sourceRef: "snapshot",
+    relativePath: "한글.txt",
+    preRef: "old",
+    expectedRef: "new",
   })
-  const backup = readdirSync(dir).find((name) => name.startsWith("desktop-v4-"))
-  using saved = new DatabaseSync(join(dir, String(backup), "desktop.sqlite"), { readOnly: true })
-  expect(saved.prepare("PRAGMA user_version").get()?.user_version).toBe(4)
-  expect(
-    saved.prepare("SELECT inputTokens FROM usage WHERE sourceKey='legacy'").get()?.inputTokens,
-  ).toBe(7)
 })
-
 test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기존 세션을 함께 찾는다", () => {
   const dir = directory()
   using old = openDatabase(dir)
   versionFour(old)
   old.exec(`${project}
+    DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     PRAGMA user_version=2;
@@ -211,6 +204,7 @@ test("R04-AC6 v3의 기존 초안과 전송 도중 끊긴 입력을 별도로 �
   using old = openDatabase(dir)
   versionFour(old)
   old.exec(`${project}
+    DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     PRAGMA user_version=3;
     INSERT INTO recovery(sessionId,kind,itemKey,revision,body,updatedAt)
@@ -236,6 +230,7 @@ function versionOne(dir: string) {
   versionFour(db)
   db.exec(`${project}
     UPDATE appState SET selectedSessionId='s', cleanExit=0;
+    DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     ALTER TABLE appState DROP COLUMN runtimeIdentity;

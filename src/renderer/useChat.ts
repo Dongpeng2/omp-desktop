@@ -22,6 +22,7 @@ function subscription(
   publish: (chat: ChatState) => void,
   select: (options?: Options) => void,
   pending: (busy: boolean) => void,
+  completed: (rows: ChatState["messages"]) => void,
 ) {
   const api = window.desktop.chat
   let current = initial
@@ -42,6 +43,15 @@ function subscription(
   function apply(state: ChatState) {
     if (!matches(state)) throw new Error("stale")
     if (state.seq < current.seq) return
+    // Bridge only contiguous message_end rows until the original history replaces them.
+    if (
+      state.phase === "completed" &&
+      current.phase === "running" &&
+      current.runId &&
+      state.seq === current.seq + 1 &&
+      current.messages.length
+    )
+      completed(current.messages)
     current = state
     publish(state)
   }
@@ -113,7 +123,12 @@ function subscription(
   return { start, refresh, apply, checkSend }
 }
 
-export function useChat(active: Snapshot, mode: ApprovalMode, connected: boolean) {
+export function useChat(
+  active: Snapshot,
+  mode: ApprovalMode,
+  connected: boolean,
+  completed: (rows: ChatState["messages"]) => void,
+) {
   const { session, generation } = active
   const draft = useDraft(session, generation, active.draft)
   // SessionView is keyed by generation. Never spread session metadata into an IPC request.
@@ -138,7 +153,9 @@ export function useChat(active: Snapshot, mode: ApprovalMode, connected: boolean
   const busy = useRef(false)
   const live = useRef(false)
   const [syncing, setSyncing] = useState(true)
-  const [feed] = useState(() => subscription(link, chat, setChat, setOptions, setSyncing))
+  const [feed] = useState(() =>
+    subscription(link, chat, setChat, setOptions, setSyncing, completed),
+  )
   useLayoutEffect(() => feed.start(), [feed])
   useLayoutEffect(() => {
     live.current = connected

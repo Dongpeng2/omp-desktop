@@ -230,6 +230,48 @@ test("R03-AC4·R04-AC5 현재 세대의 중복 없는 델타만 합치고 빈 �
   expect(screen.queryByRole("article")).toBeNull()
 })
 
+test("R04-AC5 원본을 기다리는 동안 완료 답변이 사라지거나 두 번 보이지 않는다", async () => {
+  const { props, view, emit, history } = setup()
+  const final = [...running.messages, { role: "assistant" as const, text: "답변 첫 조각" }]
+  const reload = Promise.withResolvers<unknown>()
+  history.mockReturnValueOnce(reload.promise)
+  view.mockResolvedValueOnce(
+    ok({ chat: { ...running, messages: final, stream: undefined }, options }),
+  )
+  render(<SessionView {...props} />)
+  await screen.findByText("답변 첫 조각")
+  const done = { ...idle, seq: 2, phase: "completed" as const }
+  emit({ type: "state", chat: done })
+  expect(screen.getByText("완료")).toBeTruthy()
+  expect(screen.getAllByText("답변 첫 조각")).toHaveLength(1)
+  emit({ type: "state", chat: { ...done, seq: 3 } })
+  expect(screen.getAllByText("답변 첫 조각")).toHaveLength(1)
+  await act(async () =>
+    reload.resolve(
+      ok({ messages: [...final, { role: "user", text: "원본 이력" }], totalMessages: 3 }),
+    ),
+  )
+  await screen.findByText("원본 이력")
+  expect(screen.getAllByText("답변 첫 조각")).toHaveLength(1)
+})
+
+test("R04-AC1·4 모델 확인 전의 Enter는 보류 전송이 아니라 초안으로 남긴다", async () => {
+  const { props, view, send } = setup()
+  const ready = Promise.withResolvers<unknown>()
+  view.mockReturnValueOnce(ready.promise)
+  render(<SessionView {...props} />)
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  fireEvent.change(input, { target: { value: "첫 질문" } })
+  fireEvent.keyDown(input, { key: "Enter" })
+  expect(screen.getByRole("status").textContent).toContain("연결과 모델 확인 중")
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.getByRole("button", { name: "전송" })).toHaveProperty("disabled", true)
+  await act(async () => ready.resolve(ok({ chat: idle, options })))
+  await screen.findByRole("combobox", { name: "모델" })
+  expect(input).toHaveProperty("value", "첫 질문")
+  expect(send).not.toHaveBeenCalled()
+  expect(screen.getByRole("button", { name: "전송" })).toHaveProperty("disabled", false)
+})
 test("R03-AC8 실행 중 이력을 보존하고 중단 뒤 원본 첫 페이지부터 다시 읽어 다음 턴에 한 번만 붙인다", async () => {
   const { props, view, emit, history } = setup()
   const old = { role: "user" as const, text: "이전 대화" }

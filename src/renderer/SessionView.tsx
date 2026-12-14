@@ -244,7 +244,10 @@ export function SessionView({
   flush: RefObject<((final?: boolean) => Promise<unknown>) | null>
 }) {
   const { session, workspace, history, generation } = active
-  const { controls, draft, problem } = useChat(active, mode, connected)
+  const [messages, setMessages] = useState(history.messages)
+  const { controls, draft, problem } = useChat(active, mode, connected, (rows) =>
+    setMessages((previous) => previous.concat(rows)),
+  )
   const issue = draft.error ? { action: "draft" as const, code: draft.error } : problem
   const stage =
     issue &&
@@ -274,7 +277,6 @@ export function SessionView({
       flush.current = null
     }
   }, [flush, draft.flush, draft.handoff])
-  const [messages, setMessages] = useState(history.messages)
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
   const [reading, setReading] = useState(false)
