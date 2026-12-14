@@ -3,7 +3,7 @@ import { BrowserWindow, screen, session } from "electron"
 import layout from "../preload/consent.css?raw"
 import html from "../preload/consent.html?raw"
 import controls from "../renderer/controls.css?raw"
-import { type ConsentPrompt, consentDelay } from "../shared/consent"
+import { type ConsentPrompt, consentDelay, validToken } from "../shared/consent"
 
 // 정적 번들만 문서에 넣는다. 확인할 값은 격리된 preload에서 텍스트로만 표시한다.
 const url = `data:text/html;charset=utf-8,${encodeURIComponent(html.replace("<style></style>", `<style>${controls}\n${layout}</style>`))}`
@@ -56,13 +56,13 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
   contents.on("will-frame-navigate", (event) => event.preventDefault())
   contents.on("will-navigate", (event) => event.preventDefault())
 
-  return new Promise<boolean>((resolve) => {
+  return new Promise<boolean | string>((resolve) => {
     let phase: "load" | "sent" | "open" | "done" = "load"
     let armedAt = Number.POSITIVE_INFINITY
     let generation = 0
     let timer: NodeJS.Timeout | undefined
     const timeout = setTimeout(cancel, 300_000)
-    function finish(accepted: boolean) {
+    function finish(accepted: boolean | string) {
       if (phase === "done") return
       phase = "done"
       signal.removeEventListener("abort", cancel)
@@ -111,6 +111,24 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
     contents.on("preload-error", cancel)
     contents.on("did-fail-load", cancel)
     contents.on("destroyed", cancel)
+    function allowed(event: Electron.IpcMainEvent, id: unknown, value: unknown) {
+      return (
+        ownsDocument() &&
+        event.sender === contents &&
+        event.senderFrame === contents.mainFrame &&
+        id === data.id &&
+        phase === "open" &&
+        value === generation &&
+        performance.now() >= armedAt &&
+        panel.isVisible() &&
+        panel.isFocused()
+      )
+    }
+    if (data.login)
+      contents.ipc.once("consent:credential", (event, id, value, token) => {
+        if (!allowed(event, id, value) || !validToken(token)) return cancel()
+        finish(token)
+      })
     contents.ipc.on("consent:reply", (event, id, action, value) => {
       if (
         !ownsDocument() ||
@@ -138,14 +156,7 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
         focus()
         return
       }
-      finish(
-        action === "accept" &&
-          phase === "open" &&
-          value === generation &&
-          performance.now() >= armedAt &&
-          panel.isVisible() &&
-          panel.isFocused(),
-      )
+      finish(!data.login && action === "accept" && allowed(event, id, value))
     })
     void panel.loadURL(url).then(() => {
       if (!ownsDocument() || phase !== "load") return cancel()

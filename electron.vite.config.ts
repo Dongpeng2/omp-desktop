@@ -33,7 +33,7 @@ function mutation(): UserConfig {
 }
 
 export default defineConfig({
-  main: mutation(),
+  main: { build: { externalizeDeps: false } },
   preload: {
     build: {
       externalizeDeps: false,

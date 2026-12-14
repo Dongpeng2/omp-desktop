@@ -1,4 +1,12 @@
-import { Activity, Boxes, Keyboard, Package, Search, SlidersHorizontal } from "lucide-react"
+import {
+  Activity,
+  Boxes,
+  Download,
+  Keyboard,
+  Package,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
 import { Close, Modal } from "./Palette"
 import { actionNames } from "./Preferences"
@@ -9,6 +17,7 @@ export function categoryNames(ko: boolean) {
     shortcuts: ko ? "단축키" : "Shortcuts",
     runtime: ko ? "OMP 준비" : "Set up OMP",
     catalog: ko ? "제공자·모델" : "Providers & models",
+    updates: ko ? "업데이트" : "Updates",
     diagnostics: ko ? "진단 센터" : "Diagnostics",
   }
 }
@@ -44,11 +53,24 @@ export function SettingsDialog({
     ["shortcuts", Keyboard, Object.values(actionNames(ko)).join(" ")],
     ["runtime", Package, ko ? "설치 연결 업데이트 버전" : "Installation connection update version"],
     ["catalog", Boxes, ko ? "인증 로그인" : "Credentials login"],
+    [
+      "updates",
+      Download,
+      ko
+        ? "Desktop 업데이트 채널 Stable Beta 버전 GitHub 계정 로그인"
+        : "Desktop updates channel Stable Beta version GitHub account login",
+    ],
     ["diagnostics", Activity, ko ? "보고서 오류" : "Report errors"],
   ] as const
   const matches = items.filter(([id, , words]) =>
     `${categories[id]} ${words}`.toLowerCase().includes(query),
   )
+  if (query)
+    matches.sort(
+      ([a], [b]) =>
+        Number(categories[b].toLowerCase() === query) -
+        Number(categories[a].toLowerCase() === query),
+    )
   return (
     <Modal title={title} onClose={onClose} className="settings">
       <aside className="settings-side">
@@ -81,7 +103,7 @@ export function SettingsDialog({
               key={id}
               type="button"
               aria-current={page === id ? "page" : undefined}
-              data-group-start={!query && (id === "runtime" || id === "diagnostics")}
+              data-group-start={!query && (id === "runtime" || id === "updates")}
               onClick={() => {
                 setSearch("")
                 onSelect(id)

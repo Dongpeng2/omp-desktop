@@ -15,6 +15,7 @@ import { useEffect, useEffectEvent, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
+import type { UpdateSnapshot } from "../shared/updates"
 import { Catalog } from "./Catalog"
 import { CheckpointPanel } from "./CheckpointPanel"
 import { Close, Palette } from "./Palette"
@@ -26,6 +27,8 @@ import { RuntimeSetup } from "./RuntimeSetup"
 import { SessionList, sessionTitle } from "./SessionList"
 import { Folders, NewSession, SessionView } from "./SessionView"
 import { categoryNames, SettingsDialog, type SettingsPage } from "./SettingsDialog"
+import { UpdateNotice } from "./UpdateNotice"
+import { Updates } from "./Updates"
 import { useSessions } from "./useSessions"
 
 export function Workspace({
@@ -63,6 +66,24 @@ export function Workspace({
     edit: sessions.edit,
   }
   const [runtime, setRuntime] = useState<RuntimeStatus>({ state: "checking", candidates: [] })
+  const [updates, setUpdates] = useState<UpdateSnapshot>()
+  const [updateError, setUpdateError] = useState(false)
+  const [notice, setNotice] = useState<string>()
+  useEffect(() => {
+    const api = window.desktop.desktopUpdate
+    function apply(value: UpdateSnapshot) {
+      setUpdates((current) => (!current || current.revision < value.revision ? value : current))
+    }
+    const detach = api.onChanged(apply)
+    void api
+      .state()
+      .then((response) => {
+        if (response.ok) apply(response.data)
+        else setUpdateError(true)
+      })
+      .catch(() => setUpdateError(true))
+    return detach
+  }, [])
   useEffect(() => {
     window.desktop.runtime
       .inspect()
@@ -106,6 +127,7 @@ export function Workspace({
   const [transfer, setTransfer] = useState<Awaited<ReturnType<typeof onTransfer>> | "pending">()
   const close = () => {
     setModal(null)
+    setNotice(undefined)
     setTransfer(undefined)
   }
   const feedback = {
@@ -337,6 +359,13 @@ export function Workspace({
         <main className={view ? "session-view" : "conversation"}>
           <div className="session-notice">
             {(!modal || modal === "palette") && preferenceWarning}
+            {updates?.recovered && (
+              <p role="alert">
+                {ko
+                  ? "Desktop 업데이트를 적용하지 못해 이전 버전으로 열었습니다. 설정과 작업은 유지됩니다."
+                  : "Desktop could not finish updating. The previous version reopened with your settings and work."}
+              </p>
+            )}
             {view && projectState.error && <p role="alert">{projectState.error}</p>}
             {(view || !current?.trusted) && sessions.warning && !sessions.pending && (
               <p role="alert">{sessions.warning}</p>
@@ -412,6 +441,16 @@ export function Workspace({
         </main>
       </Panels>
       <footer className="statusbar">
+        {updates && (
+          <UpdateNotice
+            ko={ko}
+            status={updates}
+            open={(page, id) => {
+              setNotice(id)
+              setModal(page)
+            }}
+          />
+        )}
         <button
           type="button"
           onClick={() => setModal("runtime")}
@@ -462,7 +501,15 @@ export function Workspace({
         />
       )}
       {modal && modal !== "palette" && (
-        <SettingsDialog ko={ko} page={modal} onSelect={setModal} onClose={close}>
+        <SettingsDialog
+          ko={ko}
+          page={modal}
+          onSelect={(page) => {
+            setNotice(undefined)
+            setModal(page)
+          }}
+          onClose={close}
+        >
           {preferenceWarning}
           {(modal === "settings" || modal === "shortcuts") && (
             <p className="hint setting-scope">
@@ -471,7 +518,31 @@ export function Workspace({
           )}
           {modal === "shortcuts" && <Shortcuts ko={ko} settings={settings} onChange={onChange} />}
           {modal === "runtime" &&
-            (storageWarning || <RuntimeSetup ko={ko} status={runtime} onStatus={setRuntime} />)}
+            (storageWarning || (
+              <RuntimeSetup
+                ko={ko}
+                status={runtime}
+                onStatus={setRuntime}
+                updates={updates?.omp}
+                noticeId={notice}
+              />
+            ))}
+          {modal === "updates" &&
+            (updates ? (
+              <Updates
+                ko={ko}
+                readOnly={readOnly}
+                status={updates.desktop}
+                channel={settings.updateChannel}
+                onChannel={(updateChannel) => onChange({ updateChannel })}
+              />
+            ) : updateError ? (
+              <p role="alert">
+                {ko ? "업데이트 상태를 읽지 못했습니다." : "Could not read update status."}
+              </p>
+            ) : (
+              <p role="status">{ko ? "업데이트 상태 확인 중…" : "Reading update status…"}</p>
+            ))}
           {modal === "catalog" && (storageWarning || <Catalog ko={ko} />)}
           {modal === "diagnostics" && <Report ko={ko} />}
           {modal === "settings" && (

@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { useState } from "react"
+import { StrictMode, useState } from "react"
 import { afterEach, expect, test, vi } from "vitest"
 import type { Offer, RuntimeStatus } from "../shared/runtime-api"
 import { RuntimeSetup } from "./RuntimeSetup"
@@ -138,14 +138,16 @@ test("R02-AC2 관리형 배포 정보를 보고 취소하거나 승인 후 새 �
     version: release.version,
     protocol: 2,
   }
-  runtime.install.mockResolvedValue({
-    ok: true,
-    data: { state: "ready", current, candidates: [current] },
-  })
+  const response = Promise.withResolvers<unknown>()
+  runtime.install.mockReturnValue(response.promise)
   await user.click(button("관리형 설치 확인"))
+  expect(screen.getByText(/다음 창에서 승인하면/)).toBeTruthy()
   await user.click(button("설치"))
   expect(runtime.install).toHaveBeenCalledWith({ releaseId: release.releaseId })
-  expect(screen.getByText(/현재 선택.*관리형 설치본.*19\.10\.0/)).toBeTruthy()
+  expect(screen.queryByText(/다음 창에서 승인하면/)).toBeNull()
+  expect(screen.getByText(release.path)).toBeTruthy()
+  response.resolve({ ok: true, data: { state: "ready", current, candidates: [current] } })
+  expect(await screen.findByText(/현재 선택.*관리형 설치본.*19\.10\.0/)).toBeTruthy()
   expect(screen.getByText(/연결 검증됨.*RPC-UI v2/)).toBeTruthy()
 })
 
@@ -193,6 +195,17 @@ test("R02-AC2 긴 릴리스 노트 요약에 잘린 Markdown 링크가 남지 �
   expect(screen.getByRole("heading", { name: "다음 항목" })).toBeTruthy()
 })
 
+test("R02-AC2 한 줄짜리 긴 내용도 전체 보기를 열기 전에는 끝까지 렌더링하지 않는다", async () => {
+  const { runtime, user } = setup(ready)
+  const notes = `## 변경 내용\n\n${"긴 항목 ".repeat(900)}마지막 문장`
+  runtime.check.mockResolvedValue({ ok: true, data: { ...release, notes } })
+  await user.click(button("관리형 설치 확인"))
+  expect(screen.getByRole("heading", { name: "변경 내용" })).toBeTruthy()
+  expect(screen.queryByText(/마지막 문장/)).toBeNull()
+  await user.click(button("전체 보기"))
+  expect(screen.getByText(/마지막 문장/)).toBeTruthy()
+})
+
 test("R02-AC2 승인 대기·실패 중 설치 대상을 유지하고 새 확인 없이 설치를 반복하지 않는다", async () => {
   const { runtime, user } = setup(ready)
   runtime.check.mockResolvedValue({ ok: true, data: release })
@@ -211,6 +224,68 @@ test("R02-AC2 승인 대기·실패 중 설치 대상을 유지하고 새 확인
   expect(screen.queryByRole("button", { name: "설치" })).toBeNull()
   expect(button("관리형 설치 확인").matches(":enabled")).toBe(true)
   expect(runtime.install).toHaveBeenCalledTimes(1)
+})
+
+test("R02-AC3 알림으로 열면 한 번만 재조회해 검토로 이동하고 취소 뒤에 자동으로 다시 열지 않는다", async () => {
+  const user = userEvent.setup()
+  const noticeId = "4966e25f-d561-45cf-a4df-7222f0324b23"
+  const request = Promise.withResolvers<{ ok: true; data: Offer }>()
+  const runtime = { check: vi.fn().mockReturnValue(request.promise), install: vi.fn() }
+  vi.stubGlobal("desktop", { runtime })
+  const view = (
+    <StrictMode>
+      <RuntimeSetup ko status={ready} onStatus={vi.fn()} noticeId={noticeId} />
+    </StrictMode>
+  )
+  const first = render(view)
+  expect(runtime.check).toHaveBeenCalledWith({ target: "update", noticeId })
+  first.unmount()
+  const second = render(view)
+  request.resolve({ ok: true, data: { ...release, target: "update", path: existing.path } })
+  expect(await screen.findByRole("heading", { name: /업데이트 대상.*19\.10\.0/ })).toBe(
+    document.activeElement,
+  )
+  await user.click(button("취소"))
+  second.rerender(view)
+  expect(runtime.check).toHaveBeenCalledTimes(1)
+  expect(runtime.install).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(button("업데이트 확인"))
+})
+
+test("R02-AC3 자동 확인 실패와 만료된 알림은 최신이 아니며 수동 재확인이 가능하다", async () => {
+  const user = userEvent.setup()
+  const runtime = {
+    check: vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: { code: "stale" } })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { ...release, target: "update", path: existing.path },
+      }),
+    install: vi.fn(),
+  }
+  vi.stubGlobal("desktop", { runtime })
+  const props = { ko: false, status: ready, onStatus: vi.fn() }
+  const view = render(
+    <RuntimeSetup {...props} updates={{ state: "failed", checkedAt: Date.now() }} />,
+  )
+  expect(screen.getByText(/Automatic.*failed.*retry/i)).toBeTruthy()
+  expect(screen.queryByText(/up to date/i)).toBeNull()
+  expect(runtime.check).not.toHaveBeenCalled()
+  const id = "cc38d266-41ab-4622-a863-b50a18dcf4f4"
+  const updates = {
+    state: "available",
+    offer: { id, current: existing.version, source: existing.source, ...release },
+  } as const
+  view.rerender(<RuntimeSetup {...props} updates={updates} />)
+  expect(screen.getByText(/Automatic.*19\.10\.0/)).toBeTruthy()
+  view.rerender(<RuntimeSetup {...props} updates={updates} noticeId={id} />)
+  expect((await screen.findByRole("alert")).textContent).toMatch(/expired.*check/i)
+  expect(screen.queryByRole("button", { name: "Update" })).toBeNull()
+  await user.click(button("Check for updates"))
+  expect(runtime.check).toHaveBeenLastCalledWith({ target: "update" })
+  expect(screen.getByRole("heading", { name: /Update target.*19\.10\.0/ })).toBeTruthy()
+  expect(runtime.install).not.toHaveBeenCalled()
 })
 
 test("R02-AC3 기존 설치본 갱신은 같은 경로를 보여 주고 작업 중이거나 거절하면 기존 연결을 보존한다", async () => {
