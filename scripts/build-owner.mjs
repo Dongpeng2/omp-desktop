@@ -31,6 +31,8 @@ export async function buildOwner(output) {
         "-Wextra",
         "-Werror",
         "-O2",
+        // Keep intermediate names relative to this private cwd, even when TEMP is expanded by GCC.
+        "-save-temps=obj",
         "-s",
         "-shared",
         "-static-libgcc",
@@ -48,8 +50,7 @@ export async function buildOwner(output) {
       ],
       {
         cwd: temp,
-        // MinGW passes temporary object names through the machine code page.
-        env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: ".", TMP: "." },
+        env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: temp, TMP: temp },
         windowsHide: true,
         timeout: 15000,
       },

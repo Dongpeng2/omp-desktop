@@ -83,6 +83,12 @@ test("이름이 다른 호스트에서 실제 부모·실행 경로와 환경 �
   assert.ok(info.local === process.env.LOCALAPPDATA)
 })
 
+test("컴파일러 코드 페이지 밖의 출력 경로에도 완성된 모듈만 게시한다", async (t) => {
+  const dir = mkdtempSync(join(fixture(t), "설치 시험-Ꭰ-"))
+  const file = await buildOwner(dir)
+  assert.deepEqual(readdirSync(dir), ["owner.node"])
+  assert.deepEqual(readFileSync(file), readFileSync(addon))
+})
 test("기존 모듈을 덮어쓰거나 빌드 중간 파일을 남기지 않는다", async (t) => {
   const dir = fixture(t)
   const target = join(dir, "owner.node")
