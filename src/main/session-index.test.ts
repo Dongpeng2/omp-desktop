@@ -262,6 +262,24 @@ test("R03-AC6·9 확인 후 생긴 미종결 실행과 파일별 미완료 복�
   expect(db.prepare("SELECT state FROM restoreItems").get()?.state).toBe("applied")
 })
 
+test("R10-AC4 중단된 저장을 확인하기 전에는 복구 진입점인 휴지통 항목을 지울 수 없다", () => {
+  const { index, a, db } = setup()
+  const first = index.add(a.projectId, a.workspaceId, original())
+  index.edit({ ...first, action: "delete" })
+  db.prepare(`INSERT INTO mutations (
+    id,sessionId,workspaceId,kind,generation,ordinal,relativePath,rootIdentity,parentIdentity,indexRef,
+    preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
+    VALUES ('op',?,?,'editor-save','g',0,'a.txt','4:1','4:1','index','before','after','{}','stage','held','detached',3)`).run(
+    first.sessionId,
+    a.workspaceId,
+  )
+  const purge = { ...first, revision: 2, action: "purge" } as const
+  expect(() => index.edit(purge)).toThrow("busy")
+  expect(index.require(first).session.folder).toBe("deleted")
+  db.exec("UPDATE mutations SET state='cancelled' WHERE id='op'")
+  expect(index.edit(purge)).toBeUndefined()
+  expect(db.prepare("SELECT preRef FROM mutations").get()?.preRef).toBe("before")
+})
 test("R03-AC9 영구 삭제는 비운 현재 입력만 무시하고 공백·빈 편집본·미확정 입력이 있으면 중단한다", () => {
   const { index, a, db } = setup()
   const first = index.add(a.projectId, a.workspaceId, original())

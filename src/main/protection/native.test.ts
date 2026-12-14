@@ -1,0 +1,500 @@
+import { execFileSync, spawn } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
+import { once } from "node:events"
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
+import { createInterface } from "node:readline"
+import { afterAll, beforeAll, expect, test } from "vitest"
+
+let base: string
+let helper: string
+beforeAll(() => {
+  base = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-native-"))
+  const output = join(base, "bin")
+  execFileSync(process.execPath, ["scripts/build-mutation.mjs", output], { windowsHide: true })
+  helper = join(output, "mutation.exe")
+})
+afterAll(() => {
+  if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
+})
+
+function identity(path: string) {
+  const { dev, ino } = lstatSync(path, { bigint: true })
+  return `${dev}:${ino}`
+}
+const encode = (s: string) => Buffer.from(s).toString("base64")
+const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex")
+const bytes = Buffer.from("ff00efbbbf0d0a", "hex")
+
+const original = Buffer.from("한글\r\n원본\n")
+function fixture(existing = false) {
+  const root = mkdtempSync(join(base, "한글 경로-"))
+  const parent = join(root, "안쪽")
+  mkdirSync(parent)
+  const file = "예시-\u{10437}-e\u0301.txt"
+  const path = join(parent, file)
+  const id = randomUUID()
+  const stage = join(parent, `.omp-desktop-${id}.stage`)
+  const command = [
+    "M1",
+    "write",
+    id,
+    encode(root),
+    encode(`안쪽/${file}`),
+    identity(root),
+    identity(parent),
+    "-",
+    "-",
+    hash(bytes),
+    String(bytes.length),
+  ]
+  const held = join(parent, `.omp-desktop-${id}.held`)
+  if (existing) {
+    writeFileSync(path, original)
+    command.splice(7, 2, identity(path), hash(original))
+  }
+  return { path, stage, held, command, parent, root, file }
+}
+
+// A surviving grandparent holds stdin open even after killing the helper's immediate owner.
+// It exits only when the inherited helper stdout closes, not on the owner's exit event.
+const owner = `require("node:child_process").spawn(process.argv[1],[],{stdio:"inherit",windowsHide:true})`
+const grandparent = `
+const parent = require("node:child_process").spawn(process.execPath,["-e",process.argv[1],process.argv[2]],{
+  stdio:["inherit","pipe","inherit"],windowsHide:true
+})
+parent.stdout.pipe(process.stdout)
+process.once("message",()=>parent.kill())
+parent.once("close",(_code,signal)=>process.exit(signal==="SIGTERM"?0:1))
+`
+
+async function run(
+  command: string[],
+  body: (
+    read: () => Promise<string>,
+    send: (data: string | Buffer) => void,
+    stop: () => void,
+  ) => Promise<void>,
+  exit: 0 | 1 | "parent" | "helper" = 0,
+) {
+  const options = {
+    cwd: base,
+    windowsHide: true,
+    timeout: 3500,
+    env: { SystemRoot: process.env.SystemRoot },
+  }
+  const proc =
+    exit === "parent"
+      ? spawn(process.execPath, ["-e", grandparent, owner, helper], {
+          ...options,
+          stdio: ["pipe", "pipe", "pipe", "ipc"],
+        })
+      : spawn(helper, [], options)
+  const closed = once(proc, "close")
+  const { stdin, stdout, stderr } = proc
+  if (!stdin || !stdout || !stderr) throw new Error("테스트 파이프 연결 실패")
+  const lines = createInterface({ input: stdout })[Symbol.asyncIterator]()
+  const send = (data: string | Buffer) => {
+    stdin.write(data)
+  }
+  let error = ""
+  stderr.on("data", (chunk) => {
+    error += chunk
+  })
+  try {
+    send(`${command.join(" ")}\n`)
+    await body(
+      async () => {
+        const line = await lines.next()
+        if (line.done) throw new Error("응답 전 종료")
+        return line.value
+      },
+      send,
+      () => {
+        if (exit === "parent") proc.send("kill")
+        else if (exit === "helper") proc.kill()
+        else stdin.end()
+      },
+    )
+    expect((await lines.next()).done).toBe(true)
+    expect(await closed).toEqual(
+      exit === "helper" ? [null, "SIGTERM"] : [exit === "parent" ? 0 : exit, null],
+    )
+    expect(error).toBe("")
+  } finally {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill()
+    await closed
+  }
+}
+
+test.each([0, bytes.length, 131073])(
+  "한글·분해형·보충 문자 이름으로 %i바이트와 준비한 정체를 게시한다",
+  async (size) => {
+    const { path, stage, command } = fixture()
+    const payload = Buffer.alloc(size, bytes)
+    command.splice(9, 2, hash(payload), String(size))
+    let ready = ""
+    await run(command, async (read, send) => {
+      ready = await read()
+      expect(ready).toMatch(/^READY [0-9]+:[0-9]+$/)
+      send("DATA\n")
+      if (size) send(payload)
+      expect(await read()).toBe("PREPARED")
+      send("GO\n")
+      expect(await read()).toBe("DETACHED")
+      send("GO\n")
+      expect(await read()).toBe(ready.replace("READY", "PUBLISHED"))
+      send("GO\n")
+      expect(await read()).toBe("DONE")
+    })
+    expect(ready).toBe(`READY ${identity(path)}`)
+    expect(readFileSync(path).equals(payload)).toBe(true)
+    expect(() => lstatSync(stage)).toThrow(expect.objectContaining({ code: "ENOENT" }))
+  },
+)
+
+test("원본과 부모를 잠근 채 원본 분리·준비본 게시·원본 정리 승인을 각각 기다린다", async () => {
+  const { path, parent, stage, held, command } = fixture(true)
+  await run(command, async (read, send) => {
+    const ready = await read()
+    expect(ready).toMatch(/^READY [0-9]+:[0-9]+$/)
+    expect(() => writeFileSync(path, "outside")).toThrow()
+    expect(() => renameSync(parent, `${parent}-moved`)).toThrow()
+    send("DATA\n")
+    send(bytes)
+    expect(await read()).toBe("PREPARED")
+    expect(existsSync(path)).toBe(true)
+    expect(existsSync(held)).toBe(false)
+    send("GO\n")
+    expect(await read()).toBe("DETACHED")
+    expect(existsSync(path)).toBe(false)
+    expect(existsSync(held)).toBe(true)
+    send("GO\n")
+    expect(await read()).toBe(ready.replace("READY", "PUBLISHED"))
+    expect(existsSync(held)).toBe(true)
+    expect(existsSync(stage)).toBe(false)
+    send("GO\n")
+    expect(await read()).toBe("DONE")
+  })
+  expect(existsSync(held)).toBe(false)
+  expect(readFileSync(path)).toEqual(bytes)
+  expect(identity(path)).not.toBe(command[7])
+})
+
+test.each(["parent", "helper", "EOF"] as const)(
+  "%s 중단 시 승인한 단계까지만 반영하고 중간본을 남긴다",
+  async (source) => {
+    for (const step of ["ready", "prepared", "detached", "published"]) {
+      const { path, stage, held, command } = fixture(true)
+      await run(
+        command,
+        async (read, send, stop) => {
+          const ready = await read()
+          expect(ready).toMatch(/^READY /)
+          if (step !== "ready") {
+            send("DATA\n")
+            send(bytes)
+            expect(await read()).toBe("PREPARED")
+          }
+          if (step === "detached" || step === "published") {
+            send("GO\n")
+            expect(await read()).toBe("DETACHED")
+          }
+          if (step === "published") {
+            send("GO\n")
+            expect(await read()).toBe(ready.replace("READY", "PUBLISHED"))
+          }
+          stop()
+          if (source === "EOF") expect(await read()).toBe("ERROR io")
+        },
+        source === "EOF" ? 1 : source,
+      )
+      if (step === "detached") expect(existsSync(path)).toBe(false)
+      else expect(readFileSync(path)).toEqual(step === "published" ? bytes : original)
+      if (step === "published") expect(existsSync(stage)).toBe(false)
+      else expect(readFileSync(stage)).toEqual(step === "ready" ? Buffer.alloc(0) : bytes)
+      if (step === "detached" || step === "published") expect(readFileSync(held)).toEqual(original)
+      else expect(existsSync(held)).toBe(false)
+    }
+  },
+)
+
+test.each(["stage", "held", "target"])(
+  "%s 이름을 외부에서 선점해도 열거나 덮어쓰지 않는다",
+  async (name) => {
+    const { path, stage, held, command } = fixture(true)
+    const external = name === "target" ? path : name === "stage" ? stage : held
+    if (name === "stage") writeFileSync(external, "external", { flag: "wx" })
+    await run(
+      command,
+      async (read, send) => {
+        if (name !== "stage") {
+          expect(await read()).toMatch(/^READY /)
+          send("DATA\n")
+          send(bytes)
+          expect(await read()).toBe("PREPARED")
+          if (name === "target") {
+            send("GO\n")
+            expect(await read()).toBe("DETACHED")
+          }
+          writeFileSync(external, "external", { flag: "wx" })
+          send("GO\n")
+        }
+        expect(await read()).toBe("ERROR conflict")
+      },
+      1,
+    )
+    expect(readFileSync(external, "utf8")).toBe("external")
+    expect(readFileSync(name === "target" ? held : path)).toEqual(original)
+    if (name !== "stage") expect(readFileSync(stage)).toEqual(bytes)
+  },
+)
+
+test("분리 직후 추가된 하드링크가 보이면 새 이름을 게시하거나 잔여물을 정리하지 않는다", async () => {
+  const { path, stage, held, command } = fixture(true)
+  await run(
+    command,
+    async (read, send) => {
+      expect(await read()).toMatch(/^READY /)
+      send("DATA\n")
+      send(bytes)
+      expect(await read()).toBe("PREPARED")
+      send("GO\n")
+      expect(await read()).toBe("DETACHED")
+      linkSync(held, `${held}-alias`)
+      send("GO\n")
+      expect(await read()).toBe("ERROR unsupported")
+    },
+    1,
+  )
+  expect(existsSync(path)).toBe(false)
+  expect(readFileSync(`${held}-alias`)).toEqual(original)
+  expect(readFileSync(held)).toEqual(original)
+  expect(readFileSync(stage)).toEqual(bytes)
+})
+
+test("정체가 같은 부모라도 정션 경로는 따라가지 않는다", async () => {
+  const { root, parent, path, stage, command } = fixture(true)
+  const outside = join(base, randomUUID())
+  renameSync(parent, outside)
+  symlinkSync(outside, join(root, "안쪽"), "junction")
+  await run(
+    command,
+    async (read) => {
+      expect(await read()).toBe("ERROR unsupported")
+    },
+    1,
+  )
+  expect(readFileSync(join(outside, basename(path)))).toEqual(original)
+  expect(existsSync(join(outside, basename(stage)))).toBe(false)
+})
+
+test("같은 바이트의 대체 파일과 같은 정체의 다른 바이트를 각각 거절한다", async () => {
+  const { path, stage, command } = fixture(true)
+  writeFileSync(path, "edited")
+  await run(
+    command,
+    async (read) => {
+      expect(await read()).toBe("ERROR conflict")
+    },
+    1,
+  )
+  renameSync(path, `${path}-edited`)
+  writeFileSync(path, original)
+  await run(
+    command,
+    async (read) => {
+      expect(await read()).toBe("ERROR conflict")
+    },
+    1,
+  )
+  expect(existsSync(stage)).toBe(false)
+  expect(readFileSync(`${path}-edited`, "utf8")).toBe("edited")
+  expect(readFileSync(path)).toEqual(original)
+})
+
+test.each(["wrong hash", "early GO", "wrong DATA"])(
+  "%s 프로토콜 오류가 있으면 분리하지 않는다",
+  async (kind) => {
+    const { path, command, held } = fixture(true)
+    await run(
+      command,
+      async (read, send) => {
+        expect(await read()).toMatch(/^READY /)
+        if (kind === "wrong DATA") send("GO\n")
+        else if (kind === "early GO")
+          send(Buffer.concat([Buffer.from("DATA\n"), bytes, Buffer.from("GO\n")]))
+        else send(Buffer.concat([Buffer.from("DATA\n"), Buffer.alloc(bytes.length)]))
+        expect(await read()).toBe(kind === "wrong hash" ? "ERROR conflict" : "ERROR invalid")
+      },
+      1,
+    )
+    expect(readFileSync(path)).toEqual(original)
+    expect(existsSync(held)).toBe(false)
+  },
+)
+
+test("경로 별칭·장치·예약 이름과 잘못된 UTF-8을 거절한다", async () => {
+  const { path, stage, file, command } = fixture(true)
+  for (const relative of [
+    encode(`안쪽/${file.replace(".txt", ".TXT")}`),
+    encode("안쪽/CON.txt"),
+    encode("안쪽/../doc"),
+    encode("안쪽/.git/config"),
+    encode(`안쪽/${basename(stage)}`),
+    encode(`안쪽/${file}:data`),
+    encode("\ufeffdoc"),
+    "/w==",
+  ]) {
+    command[4] = relative
+    await run(
+      command,
+      async (read) => {
+        expect(await read()).toMatch(/^ERROR (denied|invalid)$/)
+      },
+      1,
+    )
+  }
+  expect(readFileSync(path)).toEqual(original)
+  expect(existsSync(stage)).toBe(false)
+})
+
+test("준비 핸들에 추가된 하드링크로 새 바이트가 노출되기 전에 중단한다", async () => {
+  const { path, stage, command } = fixture(true)
+  await run(
+    command,
+    async (read, send) => {
+      expect(await read()).toMatch(/^READY /)
+      linkSync(stage, `${stage}-alias`)
+      send(Buffer.concat([Buffer.from("DATA\n"), bytes]))
+      expect(await read()).toBe("ERROR unsupported")
+    },
+    1,
+  )
+  expect(readFileSync(`${stage}-alias`)).toEqual(Buffer.alloc(0))
+  expect(readFileSync(path)).toEqual(original)
+})
+
+test("분리 직전 상위 폴더가 다른 저장소가 되면 기존 이름을 유지한다", async () => {
+  const { path, parent, stage, held, command } = fixture(true)
+  await run(
+    command,
+    async (read, send) => {
+      expect(await read()).toMatch(/^READY /)
+      send("DATA\n")
+      send(bytes)
+      expect(await read()).toBe("PREPARED")
+      mkdirSync(join(parent, ".git"))
+      send("GO\n")
+      expect(await read()).toBe("ERROR conflict")
+    },
+    1,
+  )
+  expect(readFileSync(path)).toEqual(original)
+  expect(readFileSync(stage)).toEqual(bytes)
+  expect(existsSync(held)).toBe(false)
+})
+
+test.each(["ADS", "ACL", "readonly", "hardlink"])(
+  "%s 메타데이터를 잃을 수 있으면 준비 파일도 만들지 않는다",
+  async (kind) => {
+    const { path, stage, held, command } = fixture(true)
+    if (kind === "ADS") writeFileSync(`${path}:Zone.Identifier`, "zone")
+    if (kind === "ACL")
+      execFileSync(
+        join(process.env.SystemRoot as string, "System32", "icacls.exe"),
+        [path, "/inheritance:d"],
+        { cwd: base, windowsHide: true },
+      )
+    if (kind === "readonly") chmodSync(path, 0o444)
+    if (kind === "hardlink") linkSync(path, `${path}-alias`)
+    await run(
+      command,
+      async (read) => {
+        expect(await read()).toBe("ERROR unsupported")
+      },
+      1,
+    )
+    expect(readFileSync(path)).toEqual(original)
+    if (kind === "ADS") expect(readFileSync(`${path}:Zone.Identifier`, "utf8")).toBe("zone")
+    expect(existsSync(stage)).toBe(false)
+    expect(existsSync(held)).toBe(false)
+  },
+)
+
+test("삭제는 비어 있는 바이트와 구분하며 마지막 승인까지 분리본을 보존한다", async () => {
+  const { path, stage, held, command } = fixture(true)
+  command.splice(9, 2, "-", "0")
+  await run(command, async (read, send) => {
+    expect(await read()).toBe("READY -")
+    send("DATA\n")
+    expect(await read()).toBe("PREPARED")
+    send("GO\n")
+    expect(await read()).toBe("DETACHED")
+    send("GO\n")
+    expect(await read()).toBe("PUBLISHED -")
+    expect(existsSync(held)).toBe(true)
+    expect(existsSync(path)).toBe(false)
+    expect(existsSync(stage)).toBe(false)
+    send("GO\n")
+    expect(await read()).toBe("DONE")
+  })
+  expect(existsSync(held)).toBe(false)
+})
+
+test("중단 후 정확한 의도와 원본의 정체·내용을 확인한 분리본만 정리한다", async () => {
+  const { path, held, command } = fixture(true)
+  command[1] = "clean"
+  command.splice(9, 2, "-", "0")
+  await run(
+    command,
+    async (read) => {
+      expect(await read()).toBe("ERROR denied")
+    },
+    1,
+  )
+  renameSync(path, held)
+  command[4] = encode(`안쪽/${basename(held)}`)
+  const wrong = [...command]
+  wrong[2] = randomUUID()
+  await run(
+    wrong,
+    async (read) => {
+      expect(await read()).toBe("ERROR denied")
+    },
+    1,
+  )
+  writeFileSync(held, "edited")
+  await run(
+    command,
+    async (read) => {
+      expect(await read()).toBe("ERROR conflict")
+    },
+    1,
+  )
+  expect(readFileSync(held, "utf8")).toBe("edited")
+  writeFileSync(held, original)
+  await run(command, async (read, send) => {
+    expect(await read()).toBe("READY -")
+    send("DATA\n")
+    expect(await read()).toBe("PREPARED")
+    expect(existsSync(held)).toBe(true)
+    send("GO\n")
+    expect(await read()).toBe("DONE")
+  })
+  expect(existsSync(held)).toBe(false)
+})

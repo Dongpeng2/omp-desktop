@@ -1,0 +1,558 @@
+import { execFileSync } from "node:child_process"
+import { hash, randomUUID } from "node:crypto"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
+import { openDatabase } from "../database"
+import { DesktopError } from "../ipc"
+import { inspectRoot } from "../paths"
+import { Projects } from "../projects"
+import { captureIndex } from "./git-index"
+import { Objects, scan } from "./objects"
+import { type Context, type Manifest, saveRef, type Write } from "./records"
+import { publish } from "./writer"
+
+let suite: string
+let helper: Context["helper"]
+
+function setup() {
+  const dir = mkdtempSync(join(suite, "case-"))
+  const cwd = join(dir, "작업 폴더")
+  const data = join(dir, "private")
+  mkdirSync(cwd)
+  mkdirSync(data)
+  const db = openDatabase(data)
+  onTestFinished(() => db.close())
+  const projects = new Projects(db)
+  const { projectId, workspaceId } = projects.accept(projects.candidate(cwd).candidateId)
+  const sessionId = randomUUID()
+  db.prepare("INSERT INTO sessions VALUES (?,?)").run(sessionId, workspaceId)
+  const root = inspectRoot(cwd)
+  const objects = new Objects(data)
+  let permitted = true
+  const ctx: Context = {
+    db,
+    projectId,
+    workspaceId,
+    sessionId,
+    root,
+    repository: undefined,
+    objects,
+    helper,
+    generation: randomUUID(),
+    assertAccess() {
+      if (!permitted) throw new DesktopError("stale")
+    },
+  }
+  async function edit(relativePath: string, after: Buffer | null): Promise<Write> {
+    return {
+      actor: { kind: "editor-save", draftId: randomUUID(), revision: 1 },
+      relativePath,
+      parentIdentity: root.identity,
+      before: await objects.capture(root, relativePath),
+      after,
+      index: { git: false },
+    }
+  }
+  async function checkpoint(state: "ready" | "completed" = "ready") {
+    const runId = randomUUID()
+    const id = randomUUID()
+    db.prepare("INSERT INTO runs(id,sessionId,state,startedAt) VALUES(?,?,?,1)").run(
+      runId,
+      sessionId,
+      state === "ready" ? "running" : "completed",
+    )
+    const manifest: Manifest = {
+      version: 1,
+      id,
+      runId,
+      sessionId,
+      projectId,
+      workspaceId,
+      generation: ctx.generation,
+      rootIdentity: root.identity,
+      index: await captureIndex(root, ctx.repository, objects),
+      tree: await scan(root, objects),
+    }
+    db.prepare("INSERT INTO checkpoints VALUES(?,?,?,2,?)").run(
+      id,
+      runId,
+      state,
+      await saveRef(ctx, manifest),
+    )
+    return manifest
+  }
+  function git(...args: string[]) {
+    ctx.repository = root
+    execFileSync("C:\\Program Files\\Git\\cmd\\git.exe", args, {
+      cwd,
+      windowsHide: true,
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_ALLOW_PROTOCOL: "",
+      },
+    })
+  }
+  return {
+    ctx,
+    db,
+    cwd,
+    objects,
+    edit,
+    checkpoint,
+    git,
+    revoke: () => {
+      permitted = false
+    },
+  }
+}
+
+describe.runIf(process.platform === "win32" && process.arch === "x64")(
+  "R10 · 보호 원장 게시",
+  () => {
+    beforeAll(() => {
+      suite = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-writer-")))
+      const bin = join(suite, "도우미")
+      const sha256 = execFileSync(process.execPath, ["scripts/build-mutation.mjs", bin], {
+        encoding: "utf8",
+        windowsHide: true,
+      }).trim()
+      helper = { path: join(bin, "mutation.exe"), sha256 }
+    })
+    afterAll(() => rmSync(suite, { recursive: true, force: true }))
+
+    test("편집기 저장은 원본과 실제 게시 정체를 별도로 보존한다", async () => {
+      const { ctx, db, cwd, objects, edit } = setup()
+      const file = join(cwd, "한글.txt")
+      const before = Buffer.from("원본\r\n")
+      const after = Buffer.from([0, 255, 13, 10])
+      writeFileSync(file, before)
+      const write = await edit("한글.txt", after)
+      const [id] = await publish(ctx, [write])
+      const row = db.prepare("SELECT * FROM mutations").get()
+      const actual = await objects.capture(ctx.root, "한글.txt")
+      expect(readFileSync(file)).toEqual(after)
+      expect(row).toMatchObject({
+        id,
+        kind: "editor-save",
+        state: "completed",
+        intent: JSON.stringify(write.actor),
+        stagedName: `.omp-desktop-${id}.stage`,
+        detachedName: `.omp-desktop-${id}.held`,
+        stagedIdentity: actual.exists && actual.identity,
+      })
+      expect(await objects.get(hash("sha256", before))).toEqual(before)
+      const ref = async (key: string) =>
+        JSON.parse((await objects.get(String(row?.[key]))).toString())
+      expect(await ref("preRef")).toEqual(write.before)
+      expect(await ref("expectedRef")).toEqual({
+        exists: true,
+        size: 4,
+        sha256: hash("sha256", after),
+      })
+      expect(await ref("observedRef")).toEqual(actual)
+      expect(await ref("indexRef")).toEqual({ git: false })
+    })
+
+    test("AI는 현재 세대의 실행과 보호 범위에 묶이고 같은 도구 호출로 다시 쓸 수 없다", async () => {
+      const { ctx, db, cwd, edit, checkpoint } = setup()
+      const { id, runId } = await checkpoint()
+      const write = await edit("add", Buffer.alloc(0))
+      write.actor = {
+        kind: "ai-write",
+        checkpointId: id,
+        runId,
+        toolCallId: "tool",
+        callId: "call",
+        argsHash: hash("sha256", "args"),
+      }
+      await expect(publish({ ...ctx, generation: randomUUID() }, [write])).rejects.toBeInstanceOf(
+        DesktopError,
+      )
+      db.prepare("UPDATE runs SET state='interrupted'").run()
+      await expect(publish(ctx, [write])).rejects.toBeInstanceOf(DesktopError)
+      db.prepare("UPDATE runs SET state='running'").run()
+      expect(db.prepare("SELECT id FROM mutations").get()).toBeUndefined()
+      const [mutation] = await publish(ctx, [write])
+      expect(db.prepare("SELECT * FROM mutations").get()).toMatchObject({
+        id: mutation,
+        runId,
+        checkpointId: id,
+        generation: ctx.generation,
+        toolCallId: "tool",
+        state: "completed",
+        intent: JSON.stringify(write.actor),
+      })
+      const retry = await edit("add", Buffer.from("다른 내용"))
+      await expect(publish(ctx, [{ ...retry, actor: write.actor }])).rejects.toBeInstanceOf(
+        DesktopError,
+      )
+      expect(readFileSync(join(cwd, "add"))).toEqual(Buffer.alloc(0))
+    })
+
+    test("복원은 모든 대상을 순서대로 한 번만 적용하고 역복원은 이전 복원의 적용 경로만 허용한다", async () => {
+      const { ctx, db, cwd, edit, checkpoint } = setup()
+      const { id } = await checkpoint("completed")
+      const a = join(cwd, "a"),
+        b = join(cwd, "b")
+      writeFileSync(a, "기존")
+      const restoreId = randomUUID()
+      const source = { kind: "restore" as const, checkpointId: id, sourceId: id, restoreId }
+      const remove = await edit("a", null)
+      const create = await edit("b", Buffer.alloc(0))
+      remove.actor = { ...source, changeIds: [randomUUID()] }
+      create.actor = { ...source, changeIds: [randomUUID()] }
+      const ids = await publish(ctx, [remove, create])
+      expect(existsSync(a)).toBe(false)
+      expect(readFileSync(b)).toEqual(Buffer.alloc(0))
+      expect(db.prepare("SELECT * FROM mutations ORDER BY ordinal").all()).toMatchObject([
+        {
+          id: ids[0],
+          relativePath: "a",
+          ordinal: 0,
+          sourceId: id,
+          restoreId,
+          state: "completed",
+          stagedIdentity: null,
+        },
+        { id: ids[1], relativePath: "b", ordinal: 1, sourceId: id, restoreId, state: "completed" },
+      ])
+      expect(db.prepare("SELECT * FROM restoreItems ORDER BY relativePath").all()).toMatchObject([
+        {
+          restoreId,
+          relativePath: "a",
+          state: "applied",
+          preHash: hash("sha256", "기존"),
+          expectedHash: "absent",
+        },
+        {
+          restoreId,
+          relativePath: "b",
+          state: "applied",
+          preHash: "absent",
+          expectedHash: hash("sha256", ""),
+        },
+      ])
+      expect(db.prepare("SELECT state FROM restores WHERE id=?").get(restoreId)).toEqual({
+        state: "completed",
+      })
+      const putBack = await edit("a", Buffer.from("기존"))
+      await expect(publish(ctx, [{ ...putBack, actor: remove.actor }])).rejects.toBeInstanceOf(
+        DesktopError,
+      )
+      putBack.actor = {
+        kind: "restore-undo",
+        sourceId: restoreId,
+        checkpointId: id,
+        restoreId: randomUUID(),
+        changeIds: [randomUUID()],
+      }
+      await expect(publish(ctx, [{ ...putBack, relativePath: "other" }])).rejects.toBeInstanceOf(
+        DesktopError,
+      )
+      await publish(ctx, [putBack])
+      expect(readFileSync(a, "utf8")).toBe("기존")
+      expect(
+        db
+          .prepare("SELECT sourceId,kind,state FROM mutations WHERE restoreId=?")
+          .get(putBack.actor.restoreId),
+      ).toEqual({ sourceId: restoreId, kind: "restore-undo", state: "completed" })
+    })
+
+    test("두 번째 대상이 바뀌거나 변경이 없는 복원은 첫 대상 예약 전 전체를 거절한다", async () => {
+      const { ctx, db, cwd, edit, checkpoint } = setup()
+      const { id } = await checkpoint("completed")
+      const a = join(cwd, "a"),
+        b = join(cwd, "b")
+      writeFileSync(a, "첫째")
+      writeFileSync(b, "둘째")
+      const source = {
+        kind: "restore" as const,
+        checkpointId: id,
+        sourceId: id,
+        restoreId: randomUUID(),
+      }
+      const first = await edit("a", Buffer.from("변경"))
+      first.actor = { ...source, changeIds: [randomUUID()] }
+      const second = await edit("b", Buffer.from("다른 값"))
+      second.actor = { ...source, changeIds: [randomUUID()] }
+      writeFileSync(b, "외부")
+      await expect(publish(ctx, [first, second])).rejects.toBeInstanceOf(DesktopError)
+      writeFileSync(b, "둘째")
+      await expect(
+        publish(ctx, [first, { ...second, after: Buffer.from("둘째") }]),
+      ).rejects.toBeInstanceOf(DesktopError)
+      expect(db.prepare("SELECT id FROM restores").get()).toBeUndefined()
+      expect(db.prepare("SELECT id FROM mutations").get()).toBeUndefined()
+      expect(readFileSync(a, "utf8")).toBe("첫째")
+      expect(readFileSync(b, "utf8")).toBe("둘째")
+    })
+
+    test("도우미가 준비한 뒤 원본 보관 바이트가 손상되면 분리도 완료 처리도 하지 않는다", async () => {
+      const { ctx, db, cwd, objects, edit } = setup()
+      const path = join(cwd, "original")
+      writeFileSync(path, "old")
+      const write = await edit("original", Buffer.from("new"))
+      let damaged = false
+      ctx.assertAccess = () => {
+        if (!damaged && db.prepare("SELECT 1 FROM mutations WHERE state='ready'").get()) {
+          damaged = true
+          writeFileSync(join(objects.directory, hash("sha256", "old")), "bad")
+        }
+      }
+      await expect(publish(ctx, [write])).rejects.toBeInstanceOf(DesktopError)
+      expect(damaged).toBe(true)
+      expect(readFileSync(path, "utf8")).toBe("old")
+      const row = db.prepare("SELECT * FROM mutations").get()
+      expect(row).toMatchObject({
+        state: "ready",
+        observedRef: null,
+        stagedIdentity: expect.any(String),
+      })
+      expect(readFileSync(join(cwd, String(row?.stagedName)), "utf8")).toBe("new")
+      expect(existsSync(join(cwd, String(row?.detachedName)))).toBe(false)
+    })
+
+    test("원본 분리 후 권한 철회는 나머지 예약을 남기고 대소문자 별칭도 잠근다", async () => {
+      const { ctx, db, cwd, edit, checkpoint, revoke } = setup()
+      const { id } = await checkpoint("completed")
+      const restoreId = randomUUID()
+      const writes: Write[] = []
+      for (const name of ["a", "b", "c"]) {
+        writeFileSync(join(cwd, name), "old")
+        const write = await edit(name, Buffer.from("new"))
+        write.actor = {
+          kind: "restore",
+          checkpointId: id,
+          sourceId: id,
+          restoreId,
+          changeIds: [randomUUID()],
+        }
+        writes.push(write)
+      }
+      const access = ctx.assertAccess
+      await expect(
+        publish(
+          {
+            ...ctx,
+            assertAccess() {
+              if (db.prepare("SELECT 1 FROM mutations WHERE ordinal=1 AND state='prepared'").get())
+                revoke()
+              access()
+            },
+          },
+          writes,
+        ),
+      ).rejects.toMatchObject({ code: "stale" })
+      expect(db.prepare("SELECT state FROM restores").get()).toEqual({ state: "pending" })
+      expect(db.prepare("SELECT state FROM restoreItems ORDER BY relativePath").all()).toEqual([
+        { state: "applied" },
+        { state: "pending" },
+        { state: "pending" },
+      ])
+      const rows = db.prepare("SELECT * FROM mutations ORDER BY ordinal").all()
+      expect(rows).toMatchObject([
+        { state: "completed" },
+        { state: "prepared", observedRef: null },
+        { state: "pending", stagedIdentity: null },
+      ])
+      expect(readFileSync(join(cwd, "a"), "utf8")).toBe("new")
+      expect(existsSync(join(cwd, "b"))).toBe(false)
+      expect(readFileSync(join(cwd, String(rows[1]?.detachedName)), "utf8")).toBe("old")
+      expect(readFileSync(join(cwd, String(rows[1]?.stagedName)), "utf8")).toBe("new")
+      expect(readFileSync(join(cwd, "c"), "utf8")).toBe("old")
+      const current = {
+        ...ctx,
+        generation: randomUUID(),
+        assertAccess() {
+          if (!db.isOpen) throw new DesktopError("stale")
+        },
+      }
+      await expect(
+        publish(current, [await edit("B", Buffer.from("unrelated"))]),
+      ).rejects.toBeInstanceOf(DesktopError)
+      expect(existsSync(join(cwd, "b"))).toBe(false)
+      const undo = await edit("a", Buffer.from("old"))
+      undo.actor = {
+        kind: "restore-undo",
+        checkpointId: id,
+        sourceId: restoreId,
+        restoreId: randomUUID(),
+        changeIds: [randomUUID()],
+      }
+      await publish(current, [undo])
+      expect(readFileSync(join(cwd, "a"), "utf8")).toBe("old")
+      expect(existsSync(join(cwd, "b"))).toBe(false)
+    })
+
+    test("부분 스테이징은 유지하고 준비 중 인덱스가 잠기면 원본을 분리하지 않는다", async () => {
+      const { ctx, db, cwd, objects, edit, git } = setup()
+      git("init", "-q")
+      const file = join(cwd, "target"),
+        idx = join(cwd, ".git", "index")
+      writeFileSync(file, "staged")
+      git("add", "target")
+      writeFileSync(file, "external")
+      const bytes = readFileSync(idx)
+      const index = await captureIndex(ctx.root, ctx.repository, objects)
+      await publish(ctx, [{ ...(await edit("target", Buffer.from("saved"))), index }])
+      expect(readFileSync(idx)).toEqual(bytes)
+      expect(readFileSync(file, "utf8")).toBe("saved")
+      ctx.assertAccess = () => {
+        if (
+          db.prepare("SELECT 1 FROM mutations WHERE state='ready'").get() &&
+          !existsSync(`${idx}.lock`)
+        )
+          writeFileSync(`${idx}.lock`, "busy")
+      }
+      await expect(
+        publish(ctx, [{ ...(await edit("target", Buffer.from("blocked"))), index }]),
+      ).rejects.toMatchObject({ code: "conflict" })
+      expect(readFileSync(`${idx}.lock`, "utf8")).toBe("busy")
+      expect(readFileSync(idx)).toEqual(bytes)
+      expect(readFileSync(file, "utf8")).toBe("saved")
+    })
+
+    test("등록된 서브모듈의 빈 폴더도 편집기로 수정하지 않는다", async () => {
+      const { ctx, db, cwd, objects, edit, git } = setup()
+      git("init", "-q")
+      git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`)
+      const sub = join(cwd, "sub")
+      mkdirSync(sub)
+      const index = await captureIndex(ctx.root, ctx.repository, objects)
+      const write = await edit("sub/file", Buffer.from("user"))
+      write.index = index
+      write.parentIdentity = inspectRoot(sub).identity
+      await expect(publish(ctx, [write])).rejects.toBeInstanceOf(DesktopError)
+      expect(db.prepare("SELECT id FROM mutations").get()).toBeUndefined()
+      expect(existsSync(join(sub, "file"))).toBe(false)
+    })
+
+    test("역복원은 앞 원장의 출처와 직전 보관본까지 일치해야 시작한다", async () => {
+      const { ctx, db, cwd, objects, edit, checkpoint } = setup()
+      const { id } = await checkpoint("completed")
+      const file = join(cwd, "target")
+      writeFileSync(file, "old")
+      const restore = await edit("target", Buffer.from("new"))
+      const restoreId = randomUUID()
+      restore.actor = {
+        kind: "restore",
+        checkpointId: id,
+        sourceId: id,
+        restoreId,
+        changeIds: [randomUUID()],
+      }
+      await publish(ctx, [restore])
+      const undo = await edit("target", Buffer.from("old"))
+      undo.actor = {
+        kind: "restore-undo",
+        checkpointId: id,
+        sourceId: restoreId,
+        restoreId: randomUUID(),
+        changeIds: [randomUUID()],
+      }
+      db.prepare("UPDATE mutations SET intent=? WHERE restoreId=?").run(
+        JSON.stringify({ ...restore.actor, sourceId: randomUUID() }),
+        restoreId,
+      )
+      await expect(publish(ctx, [undo])).rejects.toBeInstanceOf(DesktopError)
+      db.prepare("UPDATE mutations SET intent=? WHERE restoreId=?").run(
+        JSON.stringify(restore.actor),
+        restoreId,
+      )
+      writeFileSync(join(objects.directory, hash("sha256", "old")), "bad")
+      await expect(publish(ctx, [undo])).rejects.toBeInstanceOf(DesktopError)
+      expect(db.prepare("SELECT id FROM restores").all()).toEqual([{ id: restoreId }])
+      expect(readFileSync(file, "utf8")).toBe("new")
+    })
+
+    test("체크포인트에 없던 외부 파일은 AI가 덮지 못하고 이 실행이 생성한 파일만 이어서 고친다", async () => {
+      const { ctx, db, cwd, edit, checkpoint } = setup()
+      const { id, runId } = await checkpoint()
+      const file = join(cwd, "late")
+      writeFileSync(file, "external")
+      function ai(): Write["actor"] {
+        return {
+          kind: "ai-write",
+          checkpointId: id,
+          runId,
+          toolCallId: randomUUID(),
+          callId: randomUUID(),
+          argsHash: hash("sha256", "args"),
+        }
+      }
+      await expect(
+        publish(ctx, [{ ...(await edit("late", Buffer.from("bad"))), actor: ai() }]),
+      ).rejects.toBeInstanceOf(DesktopError)
+      expect(readFileSync(file, "utf8")).toBe("external")
+      expect(db.prepare("SELECT * FROM mutations").get()).toBeUndefined()
+      await publish(ctx, [{ ...(await edit("mine", Buffer.from("first"))), actor: ai() }])
+      await publish(ctx, [{ ...(await edit("mine", Buffer.from("second"))), actor: ai() }])
+      expect(readFileSync(join(cwd, "mine"), "utf8")).toBe("second")
+    })
+
+    test("게시 직후 제3자가 만든 같은 예약 이름은 삭제하거나 정상 완료로 간주하지 않는다", async () => {
+      const { ctx, db, cwd, edit } = setup()
+      const file = join(cwd, "target")
+      writeFileSync(file, "old")
+      let foreign: string | undefined
+      ctx.assertAccess = () => {
+        const published = db
+          .prepare("SELECT stagedName FROM mutations WHERE state='published'")
+          .get()
+        if (!foreign && published) {
+          foreign = join(cwd, String(published.stagedName))
+          writeFileSync(foreign, "foreign", { flag: "wx" })
+        }
+      }
+      await expect(publish(ctx, [await edit("target", Buffer.from("new"))])).rejects.toBeInstanceOf(
+        DesktopError,
+      )
+      expect(readFileSync(file, "utf8")).toBe("new")
+      expect(foreign && readFileSync(foreign, "utf8")).toBe("foreign")
+      expect(db.prepare("SELECT state,observedRef FROM mutations").get()).toEqual({
+        state: "published",
+        observedRef: null,
+      })
+    })
+
+    test("예약 뒤 실행 기준이 손상되면 도우미 게시로 넘어가지 않는다", async () => {
+      const { ctx, db, cwd, objects, edit, checkpoint } = setup()
+      const file = join(cwd, "target")
+      writeFileSync(file, "old")
+      const { id, runId } = await checkpoint()
+      const write = await edit("target", Buffer.from("new"))
+      write.actor = {
+        kind: "ai-write",
+        checkpointId: id,
+        runId,
+        toolCallId: "tool",
+        callId: "call",
+        argsHash: hash("sha256", "args"),
+      }
+      const point = db.prepare("SELECT sourceRef FROM checkpoints WHERE id=?").get(id)
+      let changed = false
+      ctx.assertAccess = () => {
+        if (!changed && db.prepare("SELECT 1 FROM mutations WHERE state='pending'").get()) {
+          changed = true
+          writeFileSync(join(objects.directory, String(point?.sourceRef)), "bad")
+        }
+      }
+      await expect(publish(ctx, [write])).rejects.toBeInstanceOf(DesktopError)
+      expect(changed).toBe(true)
+      expect(readFileSync(file, "utf8")).toBe("old")
+      expect(db.prepare("SELECT observedRef FROM mutations").get()).toEqual({ observedRef: null })
+    })
+  },
+)
