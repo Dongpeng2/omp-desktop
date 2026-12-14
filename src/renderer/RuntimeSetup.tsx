@@ -1,4 +1,5 @@
 import { useState } from "react"
+import Markdown, { type Components } from "react-markdown"
 import type { ErrorCode } from "../shared/ipc"
 import type { Offer, RuntimeStatus } from "../shared/runtime-api"
 
@@ -50,6 +51,75 @@ const recovery: Record<ErrorCode, [string, string]> = {
   cancelled: ["취소했습니다.", "Cancelled."],
 }
 
+function focus(node: HTMLElement | null) {
+  node?.focus()
+}
+
+const noteComponents: Components = {
+  a: ({ children }) => <>{children}</>,
+  img: ({ alt }) => <>{alt}</>,
+  h1: "h4",
+  h2: "h4",
+  h3: "h5",
+  h4: "h5",
+  h5: "h5",
+  h6: "h5",
+}
+
+function ReleaseNotes({ notes, ko }: { notes: string; ko: boolean }) {
+  const [view, setView] = useState<"summary" | "all" | "source">("summary")
+  const limit = 240
+  const long = notes.length > limit
+  const summary = long && view === "summary"
+  // 링크 같은 인라인 문법을 중간에서 자르지 않는다.
+  const end = summary ? notes.indexOf("\n", limit) : -1
+  return (
+    <div className="grid min-w-0 gap-1">
+      <div className="actions justify-between">
+        <h3 className="font-semibold">{ko ? "변경 사항" : "Release notes"}</h3>
+        {notes && (
+          <div className="actions">
+            {long && (
+              <button
+                type="button"
+                aria-expanded={view !== "summary"}
+                onClick={() => setView(view === "summary" ? "all" : "summary")}
+              >
+                {view === "summary" ? (ko ? "전체 보기" : "Show all") : ko ? "접기" : "Show less"}
+              </button>
+            )}
+            <button type="button" onClick={() => setView(view === "source" ? "all" : "source")}>
+              {view === "source"
+                ? ko
+                  ? "읽기 보기"
+                  : "Formatted view"
+                : ko
+                  ? "원문 보기"
+                  : "View source"}
+            </button>
+          </div>
+        )}
+      </div>
+      {!notes ? (
+        <p className="hint">
+          {ko ? "공개된 변경 사항이 없습니다." : "No release notes available."}
+        </p>
+      ) : view === "source" ? (
+        <pre className="hint select-text whitespace-pre-wrap">{notes}</pre>
+      ) : (
+        <div
+          className="hint grid select-text gap-1 [&_h4]:font-semibold [&_h5]:font-medium [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:whitespace-pre-wrap [&_ul]:list-disc [&_ul]:pl-5"
+          data-summary={summary}
+        >
+          <Markdown skipHtml components={noteComponents}>
+            {end >= 0 ? `${notes.slice(0, end)}…` : notes}
+          </Markdown>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function RuntimeSetup({
   ko,
   status,
@@ -70,7 +140,11 @@ export function RuntimeSetup({
     upgrade: ko ? "업데이트" : "Update",
   }
   type Step = keyof typeof steps
-  const [progress, setProgress] = useState<{ step: Step; code?: ErrorCode }>()
+  const [progress, setProgress] = useState<{
+    step: Step
+    code?: ErrorCode
+    target?: Pick<Offer, "version" | "path">
+  }>()
   const [preview, setPreview] = useState<{
     offer: Offer
     current: RuntimeStatus["current"]
@@ -80,8 +154,14 @@ export function RuntimeSetup({
   const updating = offer?.target === "update"
   const replacing = updating && current?.source === "existing"
   const action = updating ? "upgrade" : "install"
+  const reviewing = !!offer && !preview?.noUpdate
   const pending = state === "checking" || (progress && !progress.code)
   const failed = progress?.code && progress.code !== "cancelled"
+  const cancelled = progress?.code === "cancelled" && progress.step
+  const connectionError = state === "profile" || state === "failed" || state === "incompatible"
+  const verification = ko
+    ? "시스템 확인 창에서 승인한 뒤 다운로드하고 서명, 무결성, RPC-UI 연결을 검사합니다."
+    : "After system confirmation, Desktop downloads OMP and checks the signature, integrity and RPC-UI connection."
   const source = {
     existing: ko ? "기존 설치본" : "Existing installation",
     managed: ko ? "관리형 설치본" : "Managed installation",
@@ -93,11 +173,12 @@ export function RuntimeSetup({
       { ok: true; data: Offer | RuntimeStatus } | { ok: false; error: { code: ErrorCode } }
     >,
   ) {
-    setProgress({ step })
+    const target = step === "install" || step === "upgrade" ? offer : undefined
+    setProgress({ step, target })
     setPreview(undefined)
     const result = await request.catch(() => null)
     if (!result?.ok) {
-      setProgress({ step, code: result?.error.code ?? "disconnected" })
+      setProgress({ step, target, code: result?.error.code ?? "disconnected" })
       return
     }
     setProgress(undefined)
@@ -114,6 +195,20 @@ export function RuntimeSetup({
       }
       setPreview({ offer: result.data, current, noUpdate })
     } else onStatus(result.data)
+  }
+
+  function connect(candidateId: string) {
+    return (
+      <button
+        type="button"
+        disabled={pending}
+        aria-describedby={candidateId}
+        className="secondary"
+        onClick={() => run("select", api.select({ candidateId }))}
+      >
+        {steps.select}
+      </button>
+    )
   }
 
   const states = {
@@ -133,88 +228,137 @@ export function RuntimeSetup({
     management:
       current?.management === "noModels"
         ? ko
-          ? "관리 전용 · 기본 모델을 확인할 수 없습니다. 제공자·모델에서 구성을 확인하고 다시 연결하세요. 대화를 전송하지 않습니다."
-          : "Management only. No available model. Check Providers & models and reconnect. Chat is disabled."
+          ? "관리 전용 · 기본 모델을 확인할 수 없습니다."
+          : "Management only. No available model."
         : ko
-          ? "관리 전용 · 기본 연결을 시작하지 못했습니다. 제공자·모델에서 구성을 확인하고 다시 연결하세요. 대화를 전송하지 않습니다."
-          : "Management only. Normal startup failed. Check Providers & models and reconnect. Chat is disabled.",
+          ? "관리 전용 · 기본 연결을 시작하지 못했습니다."
+          : "Management only. Normal startup failed.",
   }
   return (
-    <div className="grid min-w-0 gap-2 text-sm wrap-anywhere break-keep">
-      {current && (
-        <div>
-          <h2>
-            {ko ? "현재 선택" : "Current selection"}: {source[current.source]} · OMP{" "}
-            {current.version}
-          </h2>
-          <code className="select-text text-(--muted)">{current.path}</code>
+    <div className="grid min-w-0 gap-4 wrap-anywhere break-keep">
+      {current ? (
+        <section className="grid gap-2">
+          <div id={current.candidateId} className="grid gap-1">
+            <h2>
+              {ko ? "현재 선택" : "Current selection"}: {source[current.source]} · OMP{" "}
+              {current.version}
+            </h2>
+            <p
+              role="status"
+              className={state === "ready" ? "text-(--success)" : "text-(--warning)"}
+            >
+              {states[state]}
+              {state === "ready" && ` · RPC-UI v${current.protocol}`}
+            </p>
+            <code className="select-text text-(--muted)">{current.path}</code>
+          </div>
+          {state === "management" && (
+            <div className="actions justify-between">
+              <p className="hint flex-[1_1_260px]">
+                {ko
+                  ? "대화를 전송하지 않습니다. 제공자·모델에서 구성을 확인하고 다시 연결하세요."
+                  : "Chat is disabled. Check Providers & models and reconnect."}
+              </p>
+              {!reviewing && connect(current.candidateId)}
+            </div>
+          )}
+        </section>
+      ) : !reviewing && (!progress || cancelled) ? (
+        <p
+          role={connectionError ? "alert" : "status"}
+          className={connectionError ? "feedback" : ""}
+        >
+          {states[state]}
+        </p>
+      ) : null}
+      {progress && (
+        <div className="grid gap-1">
+          <p role={failed ? "alert" : "status"} className="feedback">
+            {cancelled !== "select" && (
+              <strong className={progress.code ? "" : "text-(--accent)"}>
+                {steps[progress.step]}
+                {progress.code ? ": " : "…"}
+              </strong>
+            )}
+            {progress.code && recovery[progress.code][ko ? 0 : 1]}
+            {cancelled &&
+              current &&
+              (ko ? " 현재 선택을 유지합니다." : " Your selection is unchanged.")}
+          </p>
+          {progress.target && !cancelled && (
+            <>
+              <h2>
+                {ko ? "대상" : "Target"}: OMP {progress.target.version}
+              </h2>
+              <code className="select-text">{progress.target.path}</code>
+              {!failed && <p className="hint">{verification}</p>}
+            </>
+          )}
         </div>
       )}
-      <p role="status">
-        {states[state]}
-        {state === "ready" && current && ` · RPC-UI v${current.protocol}`}
-      </p>
       {offer && preview?.noUpdate && (
         <p role="status">
           {ko ? "새 버전이 없습니다. 최신 배포 버전" : "No newer version available. Latest release"}
           : OMP {offer.version}
         </p>
       )}
-      {(!offer || preview?.noUpdate) && (
+      {!reviewing && (
         <>
-          <ul>
+          <ul className="divide-y divide-(--line) empty:hidden">
             {status.candidates.map(({ candidateId, path, version, source: origin }) =>
-              state === "ready" && current?.candidateId === candidateId ? null : (
-                <li
-                  className="flex flex-wrap items-center gap-2 border-t border-(--line) py-2"
-                  key={candidateId}
-                >
-                  <div id={candidateId} className="min-w-0 flex-auto">
-                    <p>
+              current?.candidateId === candidateId ? null : (
+                <li className="actions justify-between py-2" key={candidateId}>
+                  <div id={candidateId} className="grid min-w-0 flex-[1_1_288px] gap-1">
+                    <h2>
                       {source[origin]}
                       {version && ` · OMP ${version}`}
-                    </p>
-                    <code className="select-text text-(--muted)">{path}</code>
-                    <p className={`text-[13px] ${version ? "text-(--muted)" : "text-(--warning)"}`}>
+                    </h2>
+                    <p className={version ? "hint" : "text-(--warning)"}>
                       {version
                         ? ko
-                          ? "RPC-UI 호환성 미확인"
-                          : "RPC-UI compatibility not checked"
+                          ? "서명·버전 확인됨 · RPC-UI 호환성 미확인"
+                          : "Signature and version verified · RPC-UI compatibility not checked"
                         : ko
                           ? "서명 또는 버전 미확인 · 선택 불가"
                           : "Signature or version not verified · unavailable"}
                     </p>
+                    <code className="select-text text-(--muted)">{path}</code>
                   </div>
-                  {version && (
-                    <button
-                      type="button"
-                      disabled={pending}
-                      aria-describedby={candidateId}
-                      className="border border-(--muted)"
-                      onClick={() => run("select", api.select({ candidateId }))}
-                    >
-                      {steps.select}
-                    </button>
-                  )}
+                  {version && connect(candidateId)}
                 </li>
               ),
             )}
           </ul>
-          <fieldset disabled={pending} className="flex flex-wrap gap-1">
-            <button type="button" onClick={() => run("select", api.select({}))}>
-              {ko ? "다른 설치본 선택" : "Choose another installation"}
-            </button>
-            <button type="button" onClick={() => run("inspect", api.inspect())}>
+          <fieldset disabled={pending} className="actions min-w-0 border-t border-(--line) pt-4">
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => run("inspect", api.inspect())}
+            >
               {steps.inspect}
             </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => run("select", api.select({}))}
+            >
+              {ko ? "다른 설치본 선택" : "Choose another installation"}
+            </button>
             {current && (
-              <button type="button" onClick={() => run("update", api.check({ target: "update" }))}>
+              <button
+                type="button"
+                className="secondary"
+                ref={cancelled === "upgrade" ? focus : undefined}
+                onClick={() => run("update", api.check({ target: "update" }))}
+              >
                 {steps.update}
               </button>
             )}
             {current?.source !== "managed" && (
               <button
                 type="button"
+                className={state === "missing" ? "primary" : "secondary"}
+                ref={cancelled === "install" ? focus : undefined}
                 onClick={() => run("managed", api.check({ target: "managed" }))}
               >
                 {steps.managed}
@@ -223,18 +367,9 @@ export function RuntimeSetup({
           </fieldset>
         </>
       )}
-      {progress && (
-        <p
-          role={failed ? "alert" : "status"}
-          className={failed ? "text-(--error)" : "text-(--muted)"}
-        >
-          {steps[progress.step]}
-          {progress.code ? `: ${recovery[progress.code][ko ? 0 : 1]}` : "…"}
-        </p>
-      )}
-      {offer && !preview?.noUpdate && (
-        <section className="grid min-w-0 gap-2 border-t border-(--line) pt-3">
-          <h2 aria-live="polite">
+      {offer && reviewing && (
+        <section className="grid min-w-0 gap-2 border-t border-(--line) pt-4">
+          <h2 ref={focus} tabIndex={-1}>
             {updating
               ? ko
                 ? "업데이트 대상"
@@ -245,16 +380,10 @@ export function RuntimeSetup({
             : {replacing ? source.existing : source.managed} · OMP {offer.version}
           </h2>
           <code className="select-text">{offer.path}</code>
-          <p className="text-[13px] text-(--muted)">
+          <p className="hint select-text">
             GitHub Releases · can1357/oh-my-pi · {offer.size.toLocaleString(ko ? "ko-KR" : "en-US")}{" "}
             {ko ? "바이트" : "bytes"}
           </p>
-          <div>
-            <h3>{ko ? "변경 사항" : "Release notes"}</h3>
-            <p className="max-h-32 select-text overflow-auto whitespace-pre-wrap text-[13px] text-(--muted)">
-              {offer.notes || (ko ? "공개된 변경 사항이 없습니다." : "No release notes available.")}
-            </p>
-          </div>
           <p>
             {replacing
               ? ko
@@ -265,18 +394,25 @@ export function RuntimeSetup({
                 : "Installs separately without replacing existing installations or settings."}
           </p>
           <p className="text-(--warning)">
-            {ko
-              ? "호환성 미검증 · 시스템 확인 창에서 승인한 뒤 다운로드하고 서명, 무결성, RPC-UI 연결을 검사합니다."
-              : "Compatibility unverified. After system confirmation, Desktop downloads OMP and checks the signature, integrity and RPC-UI connection."}
+            {ko ? "호환성 미검증 · " : "Compatibility unverified. "}
+            {verification}
           </p>
-          <div className="flex flex-wrap justify-end gap-2">
-            <button type="button" onClick={() => setPreview(undefined)}>
+          <ReleaseNotes notes={offer.notes} ko={ko} />
+          <div className="actions justify-end pt-2">
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setPreview(undefined)
+                setProgress({ step: action, code: "cancelled" })
+              }}
+            >
               {ko ? "취소" : "Cancel"}
             </button>
             <button
               type="button"
               disabled={pending}
-              className="border border-(--accent) bg-(--selected) text-(--accent)"
+              className="primary"
               onClick={() => run(action, api.install({ releaseId: offer.releaseId }))}
             >
               {steps[action]}

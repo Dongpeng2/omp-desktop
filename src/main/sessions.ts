@@ -9,6 +9,7 @@ import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Rpc, RpcError } from "./omp/rpc"
 import type { Projects } from "./projects"
+import { promptPath } from "./prompt-path"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
 import { Worktrees } from "./worktrees"
@@ -101,7 +102,14 @@ export class Sessions {
               : ko
                 ? "남아 있는 Worktree를 확인하고 연결할까요?"
                 : "Trust and reconnect this Worktree?",
-            `${project.displayPath}\n→ ${target}\n${branch} · ${oid}\n\n${ko ? "체크아웃 필터, OMP 설정과 명령이 사용자 권한으로 실행될 수 있습니다. 접근은 새 폴더에 한정되지 않습니다." : "Checkout filters, OMP settings and commands can run as you. Access is not limited to the new folder."}`,
+            [
+              `${ko ? "원본 경로" : "Source path"}:\n${promptPath(project.displayPath)}`,
+              `${ko ? "대상 경로" : "Target path"}:\n${promptPath(target)}`,
+              `${ko ? "브랜치" : "Branch"}: ${branch}\n${ko ? "시작 커밋" : "Starting commit"}: ${oid}`,
+              ko
+                ? "체크아웃 필터, OMP 설정과 명령이 사용자 권한으로 실행될 수 있습니다. 접근은 새 폴더에 한정되지 않습니다."
+                : "Checkout filters, OMP settings and commands can run as you. Access is not limited to the new folder.",
+            ].join("\n\n"),
             creating
               ? ko
                 ? "신뢰하고 만들기"
@@ -269,7 +277,14 @@ export class Sessions {
         this.win,
         ko,
         ko ? "휴지통에서 이 항목을 영구 삭제할까요?" : "Permanently remove this entry from Trash?",
-        `${session.title || (ko ? "새 세션" : "New session")}\n${path}\n${e.sessionId}\n\n${ko ? "Desktop 색인에서만 제거하며 되돌릴 수 없습니다. OMP 원본·프로젝트 파일·Worktree와 체크포인트는 유지합니다." : "Only the Desktop index entry is removed. This cannot be undone. The OMP original, project files, Worktree and checkpoints remain."}`,
+        [
+          `${ko ? "세션 이름" : "Session name"}: ${session.title || (ko ? "새 세션" : "New session")}`,
+          `${ko ? "작업 경로" : "Workspace path"}:\n${promptPath(path)}`,
+          `${ko ? "세션 ID" : "Session ID"}: ${e.sessionId}`,
+          ko
+            ? "Desktop 색인에서만 제거하며 되돌릴 수 없습니다. OMP 원본·프로젝트 파일·Worktree와 체크포인트는 유지합니다."
+            : "Only the Desktop index entry is removed. This cannot be undone. The OMP original, project files, Worktree and checkpoints remain.",
+        ].join("\n\n"),
         ko ? "영구 삭제" : "Delete permanently",
       )
       await this.runtime.observe((rpc) =>

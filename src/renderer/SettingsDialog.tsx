@@ -1,0 +1,118 @@
+import { Activity, Boxes, Keyboard, Package, Search, SlidersHorizontal } from "lucide-react"
+import { type ReactNode, useRef, useState } from "react"
+import { Close, Modal } from "./Palette"
+import { actionNames } from "./Preferences"
+
+export function categoryNames(ko: boolean) {
+  return {
+    settings: ko ? "일반" : "General",
+    shortcuts: ko ? "단축키" : "Shortcuts",
+    runtime: ko ? "OMP 준비" : "Set up OMP",
+    catalog: ko ? "제공자·모델" : "Providers & models",
+    diagnostics: ko ? "진단 센터" : "Diagnostics",
+  }
+}
+export type SettingsPage = keyof ReturnType<typeof categoryNames>
+
+export function SettingsDialog({
+  ko,
+  page,
+  onSelect,
+  onClose,
+  children,
+}: {
+  ko: boolean
+  page: SettingsPage
+  onSelect: (page: SettingsPage) => void
+  onClose: () => void
+  children: ReactNode
+}) {
+  const [search, setSearch] = useState("")
+  const nav = useRef<HTMLElement>(null)
+  const title = ko ? "설정" : "Settings"
+  const label = ko ? "설정 검색" : "Search settings"
+  const categories = categoryNames(ko)
+  const query = search.trim().toLowerCase()
+  const items = [
+    [
+      "settings",
+      SlidersHorizontal,
+      ko
+        ? "언어 외관 테마 설정 파일 내보내기 가져오기"
+        : "Language appearance theme settings file export import",
+    ],
+    ["shortcuts", Keyboard, Object.values(actionNames(ko)).join(" ")],
+    ["runtime", Package, ko ? "설치 연결 업데이트 버전" : "Installation connection update version"],
+    ["catalog", Boxes, ko ? "인증 로그인" : "Credentials login"],
+    ["diagnostics", Activity, ko ? "보고서 오류" : "Report errors"],
+  ] as const
+  const matches = items.filter(([id, , words]) =>
+    `${categories[id]} ${words}`.toLowerCase().includes(query),
+  )
+  return (
+    <Modal title={title} onClose={onClose} className="settings">
+      <aside className="settings-side">
+        <div className="settings-title">{title}</div>
+        <div className="settings-search">
+          <Search aria-hidden="true" />
+          <input
+            type="search"
+            aria-label={label}
+            placeholder={label}
+            spellCheck={false}
+            autoComplete="off"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return
+              const first = nav.current?.querySelector("button")
+              if (event.key === "ArrowDown") first?.focus()
+              if (event.key === "Enter" && first) {
+                event.preventDefault()
+                first.focus()
+                first.click()
+              }
+            }}
+          />
+        </div>
+        <nav aria-label={ko ? "설정 분류" : "Settings categories"} ref={nav}>
+          {matches.map(([id, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={page === id ? "page" : undefined}
+              data-group-start={!query && (id === "runtime" || id === "diagnostics")}
+              onClick={() => {
+                setSearch("")
+                onSelect(id)
+              }}
+            >
+              <Icon aria-hidden="true" />
+              {categories[id]}
+            </button>
+          ))}
+          {!matches.length && (
+            <p role="status" className="hint">
+              {ko ? "일치하는 설정이 없습니다." : "No matching settings."}
+            </p>
+          )}
+        </nav>
+      </aside>
+      <section className="settings-page" aria-labelledby="settings-heading">
+        <header>
+          <h1 id="settings-heading">{categories[page]}</h1>
+          <Close ko={ko} onClose={onClose} />
+        </header>
+        <section
+          className="settings-content"
+          key={page}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: 검색·선택기는 방향키를 직접 쓰므로 긴 읽기 전용 목록의 스크롤 영역도 키보드로 진입해야 한다.
+          tabIndex={0}
+          aria-label={ko ? "설정 내용" : "Settings content"}
+        >
+          {children}
+        </section>
+      </section>
+    </Modal>
+  )
+}

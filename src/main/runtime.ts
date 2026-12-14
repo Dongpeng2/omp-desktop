@@ -24,6 +24,7 @@ import {
 } from "./omp/install"
 import { readProfile } from "./omp/profile"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
+import { promptPath } from "./prompt-path"
 import type { Sessions } from "./sessions"
 
 type Candidate = RuntimeStatus["candidates"][number]
@@ -149,7 +150,7 @@ export class Runtime {
           this.win,
           ko,
           ko ? "이 설치본으로 OMP에 연결할까요?" : "Connect using this installation?",
-          `OMP ${exe.version}\n${exe.path}\n\n${ko ? "기존 OMP 설정과 인증을 사용합니다." : "Uses your existing OMP configuration and credentials."}`,
+          `OMP ${exe.version}\n\n${ko ? "대상 경로" : "Target path"}:\n${promptPath(exe.path)}\n\n${ko ? "기존 OMP 설정과 인증을 사용합니다." : "Uses your existing OMP configuration and credentials."}`,
           ko ? "연결" : "Connect",
         )
         await this.release()
@@ -407,7 +408,12 @@ export class Runtime {
       this.win,
       ko,
       `OMP ${action}`,
-      `can1357/oh-my-pi · GitHub Releases\n${previous?.version ?? "—"} → ${release.version}\n${offer.path}\nSHA-256: ${release.sha256}`,
+      [
+        `${ko ? "출처" : "Source"}: can1357/oh-my-pi · GitHub Releases`,
+        `${ko ? "버전" : "Version"}: ${previous?.version ?? "—"} → ${release.version}`,
+        `${ko ? "대상 경로" : "Target path"}:\n${promptPath(offer.path)}`,
+        `SHA-256: ${release.sha256}`,
+      ].join("\n\n"),
       action,
     )
     if (!this.db || this.win.isDestroyed()) throw new DesktopError("denied")

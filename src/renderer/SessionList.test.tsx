@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, expect, test, vi } from "vitest"
+import type { ErrorCode } from "../shared/ipc"
 import type { Edit, Session } from "../shared/session"
 import { SessionList } from "./SessionList"
 
@@ -25,7 +26,7 @@ const session: Session = {
 
 function list(items: Session[], ko = true) {
   const open = vi.fn<(s: Session) => void>()
-  const edit = vi.fn<(e: Edit) => void>()
+  const edit = vi.fn<(e: Edit) => Promise<ErrorCode | undefined>>().mockResolvedValue(undefined)
   const props = { items, ko, open, edit, selectedId: session.sessionId, pending: false }
   const { rerender } = render(<SessionList {...props} />)
   return {
@@ -137,6 +138,42 @@ test("R03-AC5 이름 편집은 한글 조합 Enter와 취소를 무시하고 확
   expect(screen.getByRole("button", { name: "새 이름", current: true })).toBeTruthy()
 })
 
+test("R03-AC5 저장할 수 없는 긴 이름은 이전 제목과 편집값을 유지하고 같은 자리에서 수정한다", async () => {
+  const { user, edit } = list([session])
+  await user.click(screen.getByRole("button", { name: `${session.title} 메뉴` }))
+  await user.click(screen.getByRole("menuitem", { name: "이름 변경" }))
+  const input = screen.getByRole("textbox", { name: "세션 이름" })
+  edit.mockResolvedValueOnce("invalid")
+  const tooLong = "한".repeat(150)
+  fireEvent.change(input, { target: { value: tooLong } })
+  await user.click(screen.getByRole("button", { name: "저장" }))
+  expect(edit).toHaveBeenCalledExactlyOnceWith({ ...entry, title: tooLong, action: "rename" })
+  expect(screen.getByRole("button", { name: session.title, current: true })).toBeTruthy()
+  expect(screen.getByDisplayValue(tooLong)).toBe(document.activeElement)
+  expect(screen.getByRole("alert").textContent).toContain("짧게")
+  expect(screen.getByRole("textbox", { description: /짧게/ })).toBe(input)
+  const title = "새 이름"
+  fireEvent.change(input, { target: { value: title } })
+  expect(screen.queryByRole("alert")).toBeNull()
+  await user.keyboard("{Enter}")
+  expect(edit).toHaveBeenLastCalledWith({ ...entry, title, action: "rename" })
+  expect(screen.queryByRole("textbox")).toBeNull()
+})
+
+test("R03-AC5 저장 오류와 편집값은 다른 세션으로 이동할 때 남지 않는다", async () => {
+  const next = { ...session, title: "다른 작업", sessionId: crypto.randomUUID() }
+  const { user, edit, open } = list([session, next])
+  edit.mockResolvedValueOnce("busy")
+  await user.click(screen.getByRole("button", { name: `${session.title} 메뉴` }))
+  await user.click(screen.getByRole("menuitem", { name: "이름 변경" }))
+  await user.keyboard("변경 시도{Enter}")
+  expect(screen.getByRole("alert").textContent).toContain("점유")
+  await user.click(screen.getByRole("button", { name: next.title }))
+  expect(open).toHaveBeenCalledExactlyOnceWith(next)
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.queryByRole("textbox")).toBeNull()
+})
+
 test("R03-AC6 보관함 세션은 열기 대신 같은 ID와 최신 버전으로 복원하거나 삭제한다", async () => {
   const { user, edit, update, open } = list([session])
   const menu = `${session.title} 메뉴`
@@ -164,7 +201,9 @@ test("R03-AC6 메뉴를 열고 작업이 시작되면 실행·승인·답변 대
   await user.click(screen.getByRole("button", { name: `${session.title} menu` }))
   for (const state of ["running", "approval", "question"] as const) {
     update({ items: [{ ...session, state }] })
-    await user.click(screen.getByRole("menuitem", { name: "Archive" }))
+    await user.click(
+      screen.getByRole("menuitem", { name: "Archive", description: /session is idle/ }),
+    )
     expect(edit).not.toHaveBeenCalled()
     await user.click(screen.getByRole("menuitem", { name: "Delete" }))
     expect(edit).not.toHaveBeenCalled()

@@ -2,6 +2,7 @@ import {
   Bot,
   FileStack,
   FolderOpen,
+  GitBranch,
   GitCompare,
   PanelLeft,
   PanelRight,
@@ -15,23 +16,26 @@ import type { ErrorCode } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import { Catalog } from "./Catalog"
-import { Close, Modal, Palette } from "./Palette"
+import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
-import { actionNames, binding, Preferences } from "./Preferences"
+import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
 import { ProjectList, ProjectPermission, useProjects } from "./ProjectControls"
 import { Report } from "./Report"
 import { RuntimeSetup } from "./RuntimeSetup"
 import { SessionList, sessionTitle } from "./SessionList"
 import { Folders, NewSession, SessionView } from "./SessionView"
+import { categoryNames, SettingsDialog, type SettingsPage } from "./SettingsDialog"
 import { useSessions } from "./useSessions"
 
 export function Workspace({
   settings,
   ko,
+  readOnly,
   onChange,
   onTransfer,
 }: {
   settings: Settings
+  readOnly: boolean
   onTransfer: (
     action: "import" | "export",
   ) => Promise<ErrorCode | "applied" | "unchanged" | "exported">
@@ -39,15 +43,13 @@ export function Workspace({
   onChange: (patch: Partial<Settings>) => void
 }) {
   const { layout, shortcuts } = settings
-  const [modal, setModal] = useState<
-    "palette" | "settings" | "runtime" | "catalog" | "diagnostics" | null
-  >(null)
+  const [modal, setModal] = useState<"palette" | SettingsPage | null>(null)
   const projectState = useProjects(ko)
   const { current, selection } = projectState
   const sessions = useSessions(ko, projectState)
   const view = sessions.active
   const newTask = ko ? "새 작업" : "New task"
-  const catalog = ko ? "제공자·모델" : "Providers & models"
+  const { runtime: setup, catalog, diagnostics } = categoryNames(ko)
   const sessionGroups = Map.groupBy(sessions.items, (item) => item.projectId)
   const known = new Map(selection.projects.map((project) => [project.projectId, project.name]))
   const detached = sessions.items.filter((item) => !known.has(item.projectId))
@@ -69,8 +71,13 @@ export function Workspace({
       })
       .catch(() => setRuntime({ state: "failed", candidates: [] }))
   }, [])
-  const setup = ko ? "OMP 준비" : "Set up OMP"
-  const diagnostics = ko ? "진단 센터" : "Diagnostics"
+  const preferenceWarning = readOnly && (
+    <p role="alert" className="persistence-warning">
+      {ko
+        ? "설정을 저장할 수 없습니다. 원본은 유지됩니다. 설정 파일과 쓰기 권한을 확인한 뒤 다시 시작하세요."
+        : "Settings cannot be saved. The original is preserved. Check the file and write permissions, then restart."}
+    </p>
+  )
   const storageWarning = selection.storageReadOnly && (
     <p role="alert" className="max-w-prose break-keep text-sm text-(--warning)">
       {ko
@@ -85,7 +92,7 @@ export function Workspace({
         ? "OMP 관리 전용"
         : "OMP management only"
       : runtime.current
-        ? `OMP ${runtime.current.version} · RPC-UI v${runtime.current.protocol}`
+        ? `${ko ? "OMP 연결됨" : "OMP connected"} · v${runtime.current.version}`
         : runtime.state === "checking"
           ? ko
             ? "OMP 확인 중"
@@ -93,6 +100,8 @@ export function Workspace({
           : ko
             ? "OMP 연결 안 됨"
             : "OMP disconnected"
+  const branch = sessions.status?.git.branch
+  const path = view?.workspace.displayPath ?? current?.displayPath
   const [transfer, setTransfer] = useState<Awaited<ReturnType<typeof onTransfer>> | "pending">()
   const close = () => {
     setModal(null)
@@ -136,21 +145,19 @@ export function Workspace({
       id: "changes",
       name: ko ? "변경 사항" : "Changes",
       icon: GitCompare,
-      hint: ko ? "저장소를 열면 변경 사항을 볼 수 있습니다." : "Open a repository to see changes.",
+      hint: ko ? "표시할 변경 내역이 없습니다." : "No changes to display.",
     },
     {
       id: "files",
       name: ko ? "파일" : "Files",
       icon: FileStack,
-      hint: ko ? "프로젝트를 열면 파일을 탐색할 수 있습니다." : "Open a project to browse files.",
+      hint: ko ? "표시할 파일 목록이 없습니다." : "No file list to display.",
     },
     {
       id: "agents",
       name: ko ? "에이전트" : "Agents",
       icon: Bot,
-      hint: ko
-        ? "세션을 선택하면 해당 세션의 에이전트가 표시됩니다."
-        : "Select a session to see its agents.",
+      hint: ko ? "표시할 에이전트가 없습니다." : "No agents to display.",
     },
   ] as const
   const active = tabs.find((tab) => tab.id === layout.tab) ?? tabs[0]
@@ -163,6 +170,7 @@ export function Workspace({
       type="button"
       aria-label={names[id]}
       title={`${names[id]} (${shortcuts[id]})`}
+      className="icon-button"
       aria-pressed={pressed}
       onClick={actions[id]}
     >
@@ -187,22 +195,35 @@ export function Workspace({
       {(selection.projects.length > 0 || detached.length > 0 || sessions.folder !== "active") && (
         <Folders ko={ko} sessions={sessions} />
       )}
-      <h2>{projects}</h2>
-      <ProjectList ko={ko} projects={{ ...projectState, pending: sessions.pending }}>
-        {(item) => <SessionList {...sessionList} items={sessionGroups.get(item.projectId) ?? []} />}
-      </ProjectList>
-      {detached.length > 0 && (
-        <>
-          <h2>{ko ? "연결이 끊긴 폴더" : "Disconnected folders"}</h2>
-          <SessionList {...sessionList} items={detached} />
-        </>
-      )}
-      {sessions.folder !== "active" && !sessions.items.length && (
-        <p>{ko ? "표시할 세션이 없습니다." : "No matching sessions."}</p>
-      )}
+      <div className="project-tree">
+        {!sessions.items.length &&
+          !sessions.pending &&
+          (sessions.query.trim() || sessions.folder !== "active") && (
+            <p role="status" className="hint">
+              {sessions.query.trim()
+                ? ko
+                  ? "일치하는 세션이 없습니다."
+                  : "No matching sessions."
+                : ko
+                  ? "표시할 세션이 없습니다."
+                  : "No sessions here."}
+            </p>
+          )}
+        <ProjectList ko={ko} projects={{ ...projectState, pending: sessions.pending }}>
+          {(item) => (
+            <SessionList {...sessionList} items={sessionGroups.get(item.projectId) ?? []} />
+          )}
+        </ProjectList>
+        {detached.length > 0 && (
+          <>
+            <h2>{ko ? "연결이 끊긴 폴더" : "Disconnected folders"}</h2>
+            <SessionList {...sessionList} items={detached} />
+          </>
+        )}
+      </div>
       <button
         type="button"
-        className="mt-auto"
+        className="sidebar-settings"
         aria-label={names.settings}
         onClick={actions.settings}
       >
@@ -255,9 +276,7 @@ export function Workspace({
         <h2>{names.terminal}</h2>
         <Close ko={ko} onClose={actions.terminal} />
       </div>
-      <p>
-        {ko ? "터미널을 시작하려면 프로젝트를 먼저 여세요." : "Open a project to start a terminal."}
-      </p>
+      <p>{ko ? "열린 터미널이 없습니다." : "No open terminals."}</p>
     </section>
   )
   return (
@@ -268,15 +287,13 @@ export function Workspace({
           OMP Desktop
         </div>
         {toggle("sidebar", layout.left, PanelLeft)}
-        <div
-          className="flex-1 min-w-0 truncate"
-          title={view?.workspace.displayPath ?? current?.displayPath}
-        >
-          {current?.name}
+        <div className="workspace-location" title={path}>
           {current && (
-            <span className="ml-3 text-(--muted)">
-              {sessions.status?.git.branch ?? view?.workspace.displayPath ?? current.displayPath}
-            </span>
+            <>
+              <bdi className="truncate">{current.name}</bdi>
+              {branch && <GitBranch aria-hidden="true" />}
+              <bdi className="truncate">{branch ?? path}</bdi>
+            </>
           )}
         </div>
         {toggle("terminal", layout.terminal, SquareTerminal)}
@@ -292,7 +309,11 @@ export function Workspace({
       >
         <main className={view ? "session-view" : "conversation"}>
           <div className="session-notice">
-            {sessions.warning && !sessions.pending && <p role="alert">{sessions.warning}</p>}
+            {(!modal || modal === "palette") && preferenceWarning}
+            {view && projectState.error && <p role="alert">{projectState.error}</p>}
+            {(view || !current?.trusted) && sessions.warning && !sessions.pending && (
+              <p role="alert">{sessions.warning}</p>
+            )}
             {sessions.pending && !projectState.pending && (
               <p role="status">{ko ? "세션 확인 중…" : "Checking session…"}</p>
             )}
@@ -301,10 +322,12 @@ export function Workspace({
             <SessionView key={view.generation} ko={ko} active={view} />
           ) : (
             <div className={current ? "welcome project-home" : "welcome"}>
-              <FolderOpen strokeWidth={1.4} />
               <h1>
-                {current?.name ??
-                  (ko ? "프로젝트를 열어 시작하세요" : "Open a project to get started")}
+                <FolderOpen aria-hidden="true" />
+                <bdi>
+                  {current?.name ??
+                    (ko ? "프로젝트를 열어 시작하세요" : "Open a project to get started")}
+                </bdi>
               </h1>
               {current ? (
                 <>
@@ -312,6 +335,11 @@ export function Workspace({
                     ko={ko}
                     projects={{ ...projectState, pending: sessions.pending }}
                   />
+                  {projectState.error && (
+                    <p role="alert" className="feedback">
+                      {projectState.error}
+                    </p>
+                  )}
                   {current.trusted && (
                     <NewSession
                       key={current.projectId}
@@ -329,23 +357,26 @@ export function Workspace({
                     : "Choose a folder and verify your OMP connection."}
                 </p>
               )}
-              <div className="flex gap-3 justify-center flex-wrap">
+              <div className="actions welcome-actions">
                 {!current && (
                   <button
                     type="button"
                     onClick={projectState.open}
+                    className="primary"
                     disabled={projectState.pending || selection.storageReadOnly}
                   >
                     {open}
                   </button>
                 )}
-                <button type="button" onClick={() => setModal("runtime")}>
-                  {setup}
-                </button>
+                {(!current || runtime.state !== "ready") && (
+                  <button type="button" className="secondary" onClick={() => setModal("runtime")}>
+                    {setup}
+                  </button>
+                )}
               </div>
               {storageWarning}
-              {projectState.error && (
-                <p role="alert" className="text-(--error)">
+              {!current && projectState.error && (
+                <p role="alert" className="feedback">
                   {projectState.error}
                 </p>
               )}
@@ -354,17 +385,24 @@ export function Workspace({
         </main>
       </Panels>
       <footer className="statusbar">
-        <button type="button" onClick={() => setModal("runtime")}>
-          <span
-            className="dot"
-            style={{ color: runtime.state === "ready" ? "var(--success)" : undefined }}
-          />
+        <button
+          type="button"
+          onClick={() => setModal("runtime")}
+          title={runtime.current ? `${setup} · RPC-UI v${runtime.current.protocol}` : setup}
+        >
+          <span className="dot" data-state={runtime.state} />
           {runtimeLabel}
         </button>
         <button type="button" onClick={actions.terminal}>
           <SquareTerminal />
           {names.terminal}
         </button>
+        {branch && (
+          <span title={branch}>
+            <GitBranch />
+            <bdi className="truncate">{branch}</bdi>
+          </span>
+        )}
       </footer>
       {modal === "palette" && (
         <Palette
@@ -397,37 +435,14 @@ export function Workspace({
         />
       )}
       {modal && modal !== "palette" && (
-        <Modal title={names.settings} onClose={close} className="settings">
-          <div className="flex justify-between items-center mb-4">
-            <h1>{names.settings}</h1>
-            <Close ko={ko} onClose={close} />
-          </div>
-          <div className="flex flex-wrap mb-3 gap-1 border-b border-(--line) pb-2">
-            <button type="button" aria-pressed={modal === "settings"} onClick={actions.settings}>
-              {ko ? "일반" : "General"}
-            </button>
-            <button
-              type="button"
-              aria-pressed={modal === "runtime"}
-              onClick={() => setModal("runtime")}
-            >
-              {setup}
-            </button>
-            <button
-              type="button"
-              aria-pressed={modal === "catalog"}
-              onClick={() => setModal("catalog")}
-            >
-              {catalog}
-            </button>
-            <button
-              type="button"
-              aria-pressed={modal === "diagnostics"}
-              onClick={() => setModal("diagnostics")}
-            >
-              {diagnostics}
-            </button>
-          </div>
+        <SettingsDialog ko={ko} page={modal} onSelect={setModal} onClose={close}>
+          {preferenceWarning}
+          {(modal === "settings" || modal === "shortcuts") && (
+            <p className="hint setting-scope">
+              {ko ? "모든 프로젝트에 적용됩니다." : "Applies to all projects."}
+            </p>
+          )}
+          {modal === "shortcuts" && <Shortcuts ko={ko} settings={settings} onChange={onChange} />}
           {modal === "runtime" &&
             (storageWarning || <RuntimeSetup ko={ko} status={runtime} onStatus={setRuntime} />)}
           {modal === "catalog" && (storageWarning || <Catalog ko={ko} />)}
@@ -435,31 +450,42 @@ export function Workspace({
           {modal === "settings" && (
             <>
               <Preferences ko={ko} settings={settings} onChange={onChange} />
-              <div className="mt-4 border-t border-(--line) pt-3 text-sm">
-                {(["export", "import"] as const).map((action) => (
-                  <button
-                    key={action}
-                    type="button"
-                    disabled={transfer === "pending"}
-                    onClick={async () => {
-                      setTransfer("pending")
-                      setTransfer(await onTransfer(action))
-                    }}
-                  >
-                    {action === "export"
-                      ? ko
-                        ? "설정 내보내기"
-                        : "Export settings"
-                      : ko
-                        ? "설정 가져오기"
-                        : "Import settings"}
-                  </button>
-                ))}
+              <section className="settings-files">
+                <h2>{ko ? "설정 파일" : "Settings file"}</h2>
+                <p className="hint">
+                  {ko
+                    ? "인증 정보, 프로젝트 신뢰, 대화와 초안은 포함되지 않습니다."
+                    : "Excludes credentials, project trust, conversations and drafts."}
+                </p>
+                <div className="actions">
+                  {(["export", "import"] as const).map((action) => (
+                    <button
+                      key={action}
+                      type="button"
+                      className="secondary"
+                      disabled={readOnly || transfer === "pending"}
+                      onClick={async () => {
+                        setTransfer("pending")
+                        setTransfer(await onTransfer(action))
+                      }}
+                    >
+                      {action === "export"
+                        ? ko
+                          ? "설정 내보내기"
+                          : "Export settings"
+                        : ko
+                          ? "설정 가져오기"
+                          : "Import settings"}
+                    </button>
+                  ))}
+                </div>
                 {transfer &&
                   (transfer in feedback ? (
-                    <p role="status">{feedback[transfer as keyof typeof feedback]}</p>
+                    <p role="status" className="feedback">
+                      {feedback[transfer as keyof typeof feedback]}
+                    </p>
                   ) : (
-                    <p role="alert" className="text-(--error)">
+                    <p role="alert" className="feedback">
                       {transfer === "invalid"
                         ? ko
                           ? "올바른 설정 파일을 선택하세요."
@@ -469,10 +495,10 @@ export function Workspace({
                           : "Check for file changes, choose a new filename and verify permissions."}
                     </p>
                   ))}
-              </div>
+              </section>
             </>
           )}
-        </Modal>
+        </SettingsDialog>
       )}
     </>
   )

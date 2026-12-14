@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { promptPath } from "../../src/main/prompt-path"
 import { button, connect, dialogs } from "./actions"
 import { expect, expectedRuntime, test } from "./environment"
 
@@ -56,7 +57,9 @@ test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하
   await button(page, "만들고 시작").click()
   await expect(page.getByRole("main")).toContainText("미등록 Worktree")
   const detail = await app.evaluate(() => String(Reflect.get(globalThis, "confirmation")))
-  for (const value of [workspace, "topic/one", oid, "필터"]) expect(detail).toContain(value)
+  const source = promptPath(workspace)
+  expect(source.replaceAll("\n", "")).toBe(workspace)
+  expect(detail).toContain(`원본 경로:\n${source}\n\n`)
   expect(git("worktree", "list", "--porcelain")).toContain("refs/heads/topic/one")
   await expect(button(page, "새 세션 메뉴")).toHaveCount(0)
   execute("DROP TRIGGER interrupt")
@@ -73,6 +76,17 @@ test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하
     .filter((row) => row.startsWith("worktree "))
   expect(rows).toHaveLength(2)
   const dir = rows[1]?.slice(9).replaceAll("/", "\\") ?? ""
+  const target = promptPath(dir)
+  expect(target.replaceAll("\n", "")).toBe(dir)
+  const reconnect = await app.evaluate(() => String(Reflect.get(globalThis, "confirmation")))
+  for (const prompt of [detail, reconnect]) {
+    expect(prompt.split("\n\n")).toEqual([
+      `원본 경로:\n${source}`,
+      `대상 경로:\n${target}`,
+      `브랜치: topic/one\n시작 커밋: ${oid}`,
+      expect.stringContaining("필터"),
+    ])
+  }
   await expect(page.getByRole("main")).toContainText(dir)
   expect(await readFile(join(dir, "hello.txt"), "utf8")).toBe("initial")
   expect(await readFile(file, "utf8")).toBe("local")

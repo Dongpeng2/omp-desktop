@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useEffect, useEffectEvent, useId, useRef, use
 import type { ErrorCode } from "../shared/ipc"
 import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Selection } from "../shared/runtime-api"
+import "./project.css"
 
 export interface ProjectControls {
   selection: Selection
@@ -126,8 +127,22 @@ export function ProjectList({
 }: Props & { children?: (item: Project) => ReactNode }) {
   const { selection, pending, select } = projects
   const disabled = pending || selection.storageReadOnly
+  const add = ko ? "폴더 추가" : "Add folder"
   return (
     <>
+      <div className="flex items-center justify-between">
+        <h2 className="hint px-2.5">{ko ? "프로젝트" : "Projects"}</h2>
+        <button
+          type="button"
+          className="icon-button"
+          onClick={projects.open}
+          disabled={disabled}
+          aria-label={add}
+          title={add}
+        >
+          <FolderPlus />
+        </button>
+      </div>
       {selection.projects.map((item) => {
         const active = item.projectId === selection.selectedProjectId
         return (
@@ -136,16 +151,14 @@ export function ProjectList({
               type="button"
               title={item.displayPath}
               aria-current={active}
-              className={active ? "bg-(--selected) text-(--accent)" : undefined}
+              className="project-row"
               disabled={disabled}
               onClick={() => select(item.projectId)}
             >
               {active ? <FolderOpen /> : <Folder />}
               <bdi className="truncate">{item.name}</bdi>
               {!item.trusted && (
-                <span className="ml-auto shrink-0 text-[13px] text-(--warning)">
-                  {ko ? "신뢰 필요" : "Trust required"}
-                </span>
+                <span className="project-trust">{ko ? "신뢰 필요" : "Trust required"}</span>
               )}
             </button>
             {children?.(item)}
@@ -155,10 +168,6 @@ export function ProjectList({
       {!pending && !selection.projects.length && (
         <p>{ko ? "열린 프로젝트가 없습니다." : "No open projects."}</p>
       )}
-      <button type="button" onClick={projects.open} disabled={disabled}>
-        <FolderPlus />
-        {ko ? "폴더 추가" : "Add folder"}
-      </button>
     </>
   )
 }
@@ -170,18 +179,18 @@ export function ProjectPermission({ ko, projects }: Props) {
   const disabled = pending || selection.storageReadOnly
   const label = ko ? "프로젝트 권한" : "Project permissions"
   return (
-    <div className="grid min-w-0 max-w-full gap-2 wrap-anywhere">
-      <bdi className="select-text">{current.displayPath}</bdi>
+    <div className="grid min-w-0 w-full gap-2 wrap-anywhere">
+      <bdi className="hint select-text">{current.displayPath}</bdi>
       {current.trusted ? (
         <>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex flex-wrap items-center gap-2 min-w-0">
-              {label}
+          <div className="actions project-access mt-2">
+            <label className="actions min-w-0">
+              <span className="font-semibold">{label}</span>
               <select
                 aria-label={label}
                 aria-describedby={guidance}
                 disabled={disabled}
-                className="min-w-0 max-w-full rounded-lg border border-(--muted) bg-(--input) px-2 py-1.5"
+                className="min-w-0 max-w-full"
                 value={current.mode}
                 onChange={(event) => permission(event.currentTarget.value as ApprovalMode)}
               >
@@ -201,14 +210,14 @@ export function ProjectPermission({ ko, projects }: Props) {
               {ko ? "신뢰 철회" : "Revoke trust"}
             </button>
           </div>
-          <div id={guidance} className="grid gap-1 text-[13px] text-(--muted)">
+          <div id={guidance} className="hint grid gap-1">
             <p role="status">
               {modeConfirmed &&
                 (ko
                   ? "변경한 모드로 연결을 확인했습니다. "
                   : "Connection verified with the new mode. ")}
               {ko ? "다음 OMP 연결부터 적용: " : "On the next OMP connection: "}
-              <code className="select-text">--approval-mode {current.mode}</code>
+              <code className="select-text">{current.mode}</code>
             </p>
             <span className="text-(--warning)">
               {ko
@@ -218,7 +227,7 @@ export function ProjectPermission({ ko, projects }: Props) {
           </div>
         </>
       ) : (
-        <p>
+        <p className="text-(--warning)">
           {ko
             ? "프로젝트를 다시 선택해 폴더를 신뢰하세요."
             : "Select the project again to trust this folder."}

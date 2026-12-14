@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { ArrowDownToLine, ArrowUpToLine } from "lucide-react"
+import { ArrowDownToLine, ArrowUpToLine, Wrench } from "lucide-react"
 import {
   memo,
   type ReactNode,
@@ -122,6 +122,7 @@ const Turn = memo(function Turn({
     <article className={role} aria-label={label} aria-busy={streaming}>
       <header>
         {role === "assistant" && <span className="mark" aria-hidden="true" />}
+        {role === "tool" && <Wrench aria-hidden="true" />}
         {label}
         {stopped && <span className="stopped">{ko ? "중단됨" : "Stopped"}</span>}
         {streaming && <span className="streaming">{ko ? "응답 중" : "Streaming"}</span>}
@@ -131,6 +132,12 @@ const Turn = memo(function Turn({
           <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>
             {text}
           </Markdown>
+        ) : role === "tool" && !text ? (
+          ko ? (
+            "저장된 이력에서는 결과 내용을 표시하지 않습니다."
+          ) : (
+            "Output is not shown in saved history."
+          )
         ) : (
           text
         )}
@@ -205,13 +212,20 @@ function Transcript({ ko, messages, stream }: Props) {
         <div className="timeline-jumps">
           <button
             type="button"
+            className="icon-button"
             aria-label={start}
             title={start}
             onClick={() => list.scrollToOffset(0)}
           >
             <ArrowUpToLine />
           </button>
-          <button type="button" aria-label={end} title={end} onClick={() => list.scrollToEnd()}>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={end}
+            title={end}
+            onClick={() => list.scrollToEnd()}
+          >
             <ArrowDownToLine />
           </button>
         </div>

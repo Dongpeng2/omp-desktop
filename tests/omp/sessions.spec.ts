@@ -1,7 +1,12 @@
+import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
+import { once } from "node:events"
+import { existsSync } from "node:fs"
 import { readdir, readFile, rename } from "node:fs/promises"
 import { join } from "node:path"
+import type { ElectronApplication } from "playwright"
 import { Rpc } from "../../src/main/omp/rpc"
+import { promptPath } from "../../src/main/prompt-path"
 import { button, connect, dialogs } from "./actions"
 import { expect, expectedRuntime, test } from "./environment"
 
@@ -58,11 +63,28 @@ test("R03-AC1·5·6·7·9 실제 빈 원본 생성, 이름·고정, 재개·복�
     if (data.includes('"type":"session"') && data.includes("한글 작업")) originals.push({ f, data })
   }
   expect(originals).toHaveLength(1)
+  const sessionId = await page.evaluate(async () => {
+    const reply = await window.desktop.session.list({ folder: "deleted", query: "한글 작업" })
+    if (!reply.ok || !reply.data[0]) throw Error("Missing entry in Trash")
+    return reply.data[0].sessionId
+  })
+  const shown = promptPath(workspace)
+  expect(shown.replaceAll("\n", "")).toBe(workspace)
   await dialogs(app, workspace, false)
   await choose("한글 작업", "영구 삭제")
   await expect
     .poll(() => app.evaluate(() => Reflect.get(globalThis, "confirmation")))
     .toContain("색인")
+  const detail = await app.evaluate(() => String(Reflect.get(globalThis, "confirmation")))
+  expect(detail.split("\n\n")).toEqual([
+    "세션 이름: 한글 작업",
+    `작업 경로:\n${shown}`,
+    `세션 ID: ${sessionId}`,
+    expect.stringContaining("Desktop 색인에서만"),
+  ])
+  for (const kept of ["OMP 원본", "프로젝트 파일", "Worktree", "체크포인트"]) {
+    expect(detail).toContain(kept)
+  }
   await expect(nav()).toContainText("한글 작업")
   await dialogs(app, workspace)
   await choose("한글 작업", "영구 삭제")
@@ -78,57 +100,6 @@ test("R03-AC5·7 동명 원본의 점유·제목 초과·누락 시 다른 대�
 }) => {
   test.setTimeout(180000)
   const app = await launch("ko", ompEnv)
-  const page = await connect(app, workspace)
-  const nav = page.getByRole("navigation")
-  const list = () =>
-    page.evaluate(async () => {
-      const reply = await window.desktop.session.list({ folder: "active", query: "" })
-      if (!reply.ok) throw Error(reply.error.code)
-      return reply.data
-    })
-  const main = page.getByRole("main")
-  await button(page, "Local 세션 시작").click()
-  await expect(main).toContainText("vllm/alpha")
-  const first = (await list())[0]
-  if (!first) throw Error("No session")
-  const renameFirst = async (name: string) => {
-    await button(page, "새 세션 메뉴").first().click()
-    await page.getByRole("menuitem", { name: "이름 변경" }).click()
-    await page.getByRole("textbox", { name: "세션 이름" }).fill(name)
-    await page.keyboard.press("Enter")
-  }
-  await renameFirst("한".repeat(150))
-  await expect(page.getByRole("alert")).toContainText("짧게")
-  await expect(main.getByRole("heading")).toHaveText("새 세션")
-  await button(page, "새 작업").click()
-  await button(page, "Local 세션 시작").click()
-  await expect(main).toContainText("vllm/alpha")
-  const second = (await list())[0]
-  if (!second) throw Error("No second session")
-  expect(second.sessionId).not.toBe(first.sessionId)
-  await renameFirst("두 번째")
-  await expect(main.getByRole("heading")).toHaveText("두 번째")
-  await expect(button(page, "새 세션 메뉴")).toHaveCount(1)
-  const current = await page.evaluate(async ({ projectId, workspaceId, sessionId }) => {
-    return await window.desktop.session.draft({
-      projectId,
-      workspaceId,
-      sessionId,
-      body: "보존할 입력",
-      revision: 0,
-    })
-  }, second)
-  expect(current.ok).toBe(true)
-  const originals = (await readdir(join(agent, "sessions"), { recursive: true })).filter((f) =>
-    f.endsWith(".jsonl"),
-  )
-  expect(originals).toHaveLength(2)
-  let path = ""
-  for (const file of originals) {
-    const candidate = join(agent, "sessions", file)
-    if (!(await readFile(candidate, "utf8")).includes("두 번째")) path = candidate
-  }
-  expect(path).not.toBe("")
   const env = await app.evaluate(() => {
     const allowed = [
       "SystemRoot",
@@ -154,15 +125,114 @@ test("R03-AC5·7 동명 원본의 점유·제목 초과·누락 시 다른 대�
     return Object.fromEntries(allowed.map((k) => [k, process.env[k]]))
   })
   const pathDir = ompEnv.PATH?.split(";")[0]
-  if (!pathDir) throw Error("No signed OMP")
-  const other = await Rpc.start(join(pathDir, "omp.exe"), workspace, "always-ask", () => {}, {
-    env: { ...env, ...ompEnv },
+  if (!pathDir || !ompEnv.OMP_DAEMON_DIR) throw Error("Missing isolated installation")
+  const exe = join(pathDir, "omp.exe")
+  // OMP는 데몬이 없으면 자기 프로세스의 점유만 보고한다. 두 실행본보다 먼저 전용 데몬을 연다.
+  const isolated = { ...env, ...ompEnv, OMP_DAEMON_IDLE_GRACE_MS: "180000" }
+  const daemon = spawn(exe, ["__omp_worker_daemon"], {
+    cwd: workspace,
+    env: isolated,
+    stdio: "ignore",
+    windowsHide: true,
+  })
+  const closed = once(daemon, "close")
+  const database = join(ompEnv.OMP_DAEMON_DIR, "daemon.db")
+  try {
+    await once(daemon, "spawn")
+    await expect.poll(() => existsSync(database)).toBe(true)
+    await verifyOccupiedSession(app, workspace, agent, exe, isolated)
+    await app.close()
+  } finally {
+    daemon.kill()
+    await closed
+  }
+})
+
+async function verifyOccupiedSession(
+  app: ElectronApplication,
+  workspace: string,
+  agent: string,
+  exe: string,
+  env: NodeJS.ProcessEnv,
+) {
+  const page = await connect(app, workspace)
+  const nav = page.getByRole("navigation")
+  const list = () =>
+    page.evaluate(async () => {
+      const reply = await window.desktop.session.list({ folder: "active", query: "" })
+      if (!reply.ok) throw Error(reply.error.code)
+      return reply.data
+    })
+  const main = page.getByRole("main")
+  await button(page, "Local 세션 시작").click()
+  await expect(main).toContainText("vllm/alpha")
+  const first = (await list())[0]
+  if (!first) throw Error("No session")
+  const renameFirst = async (name: string) => {
+    await button(page, "새 세션 메뉴").first().click()
+    await page.getByRole("menuitem", { name: "이름 변경" }).click()
+    await page.getByRole("textbox", { name: "세션 이름" }).fill(name)
+    await page.keyboard.press("Enter")
+  }
+  const tooLong = "한".repeat(150)
+  await renameFirst(tooLong)
+  await expect(page.getByRole("alert")).toContainText("짧게")
+  const editor = nav.getByRole("textbox", { name: "세션 이름" })
+  await expect(editor).toHaveValue(tooLong)
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveAccessibleDescription(/짧게/)
+  await expect(main.getByRole("heading")).toHaveText("새 세션")
+  await button(page, "새 작업").click()
+  await expect(editor).not.toBeVisible()
+  await expect(page.getByRole("alert")).not.toBeVisible()
+  await button(page, "Local 세션 시작").click()
+  await expect(main).toContainText("vllm/alpha")
+  const second = (await list())[0]
+  if (!second) throw Error("No second session")
+  expect(second.sessionId).not.toBe(first.sessionId)
+  await renameFirst("두 번째")
+  await expect(main.getByRole("heading")).toHaveText("두 번째")
+  await expect(button(page, "새 세션 메뉴")).toHaveCount(1)
+  const current = await page.evaluate(async ({ projectId, workspaceId, sessionId }) => {
+    return await window.desktop.session.draft({
+      projectId,
+      workspaceId,
+      sessionId,
+      body: "보존할 입력",
+      revision: 0,
+    })
+  }, second)
+  expect(current.ok).toBe(true)
+  const originals = (await readdir(join(agent, "sessions"), { recursive: true })).filter((f) =>
+    f.endsWith(".jsonl"),
+  )
+  expect(originals).toHaveLength(2)
+  const ids: string[] = []
+  let path = ""
+  for (const file of originals) {
+    const candidate = join(agent, "sessions", file)
+    const id = file.match(/([0-9a-f-]{36})\.jsonl$/)?.[1]
+    if (!id) throw Error("Missing OMP session ID")
+    ids.push(id)
+    if (!(await readFile(candidate, "utf8")).includes("두 번째")) path = candidate
+  }
+  expect(path).not.toBe("")
+  const other = await Rpc.start(exe, workspace, "always-ask", () => {}, {
+    env,
     args: ["--session-id", randomUUID(), "--offline", "--no-tools", "--no-extensions"],
   })
   try {
     expect(await other.request("switch_session", { sessionPath: path })).toMatchObject({
       cancelled: false,
     })
+    // switch_session은 별도 원본으로 우회한 경우에도 취소되지 않는다.
+    expect(await other.request("get_state")).toMatchObject({ sessionFile: path })
+    await expect
+      .poll(() => other.request("get_session_lease", { sessionIds: ids }))
+      .toEqual({
+        held: expect.arrayContaining(ids),
+        unknown: [],
+      })
     await nav.getByRole("button", { name: "새 세션", exact: true }).click()
     await expect(page.getByRole("alert")).toContainText("점유")
     await expect(main.getByRole("heading")).toHaveText("두 번째")
@@ -184,4 +254,4 @@ test("R03-AC5·7 동명 원본의 점유·제목 초과·누락 시 다른 대�
     return await window.desktop.session.open({ projectId, workspaceId, sessionId })
   }, second)
   expect(restored.ok && restored.data.draft).toEqual({ body: "보존할 입력", revision: 1 })
-})
+}

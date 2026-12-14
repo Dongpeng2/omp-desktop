@@ -8,7 +8,8 @@
 .timeline > section {
   overflow: auto;
   overflow-anchor: none;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: stable both-edges;
+  padding-inline: clamp(12px, 6%, 48px);
   user-select: text;
   font-size: 16px;
   line-height: 1.6;
@@ -21,16 +22,33 @@
 .turns > div {
   position: absolute;
   inset: 0 0 auto;
-  padding: 16px clamp(12px, 6%, 56px);
+  padding-block: 16px;
   overflow-wrap: anywhere;
+}
+.turns > div:has(> .tool) {
+  padding-block: 4px;
 }
 .turns header {
   display: flex;
   gap: 12px;
   align-items: center;
   margin-bottom: 8px;
-  font-size: 13px;
+  font-size: var(--meta);
   color: var(--muted);
+}
+.turns .tool {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.turns .tool header {
+  flex: none;
+  margin: 0;
+  font-size: inherit;
+  gap: 8px;
 }
 .turns .assistant header {
   font-size: 16px;
@@ -51,10 +69,11 @@
 .turns :is(.user, .tool) > div,
 .turns :is(p, li) {
   white-space: pre-wrap;
+  word-break: keep-all;
 }
 .turns .streaming,
 .turns .stopped {
-  font-size: 13px;
+  font-size: var(--meta);
   font-weight: 500;
   color: var(--accent);
 }
@@ -77,9 +96,7 @@
   padding-inline-start: 12px;
 }
 .turns code {
-  font:
-    14px / 1.6 Consolas,
-    monospace;
+  font: 14px / 1.5 var(--mono);
 }
 .turns pre,
 .turns :not(pre) > code {
@@ -90,7 +107,7 @@
 .turns pre {
   overflow-x: auto;
   white-space: pre;
-  border-radius: 8px;
+  border-radius: var(--row-radius);
   padding: 12px 16px;
 }
 .turns table {
@@ -104,6 +121,7 @@
 .timeline-jumps {
   display: flex;
   justify-content: end;
-  padding-inline: 12px;
+  gap: 4px;
+  padding: 4px 12px;
   color: var(--muted);
 }

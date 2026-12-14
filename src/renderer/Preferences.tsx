@@ -23,22 +23,17 @@ export function binding(event: KeyboardEvent): string | undefined {
   return `Ctrl+${event.shiftKey ? "Shift+" : ""}${event.altKey ? "Alt+" : ""}${key}`
 }
 
-export function Preferences({
-  ko,
-  settings,
-  onChange,
-}: {
+type Props = {
   ko: boolean
   settings: Settings
   onChange: (patch: Partial<Settings>) => void
-}) {
-  const [conflict, setConflict] = useState<Action>()
-  const names = actionNames(ko)
-  const actions = Object.keys(names) as Action[]
+}
+
+export function Preferences({ ko, settings, onChange }: Props) {
   return (
-    <div className="preferences text-sm">
-      <p>{ko ? "모든 프로젝트에 적용됩니다." : "Applies to all projects."}</p>
-      <label>
+    <section className="preferences">
+      <h2>{ko ? "언어 및 외관" : "Language and appearance"}</h2>
+      <label className="setting-row">
         {ko ? "언어" : "Language"}
         <select
           value={settings.locale}
@@ -53,7 +48,7 @@ export function Preferences({
           </option>
         </select>
       </label>
-      <label>
+      <label className="setting-row">
         {ko ? "테마" : "Theme"}
         <select
           value={settings.theme}
@@ -64,39 +59,58 @@ export function Preferences({
           <option value="dark">{ko ? "다크" : "Dark"}</option>
         </select>
       </label>
-      <fieldset className="mt-4">
-        <legend className="font-semibold">{ko ? "단축키" : "Shortcuts"}</legend>
-        <p id="shortcut-help">
-          {ko
-            ? "Tab이나 클릭으로 항목을 선택한 뒤 Ctrl과 영문자, 숫자, 쉼표 또는 백틱을 누르세요. Shift와 Alt도 함께 쓸 수 있습니다."
-            : "Tab to or click a field, then press Ctrl with a letter, number, comma or backtick. Add Shift or Alt as needed."}
-        </p>
-        {conflict && (
-          <div role="alert" className="text-(--error)">
-            {ko
-              ? `‘${names[conflict]}’에 이미 지정된 단축키입니다: ${settings.shortcuts[conflict]}`
-              : `${settings.shortcuts[conflict]} is already assigned to ${names[conflict]}.`}
+    </section>
+  )
+}
+
+export function Shortcuts({ ko, settings: { shortcuts }, onChange }: Props) {
+  const [conflict, setConflict] = useState<{ action: Action; owner: Action }>()
+  const names = actionNames(ko)
+  const actions = Object.keys(names) as Action[]
+  return (
+    <section className="shortcuts">
+      <p id="shortcut-help" className="hint">
+        {ko
+          ? "바꿀 항목에서 Ctrl과 영문자, 숫자, 쉼표 또는 백틱을 누르세요. Shift와 Alt도 함께 쓸 수 있습니다."
+          : "Focus a shortcut and press Ctrl with a letter, digit, comma or backtick. You can add Shift or Alt."}
+      </p>
+      {actions.map((action) => {
+        const owner = conflict?.action === action ? conflict.owner : undefined
+        return (
+          <div key={action}>
+            <label className="setting-row">
+              {names[action]}
+              <span className="shortcut-field">
+                <input
+                  readOnly
+                  aria-describedby={owner ? "shortcut-help shortcut-error" : "shortcut-help"}
+                  value={shortcuts[action]}
+                  onKeyDown={(event) => {
+                    const next = binding(event.nativeEvent)
+                    if (!next) return
+                    event.preventDefault()
+                    const used = actions.find((other) => shortcuts[other] === next)
+                    setConflict(used && used !== action ? { action, owner: used } : undefined)
+                    if (!used) onChange({ shortcuts: { ...shortcuts, [action]: next } })
+                  }}
+                />
+                <span className="keycaps" aria-hidden="true">
+                  {shortcuts[action].split("+").map((key) => (
+                    <kbd key={key}>{key}</kbd>
+                  ))}
+                </span>
+              </span>
+            </label>
+            {owner && (
+              <p id="shortcut-error" role="alert" className="feedback">
+                {ko
+                  ? `${shortcuts[owner]} 조합은 ‘${names[owner]}’에서 사용 중입니다.`
+                  : `${shortcuts[owner]} is already assigned to ${names[owner]}.`}
+              </p>
+            )}
           </div>
-        )}
-        {actions.map((action) => (
-          <label key={action}>
-            {names[action]}
-            <input
-              readOnly
-              aria-describedby="shortcut-help"
-              value={settings.shortcuts[action]}
-              onKeyDown={(event) => {
-                const next = binding(event.nativeEvent)
-                if (!next) return
-                event.preventDefault()
-                const owner = actions.find((other) => settings.shortcuts[other] === next)
-                setConflict(owner === action ? undefined : owner)
-                if (!owner) onChange({ shortcuts: { ...settings.shortcuts, [action]: next } })
-              }}
-            />
-          </label>
-        ))}
-      </fieldset>
-    </div>
+        )
+      })}
+    </section>
   )
 }

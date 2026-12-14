@@ -5,18 +5,23 @@ import userEvent from "@testing-library/user-event"
 import { useState } from "react"
 import { afterEach, expect, test } from "vitest"
 import { defaults } from "../shared/settings"
-import { Preferences } from "./Preferences"
+import { Preferences, Shortcuts } from "./Preferences"
 
 afterEach(cleanup)
 
 function SettingsView() {
   const [settings, setSettings] = useState(defaults)
+  const props = {
+    ko: settings.locale !== "en",
+    settings,
+    onChange: (patch: Partial<typeof settings>) =>
+      setSettings((current) => ({ ...current, ...patch })),
+  }
   return (
-    <Preferences
-      ko={settings.locale !== "en"}
-      settings={settings}
-      onChange={(patch) => setSettings((current) => ({ ...current, ...patch }))}
-    />
+    <>
+      <Preferences {...props} />
+      <Shortcuts {...props} />
+    </>
   )
 }
 

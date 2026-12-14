@@ -1,12 +1,82 @@
 import { useMemo, useState } from "react"
-import type { Catalog as CatalogData } from "../shared/catalog"
+import type { Catalog as CatalogData, Model, Provider } from "../shared/catalog"
 import type { ErrorCode } from "../shared/ipc"
+import "./catalog.css"
 
 function groupByProvider(data: CatalogData) {
   const candidates = Map.groupBy(data.models, (model) => model.provider)
   const logins = new Map(data.providers.map((provider) => [provider.id, provider]))
   const ids = new Set([...candidates.keys(), ...logins.keys()])
   return Array.from(ids, (id) => ({ id, login: logins.get(id), models: candidates.get(id) ?? [] }))
+}
+
+function LoginState({ ko, login }: { ko: boolean; login: Provider | undefined }) {
+  if (!login) {
+    return (
+      <span className="col-span-2 hint">
+        {ko
+          ? "로그인 목록에 없음 · 인증 정보 확인 불가"
+          : "Not listed for login · Credentials unknown"}
+      </span>
+    )
+  }
+
+  return (
+    <div className="catalog-state hint">
+      {login.available ? (
+        <span>
+          <span className="@min-[520px]:sr-only">{ko ? "로그인 " : "Login: "}</span>
+          {ko ? "가능" : "Available"}
+        </span>
+      ) : (
+        <span className="text-(--warning)">
+          {ko ? "로그인 불가 (사유 미제공)" : "Login unavailable (no reason provided)"}
+        </span>
+      )}
+      {login.authenticated ? (
+        <span>{ko ? "저장된 인증 정보 있음 (미검증)" : "Saved credentials (unverified)"}</span>
+      ) : (
+        <span>
+          <span className="@min-[520px]:sr-only">{ko ? "인증 정보 " : "Saved credentials: "}</span>
+          {ko ? "없음" : "None"}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function ModelRow({ ko, model, count }: { ko: boolean; model: Model; count: Intl.NumberFormat }) {
+  return (
+    <li>
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <bdi>{model.name}</bdi>
+        <code className="text-(--muted)" dir="auto">
+          {model.provider}/{model.id}
+        </code>
+      </div>
+      <div className="catalog-specs hint">
+        <span>
+          {model.reasoning
+            ? ko
+              ? "추론 지원"
+              : "Reasoning supported"
+            : ko
+              ? "추론 미지원"
+              : "No reasoning support"}
+        </span>
+        {model.contextWindow && (
+          <span>
+            {ko ? "컨텍스트" : "Context"} {count.format(model.contextWindow)}
+          </span>
+        )}
+        {model.maxTokens && (
+          <span className="col-start-3">
+            {ko ? "최대 출력" : "Max output"} {count.format(model.maxTokens)}
+          </span>
+        )}
+      </div>
+    </li>
+  )
 }
 
 function Results({ ko, data }: { ko: boolean; data: CatalogData | undefined }) {
@@ -42,112 +112,94 @@ function Results({ ko, data }: { ko: boolean; data: CatalogData | undefined }) {
   }
 
   return (
-    <>
-      <div className="flex flex-wrap gap-2">
-        <input
-          type="search"
-          aria-label={label}
-          placeholder={label}
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          className="h-9 min-w-0 flex-[1_1_15rem] rounded-lg border border-(--muted) bg-(--input) px-2 placeholder:text-(--muted)"
-        />
-        <select
-          aria-label={ko ? "상태 필터" : "Filter by status"}
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          className="h-9 max-w-full rounded-lg border border-(--muted) bg-(--input) px-2"
-        >
-          <option value="all">{ko ? "모든 상태" : "All statuses"}</option>
-          <option value="models">{ko ? "모델 후보 있음" : "With model candidates"}</option>
-          <option value="saved">{ko ? "인증 정보 저장됨" : "Credentials saved"}</option>
-          <option value="missing">{ko ? "인증 정보 미설정" : "No saved credentials"}</option>
-          <option value="unknown">{ko ? "인증 정보 확인 불가" : "Credentials unknown"}</option>
-          <option value="unavailable">{ko ? "로그인 불가" : "Login unavailable"}</option>
-        </select>
+    <div className="catalog-results mt-3 tabular-nums">
+      <div className="sticky top-0 z-10 bg-(--bg) pt-2">
+        <div className="actions">
+          <input
+            type="search"
+            aria-label={label}
+            placeholder={label}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            className="min-w-0 flex-[1_1_13rem]"
+          />
+          <select
+            aria-label={ko ? "상태 필터" : "Filter by status"}
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            className="max-w-full"
+          >
+            <option value="all">{ko ? "모든 상태" : "All statuses"}</option>
+            <option value="models">{ko ? "모델 후보 있음" : "With model candidates"}</option>
+            <option value="saved">{ko ? "인증 정보 저장됨" : "Credentials saved"}</option>
+            <option value="missing">{ko ? "인증 정보 미설정" : "No saved credentials"}</option>
+            <option value="unknown">{ko ? "인증 정보 확인 불가" : "Credentials unknown"}</option>
+            <option value="unavailable">{ko ? "로그인 불가" : "Login unavailable"}</option>
+          </select>
+        </div>
+        <div role="status" className="hint mt-3">
+          {results.length ? (
+            <div className="catalog-row border-b border-(--line) pb-2">
+              <span>
+                {ko
+                  ? `제공자 ${count.format(results.length)}개`
+                  : `Providers: ${count.format(results.length)}`}
+              </span>
+              <span className="catalog-column" aria-hidden="true">
+                {ko ? "로그인" : "Login"}
+              </span>
+              <span className="catalog-column" aria-hidden="true">
+                {ko ? "인증 정보" : "Credentials"}
+              </span>
+              <span className="catalog-total">
+                {ko
+                  ? `모델 후보 ${count.format(candidates)}개`
+                  : `Models: ${count.format(candidates)}`}
+              </span>
+            </div>
+          ) : ko ? (
+            "검색 조건에 맞는 항목이 없습니다."
+          ) : (
+            "No matches for this search and filter."
+          )}
+        </div>
       </div>
-      <p role="status" className="text-[13px] text-(--muted)">
-        {results.length
-          ? ko
-            ? `제공자 ${results.length}개 · 사용 가능한 모델 후보 ${candidates}개`
-            : `Providers: ${results.length} · Available model candidates: ${candidates}`
-          : ko
-            ? "검색 조건에 맞는 항목이 없습니다."
-            : "No matches for this search and filter."}
-      </p>
-      <ul className="max-h-[42dvh] overflow-auto divide-y divide-(--line) select-text">
-        {results.map(({ id, login, models }) => (
-          <li key={id} className="py-2">
-            <div className="flex flex-wrap items-baseline gap-x-2">
-              <h3 className="font-semibold">
-                <bdi>{login?.name ?? id}</bdi>
-              </h3>
-              {login && login.name !== id && <code className="text-(--muted)">{id}</code>}
-            </div>
-            <div className="flex flex-wrap gap-x-3 text-[13px] text-(--muted)">
-              {login ? (
-                <>
-                  {login.available ? (
-                    <span>{ko ? "로그인 가능" : "Login available"}</span>
-                  ) : (
-                    <span className="text-(--warning)">
-                      {ko ? "로그인 불가 (사유 미제공)" : "Login unavailable (no reason provided)"}
-                    </span>
+      {results.length > 0 && (
+        <ul className="divide-y divide-(--line) select-text">
+          {results.map(({ id, login, models }) => (
+            <li key={id} className="py-3">
+              <div className="catalog-row">
+                <div>
+                  <h3 className="font-semibold">
+                    <bdi>{login?.name ?? id}</bdi>
+                  </h3>
+                  {login && login.name !== id && (
+                    <code className="text-(--muted)" dir="auto">
+                      {id}
+                    </code>
                   )}
-                  <span>
-                    {login.authenticated
-                      ? ko
-                        ? "저장된 인증 정보 있음 (미검증)"
-                        : "Saved credentials (unverified)"
-                      : ko
-                        ? "인증 정보 없음"
-                        : "No saved credentials"}
-                  </span>
-                </>
-              ) : (
-                <span>
-                  {ko
-                    ? "로그인 목록에 없음 · 인증 정보 확인 불가"
-                    : "Not listed for login · Credentials unknown"}
+                </div>
+                <LoginState ko={ko} login={login} />
+                <span className="catalog-total hint">
+                  <span className="sr-only">{ko ? "모델 후보 " : "Model candidates: "}</span>
+                  {models.length ? count.format(models.length) : ko ? "없음" : "None"}
                 </span>
-              )}
-              {!models.length && <span>{ko ? "모델 후보 없음" : "No model candidates"}</span>}
-            </div>
-            {models.map((model) => (
-              <div key={model.id} className="mt-1 border-l-2 border-(--line) pl-3">
-                <div className="flex flex-wrap items-baseline gap-x-2">
-                  <bdi>{model.name}</bdi>
-                  <code className="text-(--muted)">
-                    {id}/{model.id}
-                  </code>
-                </div>
-                <div className="flex flex-wrap gap-x-3 text-[13px] text-(--muted)">
-                  <span>
-                    {model.reasoning
-                      ? ko
-                        ? "추론 지원"
-                        : "Reasoning supported"
-                      : ko
-                        ? "추론 미지원"
-                        : "No reasoning support"}
-                  </span>
-                  {model.contextWindow && (
-                    <span>
-                      {ko ? "컨텍스트" : "Context"} {count.format(model.contextWindow)}
-                    </span>
-                  )}
-                  {model.maxTokens && (
-                    <span>
-                      {ko ? "최대 출력" : "Max output"} {count.format(model.maxTokens)}
-                    </span>
-                  )}
-                </div>
               </div>
-            ))}
-          </li>
-        ))}
-      </ul>
-    </>
+              {models.length > 0 && (
+                <ul
+                  aria-label={ko ? `${id} 모델 후보` : `Model candidates for ${id}`}
+                  className="mt-2 grid gap-3 border-l-2 border-(--line) pl-3"
+                >
+                  {models.map((model) => (
+                    <ModelRow key={model.id} ko={ko} model={model} count={count} />
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
@@ -180,6 +232,11 @@ function failure(code: ErrorCode, ko: boolean) {
   }
 }
 
+function restoreFocus(button: HTMLButtonElement | null) {
+  // 조회 중 비활성화로 잃은 포커스만 돌려주고 다른 조작으로 이동한 사용자는 방해하지 않는다.
+  if (document.activeElement === document.body) button?.focus()
+}
+
 export function Catalog({ ko }: { ko: boolean }) {
   const [state, setState] = useState<CatalogData | ErrorCode | "loading">()
   const data = typeof state === "object" ? state : undefined
@@ -193,14 +250,21 @@ export function Catalog({ ko }: { ko: boolean }) {
   }
 
   return (
-    <div className="grid min-w-0 gap-2 text-sm wrap-anywhere break-keep">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2>
-          {ko
-            ? "현재 OMP 프로필 (읽기 전용, 확장 제외)"
-            : "Current OMP profile (read-only, extensions excluded)"}
-        </h2>
-        <button type="button" className="border border-(--muted)" disabled={pending} onClick={load}>
+    <div className="min-w-0 wrap-anywhere break-keep">
+      <div className="actions justify-between">
+        <div className="flex flex-wrap items-baseline gap-x-3">
+          <h2>{ko ? "현재 OMP 프로필" : "Current OMP profile"}</h2>
+          <span className="hint">
+            {ko ? "읽기 전용 · 확장 제외" : "Read-only · Extensions excluded"}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={data ? "secondary" : "primary"}
+          ref={data || error ? restoreFocus : undefined}
+          disabled={pending}
+          onClick={load}
+        >
           {pending
             ? ko
               ? "조회 중…"
@@ -218,25 +282,32 @@ export function Catalog({ ko }: { ko: boolean }) {
                   : "Load catalog"}
         </button>
       </div>
-      <p className="text-[13px] text-(--muted)">
+      <p className="hint mt-1">
         {ko
-          ? "모델 후보와 인증 정보 저장 여부를 표시합니다. 인증 유효성이나 연결은 검사하지 않습니다."
-          : "This lists model candidates and the presence of saved credentials. It does not verify credentials or test connections."}
+          ? "모델 후보와 인증 정보 저장 여부만 조회합니다. 인증 유효성이나 연결은 검사하지 않습니다."
+          : "Lists model candidates and whether credentials are saved. No credential or connection checks."}
       </p>
-      {error && (
-        <div role="alert" className="text-(--error)">
-          {failure(error, ko)}
-        </div>
+      {pending && (
+        <p role="status" className="feedback mt-4">
+          {ko
+            ? "OMP에서 제공자와 모델 후보를 읽고 있습니다."
+            : "Loading providers and model candidates from OMP…"}
+        </p>
       )}
-      {data && (
-        <>
+      {error && (
+        <p role="alert" className="feedback mt-4 select-text">
+          {failure(error, ko)}
+        </p>
+      )}
+      {data && (!data.models.length || !data.providers.length) && (
+        <div role="status" className="feedback mt-4">
           {!data.models.length && (
             <p>{ko ? "사용 가능한 모델 후보가 없습니다." : "No available model candidates."}</p>
           )}
           {!data.providers.length && (
             <p>{ko ? "로그인 제공자가 없습니다." : "No login providers."}</p>
           )}
-        </>
+        </div>
       )}
       <Results ko={ko} data={data} />
     </div>

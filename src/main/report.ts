@@ -32,6 +32,20 @@ function format(data: Report, ko: boolean) {
       ? "원본을 보존하고 파일·연결·저장 권한을 확인하세요."
       : "Keep the original and check files, connection and write access.",
   }
+  const causes: Record<ErrorCode, string> = {
+    invalid: ko ? "잘못된 입력 또는 형식" : "Invalid input or format",
+    profile: ko ? "프로필 확인 실패" : "Profile check failed",
+    denied: ko ? "접근 거부" : "Access denied",
+    notFound: ko ? "원본을 찾을 수 없음" : "Original not found",
+    busy: ko ? "사용 중" : "In use",
+    conflict: ko ? "변경 내용 충돌" : "Conflicting changes",
+    stale: ko ? "이전 상태" : "Outdated state",
+    unsupported: ko ? "지원되지 않는 형식 또는 버전" : "Unsupported format or version",
+    cancelled: ko ? "작업 취소" : "Action cancelled",
+    timeout: ko ? "응답 시간 초과" : "Timed out",
+    disconnected: ko ? "연결 끊김" : "Connection lost",
+    io: ko ? "읽기 또는 쓰기 실패" : "Read or write failure",
+  }
   const areas = {
     runtime: "OMP",
     project: ko ? "프로젝트" : "Project",
@@ -40,18 +54,18 @@ function format(data: Report, ko: boolean) {
     chat: ko ? "대화" : "Chat",
   }
   const states = {
-    checking: "검사 중",
-    ready: "연결 검증됨",
-    management: "관리 전용",
-    missing: "미설치",
-    failed: "연결 실패",
-    disconnected: "미연결",
-    incompatible: "비호환",
-    profile: "프로필 확인 실패",
+    checking: ko ? "검사 중" : "Checking",
+    ready: ko ? "연결 검증됨" : "Connection verified",
+    management: ko ? "관리 전용" : "Management only",
+    missing: ko ? "미설치" : "Not installed",
+    failed: ko ? "연결 실패" : "Connection failed",
+    disconnected: ko ? "미연결" : "Disconnected",
+    incompatible: ko ? "비호환" : "Incompatible",
+    profile: causes.profile,
   }
   return [
     `OMP Desktop ${data.desktop}`,
-    `OMP ${data.omp ?? unknown} · RPC-UI ${data.protocol ? `v${data.protocol}` : unknown} · ${ko ? states[data.state] : data.state}`,
+    `OMP ${data.omp ?? unknown} · RPC-UI ${data.protocol ? `v${data.protocol}` : unknown} · ${states[data.state]}`,
     "",
     ko ? "Desktop에서 실행 중인 OMP" : "OMP processes owned by Desktop",
     ...data.processes.map(
@@ -61,9 +75,10 @@ function format(data: Report, ko: boolean) {
     ...(data.processes.length ? [] : [ko ? "실행 중인 프로세스 없음" : "No running processes"]),
     "",
     ko ? "최근 오류와 조치 (UTC)" : "Recent errors and actions (UTC)",
-    ...data.errors.map(
-      (e) => `${new Date(e.at).toISOString()} · ${areas[e.area]} · ${e.code}\n${actions[e.code]}`,
-    ),
+    ...data.errors.map(({ at, area, code }) => {
+      const utc = new Date(at).toISOString().slice(0, 19).replace("T", " ")
+      return `${utc} · ${areas[area]} · ${causes[code]} (${code})\n${actions[code]}`
+    }),
     ...(data.errors.length ? [] : [ko ? "기록된 오류 없음" : "No recorded errors"]),
   ].join("\n")
 }

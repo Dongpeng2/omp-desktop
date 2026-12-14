@@ -53,8 +53,14 @@ export function Report({ ko }: { ko: boolean }) {
     void refresh()
   }, [])
   return (
-    <div className="grid gap-3">
-      <p className="text-(--muted)">
+    <div className="report">
+      <div className="actions">
+        <h2>{ko ? "보고서 미리보기" : "Report preview"}</h2>
+        <button type="button" className="ml-auto" disabled={pending} onClick={() => show("view")}>
+          {ko ? "새로 고침" : "Refresh"}
+        </button>
+      </div>
+      <p className="hint">
         {ko
           ? "진단은 이 기기에만 저장됩니다. 경로, 대화와 인증 정보는 포함하지 않습니다."
           : "Diagnostics stay on this device. Paths, conversations and credentials are excluded."}
@@ -62,22 +68,37 @@ export function Report({ ko }: { ko: boolean }) {
       <textarea
         aria-label={ko ? "보고서 미리보기" : "Report preview"}
         readOnly
-        rows={12}
-        className="resize-y bg-(--input) p-3 rounded-md text-sm select-text"
+        spellCheck={false}
         value={preview?.report ?? ""}
       />
-      <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={pending} onClick={() => show("view")}>
-          {ko ? "새로 고침" : "Refresh"}
-        </button>
-        <button type="button" disabled={pending || !preview} onClick={() => show("copy")}>
+      <div className="actions">
+        <button
+          type="button"
+          className="secondary"
+          disabled={pending || !preview}
+          onClick={() => show("copy")}
+        >
           {ko ? "보고서 복사" : "Copy report"}
         </button>
-        <button type="button" disabled={pending || !preview} onClick={() => show("save")}>
+        <button
+          type="button"
+          className="secondary"
+          disabled={pending || !preview}
+          onClick={() => show("save")}
+        >
           {ko ? "보고서 저장" : "Save report"}
         </button>
       </div>
-      {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
+      {pending && (
+        <p role="status" className="hint">
+          {ko ? "처리 중…" : "Working…"}
+        </p>
+      )}
+      {feedback && (
+        <p className="feedback" role={feedback.error ? "alert" : "status"}>
+          {feedback.text}
+        </p>
+      )}
     </div>
   )
 }
