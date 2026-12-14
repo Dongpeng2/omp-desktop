@@ -20,6 +20,7 @@ import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
 import { Composer } from "./Composer"
 import { sessionTitle } from "./SessionList"
+import { ToolBar } from "./ToolBar"
 import { useChat } from "./useChat"
 import { explanations, type SessionControls } from "./useSessions"
 import "./project.css"
@@ -229,6 +230,7 @@ export function SessionView({
   ko,
   active,
   mode,
+  onTools,
   onPermission,
   connected,
   flush,
@@ -237,11 +239,12 @@ export function SessionView({
   active: Snapshot
   mode: ApprovalMode
   onPermission: (mode: ApprovalMode) => void
+  onTools?: SessionControls["tools"]
   connected: boolean
   flush: RefObject<((final?: boolean) => Promise<unknown>) | null>
 }) {
   const { session, workspace, history, generation } = active
-  const { controls, draft, problem } = useChat(active, mode, connected)
+  const { controls, draft, problem, toolActions } = useChat(active, mode, connected)
   const issue = draft.error ? { action: "draft" as const, code: draft.error } : problem
   const stage =
     issue &&
@@ -386,6 +389,26 @@ export function SessionView({
         pending={controls.pending || (!!finished && reading)}
         mode={mode}
         onPermission={onPermission}
+        onTools={onTools}
+        activity={
+          connected &&
+          chat.tools && (
+            <ToolBar
+              ko={ko}
+              tools={chat.tools}
+              actions={toolActions}
+              ready={
+                !!options?.confirmed &&
+                !controls.pending &&
+                !live &&
+                !reading &&
+                !chat.warning &&
+                !chat.held.length
+              }
+              draftEmpty={!controls.body}
+            />
+          )
+        }
         connected={connected}
       />
     </>

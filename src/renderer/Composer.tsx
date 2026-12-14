@@ -1,7 +1,8 @@
 import { ArrowUp, ShieldCheck, Square } from "lucide-react"
-import { memo, useId, useState } from "react"
+import { memo, type ReactNode, useId, useState } from "react"
 import type { ChatState, Delivery, ModelChoice, Options } from "../shared/chat"
 import type { ApprovalMode } from "../shared/runtime"
+import type { ToolState } from "../shared/tools"
 import { PermissionOptions } from "./ProjectControls"
 import "./composer.css"
 
@@ -18,6 +19,8 @@ type Props = {
   mode: ApprovalMode
   onChoose: (model: ModelChoice, thinking?: string) => void
   onPermission: (mode: ApprovalMode) => void
+  onTools?: (mode: ToolState["mode"] | null) => void
+  activity?: ReactNode
   onSend: (kind: Delivery) => void
   onStop: () => void
   onRemove: (id: string) => void
@@ -105,6 +108,8 @@ export function Composer({
   mode,
   onChoose,
   onPermission,
+  onTools,
+  activity,
   chat,
   onStop,
   onRetry,
@@ -157,6 +162,7 @@ export function Composer({
   return (
     <div className="composer">
       <div className="composer-extras">
+        {activity}
         {review && (
           <div className="actions">
             <p role="alert" className="feedback select-text" id={alert}>
@@ -344,6 +350,21 @@ export function Composer({
                   </select>
                 )}
               </>
+            )}
+            {onTools && (
+              <select
+                aria-label={ko ? "도구 모드" : "Tool mode"}
+                value={chat.tools?.mode ?? "off"}
+                disabled={locked || composing || held.length > 0 || chat.tools?.mode === "plan"}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  onTools(value === "plan" || value === "implement" ? value : null)
+                }}
+              >
+                <option value="off">{ko ? "대화만" : "Chat only"}</option>
+                <option value="plan">{ko ? "계획" : "Plan"}</option>
+                <option value="implement">{ko ? "구현" : "Implement"}</option>
+              </select>
             )}
             <label className="flex min-w-0 items-center gap-1">
               <ShieldCheck />

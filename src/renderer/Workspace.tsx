@@ -361,6 +361,7 @@ export function Workspace({
               connected={sessions.connected}
               mode={current?.mode ?? "always-ask"}
               onPermission={projectState.permission}
+              onTools={sessions.tools}
               flush={flush}
             />
           ) : (

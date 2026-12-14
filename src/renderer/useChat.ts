@@ -11,6 +11,7 @@ import type {
 import type { ErrorCode } from "../shared/ipc"
 import type { ApprovalMode } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
+import type { Plan, ToolAnswer } from "../shared/tools"
 import { useDraft } from "./useDraft"
 import { failure, value } from "./useSessions"
 
@@ -184,6 +185,66 @@ export function useChat(active: Snapshot, mode: ApprovalMode, connected: boolean
   if (action === "stop" && chat.phase === "running") visible = { ...chat, phase: "stopping" }
   if (!chat.warning && (problem?.code === "disconnected" || problem?.code === "timeout"))
     visible = { ...chat, warning: problem.code }
+  const plan = chat.tools?.plan
+  const toolActions = {
+    async answer(id: string, answer: ToolAnswer) {
+      if (!runId || !live.current) throw Error("stale")
+      await value(api.answer({ ...link, runId, id, value: answer }))
+    },
+    async forget() {
+      await value(api.forget(link))
+    },
+    async edit(proposal: Pick<Plan, "goal" | "steps"> | null) {
+      if (!plan) throw Error("stale")
+      await value(api.editPlan({ ...link, revision: plan.revision, proposal }))
+    },
+    async review() {
+      if (!plan || busy.current || !live.current) throw Error("stale")
+      feed.checkSend(chat)
+      return value(api.review({ ...link, revision: plan.revision }))
+    },
+    cancelReview(id: string) {
+      void run("send", async () => {
+        await value(api.cancelReview({ ...link, id }))
+      })
+    },
+    async implement(id: string, planRevision: number) {
+      if (busy.current || !options?.confirmed || !live.current) throw Error("stale")
+      busy.current = true
+      setAction("send")
+      setProblem(undefined)
+      try {
+        const sent = await draft.reserve()
+        try {
+          feed.checkSend(chat)
+          if (sent.body || !live.current) throw Error("stale")
+          const { model, thinking } = options
+          const reply = await value(
+            api.implement({
+              ...link,
+              revision: sent.revision,
+              id,
+              planRevision,
+              model,
+              thinking,
+              mode,
+            }),
+          )
+          draft.ack(sent, reply.draft, "plan")
+          if (reply.problem) throw Error(reply.problem)
+        } catch (reason) {
+          draft.reject(sent)
+          throw reason
+        }
+      } catch (reason) {
+        setProblem({ action: "send", code: failure(reason) })
+        throw reason
+      } finally {
+        busy.current = false
+        setAction(undefined)
+      }
+    },
+  }
   const controls = {
     chat: visible,
     options,
@@ -237,5 +298,5 @@ export function useChat(active: Snapshot, mode: ApprovalMode, connected: boolean
       })
     },
   }
-  return { controls, draft, problem }
+  return { controls, draft, problem, toolActions }
 }
