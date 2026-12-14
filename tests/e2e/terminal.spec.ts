@@ -62,18 +62,7 @@ test("R08-AC4·5 확인한 CMD 한 탭의 실제 경로와 접기·다시 열기
   await expect(input).toBeEnabled()
   await close.click()
   await answer(await prompt(app, "터미널을 닫을까요?"), "탭 닫기")
-  const begin = Date.now()
-  try {
-    await expect(panel.getByRole("tab")).toHaveCount(0)
-  } finally {
-    console.log("CMD close", {
-      ms: Date.now() - begin,
-      tabs: await panel.getByRole("tab").count(),
-      pending: await panel.locator(".term-pending").count(),
-      alerts: await panel.getByRole("alert").count(),
-      disabled: await panel.locator("button:disabled").count(),
-    })
-  }
+  await expect(panel.getByRole("tab")).toHaveCount(0)
 })
 
 async function singleShell(launch: (lang?: string) => Promise<ElectronApplication>, home: string) {
@@ -110,8 +99,18 @@ test("R08-AC4 접힌 터미널은 출력 창 8개를 넘겨도 트레이에서 �
   const log = join(root, "build.log")
   await writeFile(log, "BUILD READY\r\n")
   await open("powershell")
+  // 호스팅 Windows의 Management 자동 로드 대신 PowerShell의 기본 .NET 스트림을 쓴다.
+  // 쓰기와 동시에 읽을 수 있게 하고 마지막 줄의 일부는 다음 변경까지 남겨 둔다.
   await page.keyboard.type(
-    "Get-Content build.log -Wait | % { if ($_ -eq 'EOF') { exit 23 }; [Console]::WriteLine($_) }",
+    [
+      "$r=[IO.StreamReader]::new([IO.File]::Open(($pwd.Path+'\\build.log'),'Open','Read','ReadWrite'))",
+      "$watch=[IO.FileSystemWatcher]::new($pwd.Path,'build.log')",
+      "$tail=''",
+      "for(;;){$tail+=$r.ReadToEnd();$i=$tail.LastIndexOf([char]10)+1;" +
+        "if($i){$out=$tail.Substring(0,$i);$tail=$tail.Substring($i);" +
+        "if($out.EndsWith('EOF'+[Environment]::NewLine)){[Console]::Write($out.Remove($i-5));exit 23};" +
+        "[Console]::Write($out)};$null=$watch.WaitForChanged('Changed',250)}",
+    ].join(";"),
   )
   await page.keyboard.press("Enter")
   await expect(live.locator(".xterm-rows")).toContainText("BUILD READY")
@@ -231,7 +230,9 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
       .toBe(n.toUpperCase() + "\r\n")
   await open("powershell")
   await expect(tabs).toHaveText(["CMD · 1", "Windows PowerShell · 2"])
-  await page.keyboard.type("Set-Content from-ps.txt -Value SECOND -Encoding ascii")
+  await page.keyboard.type(
+    "'SECOND' | ForEach-Object { [IO.File]::WriteAllText(($pwd.Path+'\\from-ps.txt'), $_+[Environment]::NewLine) }",
+  )
   await page.keyboard.press("Enter")
   await expect
     .poll(() => readFile(join(root, "from-ps.txt"), "utf8").catch(() => undefined), {
@@ -241,7 +242,7 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
   await tabs.last().press("ArrowLeft")
   await expect(live).toHaveAccessibleName("CMD · 1")
   await expect(cmd).toContainText("compose.txt")
-  await expect(cmd).not.toContainText("Set-Content")
+  await expect(cmd).not.toContainText(/ForEach-Object|from-ps\.txt/)
   await expect(shell).toBeEnabled()
   await page.screenshot({ path: info.outputPath("terminal-tabs.png") })
   await page.getByRole("button", { name: "신뢰 철회", exact: true }).click()
@@ -278,7 +279,7 @@ test("R08-AC4·5 / R14 강제 종료는 셸 자식까지 회수하고 원래 탭
   await open("cmd")
   const childPath = join(root, "owned.txt")
   await page.keyboard.type(
-    '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -Command "[IO.File]::WriteAllText((Join-Path $pwd owned.txt),$PID);Start-Sleep 90"',
+    "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText(($pwd.Path+'\\owned.txt'),$PID);[Threading.Thread]::Sleep(90000)\"",
   )
   await page.keyboard.press("Enter")
   const pid = async () => Number(await readFile(childPath, "utf8").catch(() => ""))
@@ -375,7 +376,18 @@ test("R08-AC4·5 Git Bash와 CMD는 선택한 폴더에서만 입력을 받고 �
   await expect(field(close, "CMD · 1")).toHaveText(root)
   await expect(close.locator("main")).not.toContainText(next)
   await answer(close, "터미널 닫기")
-  await expect(nav).toContainText("신뢰 필요")
+  try {
+    await expect(nav).toContainText("신뢰 필요")
+  } catch (error) {
+    console.log("Trust close", {
+      tabs: await tabs.count(),
+      pending: await panel.locator(".term-pending").count(),
+      alert: await page.getByRole("alert").count(),
+      busy: await page.getByText(/사용 중|종료 여부/).count(),
+      closing: await panel.locator("button:disabled").count(),
+    })
+    throw error
+  }
   await expect(tabs).toHaveCount(0)
   await expect(panel).not.toContainText("ONLY_FIRST")
   await nav.getByRole("button", { name: /terminal-work/ }).click()
