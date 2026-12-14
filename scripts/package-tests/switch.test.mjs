@@ -1,0 +1,180 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { test } from "node:test"
+import { promisify } from "node:util"
+import { seal } from "../package.mjs"
+import { packageImage } from "../package-image.mjs"
+
+const run = promisify(execFile)
+const compiler = String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
+const source = `using System;
+using System.IO;
+using OmpDesktop;
+class Switch {
+  [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+  static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name,uint access,uint share,IntPtr sa,uint mode,uint flags,IntPtr template);
+  [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+  static extern bool DeleteFile(string name);
+  static int Main(string[] args) {
+    var root = Custody.PrivateDirectory(args[0], "data");
+    var slot = Custody.Reserve(root,"slot");
+    try { Custody.Reserve(root,"slot"); return 1; } catch (IOException) { }
+    string pointer = Path.Combine(root,"selected");
+    if (Custody.ReadPointer(pointer) != null) return 2;
+    Custody.ReplacePointer(pointer,null,new byte[]{4, 0});
+    if (Custody.ReadPointer(pointer)[0] != 4) return 3;
+    string db = Path.Combine(slot,"desktop.sqlite");
+    var objects = Custody.PrivateDirectory(slot,"checkpoint-objects");
+    var item = Path.Combine(objects,new string('a',64));
+    File.WriteAllText(db,"db");
+    File.WriteAllText(item,"item");
+    using(var guard = new Custody()) {
+        if (guard.Source(slot) != 6 || File.ReadAllText(item) != "item") return 4;
+        foreach(var name in new[]{db,item}) {
+          try { File.WriteAllText(name,"other"); return 5; } catch(IOException) { }
+          try { File.Delete(name); return 6; } catch(IOException) { }
+        }
+    }
+    foreach(var name in new[]{db,item,slot,objects,pointer}) {
+      using(var f = CreateFile(name+":extra",0x40000000,7,IntPtr.Zero,1,0x02000000,IntPtr.Zero))
+        if(f.IsInvalid) return 10;
+      try {
+        if(name == pointer) Custody.ReadPointer(name); else using(var guard = new Custody()) guard.Source(slot);
+        return 7;
+      } catch(InvalidDataException) { } catch(IOException) { }
+      if (!DeleteFile(name+":extra")) return 8;
+    }
+    return 0;
+  }
+}`
+
+test("R17-AC3 후보 자료가 준비될 때까지 원본을 잠그고 다른 스트림과 미확인 사본을 보존한다", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "omp-slot-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const exe = join(dir, "switch.exe")
+  const program = join(dir, "Switch.cs")
+  await writeFile(program, source)
+  const options = { cwd: dir, windowsHide: true, timeout: 10000 }
+  await run(
+    compiler,
+    [
+      "/nologo",
+      "/platform:x64",
+      "/r:System.Security.dll",
+      `/out:${exe}`,
+      program,
+      resolve("native/package/Custody.cs"),
+    ],
+    options,
+  )
+  const result = await run(exe, [dir], options)
+  assert.equal(result.stderr, "")
+})
+
+async function launcher(directory, version, options, execution) {
+  const work = join(options.testRoot, version)
+  await mkdir(work)
+  const identity = { version, ...options }
+  const { inventorySha256 } = await packageImage(directory, work, identity, options.inventoryKey)
+  const modulus = createPublicKey(options.inventoryKey).export({ format: "jwk" }).n
+  await writeFile(
+    join(work, "Build.cs"),
+    `namespace OmpDesktop {
+       internal static class Build {
+         internal const string Scope = "${options.scope}", Target = "Portable", Channel = "stable",
+           Version = "${version}", TestRoot = ${JSON.stringify(options.testRoot)};
+         internal static readonly byte[] Modulus = System.Convert.FromBase64String("${Buffer.from(modulus, "base64url").toString("base64")}");
+       }
+     }`,
+  )
+  await run(
+    compiler,
+    [
+      "/nologo",
+      "/platform:x64",
+      "/codepage:65001",
+      "/r:System.Security.dll",
+      "/r:System.IO.Compression.dll",
+      "/resource:image.zip,image.zip",
+      "/resource:image.list,image.list",
+      "/resource:image.sig,image.sig",
+      "/out:launcher.exe",
+      "Build.cs",
+      resolve("native/package/*.cs"),
+    ],
+    { ...execution, cwd: work },
+  )
+  return seal(join(work, "launcher.exe"), inventorySha256, identity)
+}
+
+test("R17-AC3 전송 순서를 강제하고 후보 취소 후 같은 세대에서 다시 승인할 수 있다", {
+  skip: process.platform !== "win32" || process.arch !== "x64",
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "omp-transfer-"))
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
+  const directory = join(root, "client")
+  await mkdir(join(directory, "resources"), { recursive: true })
+  await writeFile(join(directory, "resources/app.asar"), "transfer test")
+  const execution = {
+    cwd: root,
+    env: { SystemRoot: "C:\\Windows", TEMP: root, TMP: root },
+    windowsHide: true,
+    timeout: 10000,
+  }
+  await run(
+    compiler,
+    [
+      "/nologo",
+      "/platform:x64",
+      `/out:${join(directory, "OMP Desktop.exe")}`,
+      resolve("scripts/package-tests/TransferClient.cs"),
+    ],
+    execution,
+  )
+  const options = {
+    scope: `OMPDesktop-Test-${randomBytes(16).toString("hex")}`,
+    target: "Portable",
+    channel: "stable",
+    testRoot: root,
+    output: root,
+    privateKey: generateKeyPairSync("ed25519").privateKey,
+    inventoryKey: generateKeyPairSync("rsa", { modulusLength: 3072 }).privateKey,
+  }
+  const current = await launcher(directory, "1.0.0", options, execution)
+  const next = await launcher(directory, "1.0.1", options, execution)
+  await writeFile(join(root, "hashes"), `${next.sha256} ${next.inventorySha256}`)
+  const slot = join(root, options.scope, options.target)
+  async function exercise(scenario, expected, fatal = false) {
+    await writeFile(join(root, "scenario"), scenario)
+    await writeFile(join(root, "trace"), "")
+    try {
+      const result = run(current.path, [], execution)
+      if (fatal) await assert.rejects(result, { code: 1 })
+      else await result
+    } finally {
+      if ((await readdir(root)).includes("failure"))
+        assert.fail(await readFile(join(root, "failure"), "utf8"))
+    }
+    assert.equal(await readFile(join(root, "trace"), "utf8"), expected)
+    assert.deepEqual(await readdir(join(slot, "downloads")), [])
+  }
+
+  await exercise("cancel", "restaged")
+  assert.equal((await readdir(join(slot, "data"))).length, 1)
+  assert.deepEqual(
+    await readFile(join(slot, "versions/1.0.1/OMP-Desktop-1.0.1-Portable-x64.exe")),
+    await readFile(next.path),
+  )
+  const pointer = await readFile(join(slot, "selected"))
+  await exercise("disconnect", "pending", true)
+  await exercise("fatal", "staged", true)
+  assert.deepEqual(await readFile(join(slot, "selected")), pointer)
+  await exercise("restart", "staged check recovered")
+  assert.deepEqual(await readFile(join(slot, "selected")), pointer)
+})

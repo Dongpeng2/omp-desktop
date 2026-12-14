@@ -39,7 +39,13 @@ export type Offer = z.infer<typeof offer>
 export const runtimeApi = {
   inspect: operation("runtime:inspect", empty, status),
   select: operation("runtime:select", z.strictObject({ candidateId: z.uuid().optional() }), status),
-  check: operation("runtime:check", z.strictObject({ target }), offer),
+  check: operation(
+    "runtime:check",
+    z
+      .strictObject({ target, noticeId: z.uuid().optional() })
+      .refine(({ target, noticeId }) => target === "update" || noticeId === undefined),
+    offer,
+  ),
   install: operation("runtime:install", z.strictObject({ releaseId: z.uuid() }), status),
 }
 

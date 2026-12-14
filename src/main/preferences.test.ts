@@ -19,6 +19,23 @@ function settingsPath() {
   return join(dir, "settings.json")
 }
 
+test("R17-AC2 채널 변경은 실제 저장 성공 뒤에 한 번만 기존 제안을 무효화한다", () => {
+  const path = settingsPath()
+  const channels: string[] = []
+  const prefs = new Preferences(path, (channel) => {
+    expect(new Preferences(path).current.settings.updateChannel).toBe(channel)
+    channels.push(channel)
+  })
+  expect(prefs.update(prefs.current.revision, { updateChannel: "beta" })).toBeUndefined()
+  expect(
+    prefs.update(prefs.current.revision, { theme: "dark", updateChannel: "beta" }),
+  ).toBeUndefined()
+  expect(channels).toEqual(["beta"])
+  writeFileSync(path, JSON.stringify(defaults))
+  expect(prefs.update(prefs.current.revision, { updateChannel: "stable" })).toBe("conflict")
+  expect(channels).toEqual(["beta"])
+})
+
 test("R01-AC2/3/4/6 · R15-AC1 첫 설정과 종료 시 창 위치를 저장해 다시 연다", () => {
   const path = settingsPath()
   const prefs = new Preferences(path)

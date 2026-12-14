@@ -62,6 +62,16 @@ dd {
 dd.code {
   font: var(--meta) / 1.5 var(--mono);
 }
+label {
+  display: grid;
+  gap: 4px;
+  margin-top: 16px;
+  font-weight: 600;
+}
+label input {
+  min-width: 0;
+  font-weight: 400;
+}
 p:not(:empty) {
   padding-top: 12px;
   white-space: pre-line;

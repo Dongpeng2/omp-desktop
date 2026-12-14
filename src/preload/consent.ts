@@ -1,5 +1,5 @@
 import { ipcRenderer } from "electron"
-import { type ConsentPrompt, consentDelay } from "../shared/consent"
+import { type ConsentPrompt, consentDelay, validToken } from "../shared/consent"
 import { consentText } from "../shared/consent-text"
 
 function get<T extends HTMLElement>(selector: string) {
@@ -34,6 +34,27 @@ ipcRenderer.once("consent:show", (_event, data: ConsentPrompt) => {
     list.append(row)
   }
   get("#notice").textContent = data.notice ?? ""
+  const secret = data.login ? document.createElement("input") : null
+  if (secret) {
+    const label = document.createElement("label")
+    label.textContent = ko ? "세분화된 개인용 액세스 토큰" : "Fine-grained personal access token"
+    secret.type = "password"
+    secret.autocomplete = "off"
+    secret.autocapitalize = "off"
+    secret.spellcheck = false
+    secret.addEventListener("input", update)
+    secret.addEventListener("paste", (event) => {
+      const text = event.clipboardData?.getData("text/plain")
+      if (!text || !/^[A-Za-z0-9_]+$/.test(text)) {
+        event.preventDefault()
+        secret.value = ""
+        update()
+      }
+    })
+    secret.addEventListener("drop", (event) => event.preventDefault())
+    label.append(secret)
+    main.append(label)
+  }
 
   let done = false
   let read = false
@@ -52,9 +73,22 @@ ipcRenderer.once("consent:show", (_event, data: ConsentPrompt) => {
       main.scrollHeight - main.scrollTop <= main.clientHeight + 1
     )
       read = true
-    const message = read ? "" : ko ? "끝까지 확인해 주세요." : "Scroll to the end to review."
+    const invalid = !!secret && !validToken(secret.value)
+    const message = !read
+      ? ko
+        ? "끝까지 확인해 주세요."
+        : "Scroll to the end to review."
+      : invalid
+        ? secret?.value
+          ? ko
+            ? "토큰 형식을 확인하세요."
+            : "Check the token format."
+          : ko
+            ? "토큰을 입력하세요."
+            : "Enter a token."
+        : ""
     if (hint.textContent !== message) hint.textContent = message
-    accept.disabled = done || !focused || !armed || !read || !visible()
+    accept.disabled = done || !focused || !armed || !read || !visible() || invalid
   }
   function reset() {
     clearTimeout(timer)
@@ -73,7 +107,10 @@ ipcRenderer.once("consent:show", (_event, data: ConsentPrompt) => {
   function reply(action: "accept" | "cancel") {
     if (done || (action === "accept" && (accept.disabled || !visible()))) return
     done = true
-    ipcRenderer.send("consent:reply", id, action, armed)
+    if (secret && action === "accept")
+      ipcRenderer.send("consent:credential", id, armed, secret.value)
+    else ipcRenderer.send("consent:reply", id, action, armed)
+    if (secret) secret.value = ""
   }
   ipcRenderer.on("consent:arm", (_event, generation: number) => {
     if (visible()) {
@@ -108,7 +145,10 @@ ipcRenderer.once("consent:show", (_event, data: ConsentPrompt) => {
     if (event.key === "Escape") return reply("cancel")
     if (event.key === "Tab") {
       event.preventDefault()
-      const items: HTMLElement[] = main.tabIndex === 0 ? [close, main, cancel] : [close, cancel]
+      const items: HTMLElement[] = [close]
+      if (main.tabIndex === 0) items.push(main)
+      if (secret) items.push(secret)
+      items.push(cancel)
       if (!accept.disabled) items.push(accept)
       const index = items.indexOf(document.activeElement as HTMLElement)
       items[(index + (event.shiftKey ? -1 : 1) + items.length) % items.length]?.focus()

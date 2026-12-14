@@ -1,0 +1,36 @@
+import { afterEach, expect, test, vi } from "vitest"
+import { updateClock } from "./clock"
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+test("R17-AC2 시작·30분·60분에 확인하고 절전 중 놓친 여러 주기는 한 번으로 합친다", () => {
+  vi.useFakeTimers({ now: 0 })
+  const check = vi.fn()
+  const clock = updateClock(check)
+  expect(check).toHaveBeenCalledTimes(1)
+  vi.advanceTimersByTime(1_799_999)
+  clock.resume()
+  expect(check).toHaveBeenCalledTimes(1)
+  vi.advanceTimersByTime(1)
+  clock.resume()
+  expect(check).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(1_800_000)
+  expect(check).toHaveBeenCalledTimes(3)
+  vi.setSystemTime(20_000_000)
+  clock.resume()
+  clock.resume()
+  vi.advanceTimersByTime(1_799_999)
+  expect(check).toHaveBeenCalledTimes(4)
+  vi.advanceTimersByTime(1)
+  expect(check).toHaveBeenCalledTimes(5)
+  vi.setSystemTime(0)
+  clock.resume()
+  vi.advanceTimersByTime(1_800_000)
+  expect(check).toHaveBeenCalledTimes(6)
+  clock.stop()
+  vi.advanceTimersByTime(7_200_000)
+  clock.resume()
+  expect(check).toHaveBeenCalledTimes(6)
+})

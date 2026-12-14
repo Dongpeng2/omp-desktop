@@ -30,6 +30,13 @@ test("R02-AC5 실제 소유 창의 신뢰 대상과 취소 기본값, 명시적 
   await closed
   await expect(open).toBeEnabled()
   await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toHaveCount(0)
+  // 설치 준비처럼 닫기를 거부한 창에서도 새 승인을 받을 수 있어야 한다.
+  const owner = await app.browserWindow(page)
+  await owner.evaluate((win) => {
+    win.once("close", (event: Electron.Event) => event.preventDefault())
+    win.close()
+  })
+  await owner.dispose()
   await open.click()
   const second = await prompt(app)
   await answer(second, "폴더 신뢰")

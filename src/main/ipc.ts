@@ -12,6 +12,7 @@ export function bindWindow(
   win: BrowserWindow,
   url: string,
   record: (code: ErrorCode, channel: string) => void,
+  enter?: (channel: string) => () => void,
 ) {
   const channels: string[] = []
   win.once("closed", () => {
@@ -32,8 +33,13 @@ export function bindWindow(
           throw new DesktopError("denied")
         }
         if (!request.success) throw new DesktopError("invalid")
-        const data = await run(request.data.input)
-        return op.response.parse({ requestId, ok: true, data })
+        const leave = enter?.(op.channel)
+        try {
+          const data = await run(request.data.input)
+          return op.response.parse({ requestId, ok: true, data })
+        } finally {
+          leave?.()
+        }
       } catch (error) {
         const code =
           error instanceof Error && "code" in error
