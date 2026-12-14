@@ -17,6 +17,7 @@ import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import type { UpdateSnapshot } from "../shared/updates"
 import { Catalog } from "./Catalog"
+import { CheckpointPanel } from "./CheckpointPanel"
 import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
@@ -293,8 +294,33 @@ export function Workspace({
         <Close ko={ko} onClose={actions.tools} />
       </div>
       <div role="tabpanel" id="tool-content" aria-labelledby={active.id} className="tool-content">
-        <active.icon />
-        <p>{needsFolder ?? active.hint}</p>
+        {active.id === "changes" && current?.trusted ? (
+          <CheckpointPanel
+            ko={ko}
+            link={
+              view
+                ? {
+                    projectId: view.session.projectId,
+                    workspaceId: view.session.workspaceId,
+                    sessionId: view.session.sessionId,
+                    generation: view.generation,
+                  }
+                : { projectId: current.projectId, workspaceId: current.workspaceId }
+            }
+          />
+        ) : (
+          <>
+            <active.icon />
+            <p>
+              {needsFolder ??
+                (active.id === "changes"
+                  ? ko
+                    ? "폴더를 신뢰한 후 변경 기록을 확인하세요."
+                    : "Trust this folder to review changes."
+                  : active.hint)}
+            </p>
+          </>
+        )}
       </div>
     </section>
   )

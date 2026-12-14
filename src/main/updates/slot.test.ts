@@ -40,7 +40,7 @@ function original(path: string) {
 test("R17-AC4 구버전의 선택·초안을 보존하고 전환 후보만 변환한다", async () => {
   const { source, target, file } = slots()
   using old = new DatabaseSync(file)
-  old.exec(`DROP TABLE toolSessions; DROP TABLE requests; DROP TABLE worktreeIntents;
+  old.exec(`DROP TABLE mutations; DROP TABLE requests; DROP TABLE worktreeIntents;
     PRAGMA user_version=2;
     INSERT INTO projects(id,rootKey,displayPath,name,sortOrder) VALUES('p','key','root','프로젝트',0);
     INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
@@ -246,6 +246,19 @@ function checkpoint(source: string) {
   return { dir, blob, empty, ref }
 }
 
+test("R17-AC4 게시 전 중단된 보호 객체를 기존 슬롯에만 격리하고 확정본을 복사한다", async () => {
+  const { source, target } = slots()
+  const { blob } = checkpoint(source)
+  const dir = join(source, "checkpoint-staging")
+  mkdirSync(dir)
+  const residue = join(dir, `${blob}.8610ed3c-b9a4-4064-ba8e-0f70fe092358.tmp`)
+  writeFileSync(residue, "unfinished")
+  await copySlot(source, target)
+  expect(readFileSync(residue, "utf8")).toBe("unfinished")
+  expect(readdirSync(target)).not.toContain("checkpoint-staging")
+  expect(original(join(target, "checkpoint-objects", blob)).digest).toBe(blob)
+})
+
 test("R17-AC4 복구 지점의 원본·빈 파일을 후보에 독립 복제한다", async () => {
   const { source, target } = slots()
   const { dir, blob, empty, ref } = checkpoint(source)
@@ -261,7 +274,7 @@ test("R17-AC4 복구 지점의 원본·빈 파일을 후보에 독립 복제한�
   }
 })
 
-test.each(["원본 누락", "메타데이터 누락", "해시 불일치", "임시 파일", "하위 폴더"])(
+test.each(["원본 누락", "메타데이터 누락", "해시 불일치", "임시 파일", "하위 폴더", "하드 링크"])(
   "R17-AC4 복구 객체 %s 시 불완전한 사본을 승인하지 않는다",
   async (damage) => {
     const { source, target } = slots()
@@ -271,6 +284,7 @@ test.each(["원본 누락", "메타데이터 누락", "해시 불일치", "임�
     if (damage === "해시 불일치") writeFileSync(join(dir, blob), "tamper")
     if (damage === "임시 파일") writeFileSync(join(dir, "unknown.tmp"), "unfinished")
     if (damage === "하위 폴더") mkdirSync(join(dir, "0".repeat(64)))
+    if (damage === "하드 링크") linkSync(join(dir, blob), join(target, "..", "link"))
     const names = readdirSync(dir)
     await expect(copySlot(source, target)).rejects.toThrow()
     expect(readdirSync(dir)).toEqual(names)

@@ -40,6 +40,12 @@ test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, 
   await mkdir(join(directory, "main"))
   await writeFile(join(directory, "main/index.js"), 'require("electron").app.quit()')
   await writeFile(join(directory, "main/index.js.map"), "private source map")
+  const protection = join(directory, "main/protection")
+  const { stdout: mutationHash } = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, "../build-mutation.mjs"),
+    protection,
+  ])
+  await writeFile(join(protection, "unexpected.config"), "do not ship")
   await writeFile(join(directory, ".env"), "not app data")
   await mkdir(join(directory, "node_modules"))
   await writeFile(join(directory, "node_modules/unused.js"), "not bundled")
@@ -53,7 +59,19 @@ test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, 
     target: "Portable",
   })
   assert.equal(result, join(output, "win-unpacked"))
-  assert.deepEqual((await readdir(join(result, "resources"))).sort(), ["app.asar", "owner.node"])
+  assert.deepEqual((await readdir(join(result, "resources"))).sort(), [
+    "app.asar",
+    "owner.node",
+    "protection",
+  ])
+  const published = join(result, "resources/protection")
+  assert.deepEqual(await readdir(published), ["mutation.exe"])
+  assert.equal(
+    createHash("sha256")
+      .update(await readFile(join(published, "mutation.exe")))
+      .digest("hex"),
+    mutationHash,
+  )
   const asar = dependency("@electron/asar")
   const archive = join(result, "resources/app.asar")
   const files = asar.listPackage(archive).map((name) => name.replaceAll("\\", "/"))

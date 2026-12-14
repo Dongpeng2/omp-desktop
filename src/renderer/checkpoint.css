@@ -1,0 +1,209 @@
+.tools:has(.checkpoint) {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+.tools [role="tabpanel"]:has(> .checkpoint) {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  align-items: stretch;
+  padding: 0;
+}
+.checkpoint {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--fg);
+  font-size: 14px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.checkpoint-scroll {
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.checkpoint > header,
+.checkpoint > footer,
+.checkpoint :where(article) header,
+.checkpoint-hunk {
+  flex: none;
+  justify-content: space-between;
+  padding: 8px 12px;
+}
+.checkpoint > header {
+  border-bottom: 1px solid var(--line);
+}
+.checkpoint > footer,
+.checkpoint article {
+  border-top: 1px solid var(--line);
+}
+.checkpoint p,
+.checkpoint-scroll > .checkpoint-warning,
+.checkpoint-versions > div,
+.checkpoint-excluded > div,
+.checkpoint > div[role="status"] {
+  padding: 8px 12px;
+  font-size: var(--meta);
+  user-select: text;
+}
+.checkpoint > header > :where(div) {
+  flex: 1 0 144px;
+}
+.checkpoint > div[role="status"] {
+  max-height: 30%;
+  overflow: auto;
+}
+.checkpoint [role="alert"] {
+  color: var(--error);
+}
+.checkpoint .checkpoint-warning {
+  color: var(--warning);
+}
+.checkpoint-source {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0 8px;
+  padding: 8px 12px;
+  width: 100%;
+  border-radius: 0;
+}
+.checkpoint-source time {
+  grid-area: 2 / 1;
+}
+.checkpoint-source svg {
+  grid-area: 1 / 3 / span 2;
+  color: var(--muted);
+}
+.checkpoint time,
+.checkpoint-source > span:where(:not(:first-child)),
+.checkpoint :where(article header, footer) > span,
+.checkpoint details {
+  color: var(--muted);
+  font-size: var(--meta);
+}
+.checkpoint-source > span:where(:not(:first-child)) {
+  text-align: end;
+}
+.checkpoint article header {
+  justify-content: start;
+  min-height: 40px;
+  padding-block: 4px;
+  background: var(--input);
+}
+.checkpoint bdi,
+.checkpoint pre,
+.checkpoint code {
+  user-select: text;
+  word-break: normal;
+}
+.checkpoint article > button {
+  margin: 4px 12px;
+}
+.checkpoint summary {
+  padding: 8px 12px;
+  min-height: var(--control-height);
+  cursor: pointer;
+}
+.checkpoint-versions summary {
+  display: grid;
+  grid-template-columns: auto repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+.checkpoint-versions[open] svg {
+  transform: rotate(90deg);
+}
+.checkpoint-versions summary > span {
+  display: grid;
+}
+.checkpoint-versions summary > span > span:where(:nth-child(2)),
+.checkpoint-excluded bdi {
+  color: var(--fg);
+}
+.checkpoint-versions > div code,
+.checkpoint-excluded bdi {
+  display: block;
+}
+.checkpoint-source > span:first-child,
+.checkpoint article header bdi {
+  font-weight: 600;
+}
+.checkpoint article header bdi {
+  margin-right: auto;
+}
+.checkpoint label,
+.checkpoint-hunk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-height);
+}
+.checkpoint label {
+  padding-inline: 4px;
+  color: var(--fg);
+}
+.checkpoint input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  outline-offset: 2px;
+}
+.checkpoint label:has(:disabled) {
+  color: var(--muted);
+}
+.checkpoint label:has(:enabled),
+.checkpoint input:enabled {
+  cursor: pointer;
+}
+.checkpoint summary:hover,
+.checkpoint label:has(:enabled):hover {
+  background: var(--hover);
+}
+.checkpoint-hunk {
+  padding-block: 0;
+  font-size: var(--meta);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--accent) 9%, var(--tool));
+}
+.checkpoint pre {
+  white-space: pre-wrap;
+  tab-size: 4;
+  font: 14px / 1.5 var(--mono);
+  color: var(--fg);
+}
+.checkpoint-add,
+.checkpoint-remove {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 12px;
+  color: var(--success);
+  background: color-mix(in srgb, currentColor 12%, var(--tool));
+}
+.checkpoint-remove {
+  color: var(--error);
+}
+@container tools (width < 412px) {
+  .checkpoint > header > div {
+    order: -1;
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+}
+@container tools (height < 360px) {
+  .checkpoint {
+    display: block;
+    overflow: auto;
+  }
+  .checkpoint-scroll {
+    overflow: visible;
+  }
+  .checkpoint > div[role="status"] {
+    max-height: none;
+  }
+}
