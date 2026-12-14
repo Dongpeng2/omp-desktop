@@ -40,13 +40,69 @@ function identity(path: string) {
 const bytes = Buffer.from("ff00efbbbf0d0a", "hex")
 const other = Buffer.alloc(bytes.length, 42)
 
-function fixture(payload = bytes) {
+type Inheritance = "legacy" | "objects" | "staging" | "file" | "protected" | "mixed"
+
+// 격리한 시험 폴더만 사용한다. 권한은 생성할 때 지정하고, 섞인 형식에는
+// 전용 임시 부모에서 자동 상속받은 자식을 그대로 이동해 쓴다.
+function legacyFolder(data: string, kind: Inheritance) {
+  const script = `$ErrorActionPreference='Stop'
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+function New-Private([string]$path,[string]$policy) {
+  $acl=[Security.AccessControl.DirectorySecurity]::new()
+  $acl.SetSecurityDescriptorSddlForm($policy)
+  [void][IO.Directory]::CreateDirectory($path,$acl)
+}
+$private='D:P(A;OICI;FA;;;'+$sid+')'
+New-Private $env:FIXTURE_DIR $private
+$objects=$env:FIXTURE_DIR+'\\checkpoint-objects'
+$staging=$env:FIXTURE_DIR+'\\checkpoint-staging'
+$extra='D:(A;OICI;FA;;;'+$sid+')(A;OICI;FR;;;SY)'
+switch($env:FIXTURE_CASE){
+  'objects' {New-Private $objects $extra}
+  'staging' {New-Private $staging $extra}
+  'protected' {New-Private $objects $private}
+  'mixed' {
+    $modern=$env:FIXTURE_DIR+'-auto'
+    New-Private $modern $private
+    $acl=[IO.Directory]::GetAccessControl($modern)
+    $acl.SetAccessRuleProtection($true,$true)
+    [IO.Directory]::SetAccessControl($modern,$acl)
+    [void][IO.Directory]::CreateDirectory($modern+'\\sub')
+    [IO.Directory]::Move($modern+'\\sub',$objects)
+  }
+  'file' {
+    [void][IO.Directory]::CreateDirectory($staging)
+    $acl=[Security.AccessControl.FileSecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('D:(A;;FA;;;'+$sid+')(A;;FR;;;SY)')
+    [IO.File]::Create($staging+'\\test',4096,[IO.FileOptions]::None,$acl).Dispose()
+  }
+}`
+  execFileSync(
+    join(
+      process.env.SystemRoot as string,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    ),
+    ["-NonInteractive", "-NoProfile", "-Command", script],
+    {
+      cwd: base,
+      env: { ...process.env, FIXTURE_DIR: data, FIXTURE_CASE: kind },
+      windowsHide: true,
+      timeout: 10000,
+    },
+  )
+}
+
+function fixture(payload = bytes, rights?: Inheritance) {
   const root = mkdtempSync(join(base, "보호-"))
   const data = join(root, "사용자 자료")
   const staging = join(data, "checkpoint-staging")
   const objects = join(data, "checkpoint-objects")
+  if (rights) legacyFolder(data, rights)
   mkdirSync(staging, { recursive: true })
-  mkdirSync(objects)
+  mkdirSync(objects, { recursive: true })
   let parent = data.slice(0, 3)
   const chain = data
     .slice(3)
@@ -67,7 +123,8 @@ function fixture(payload = bytes) {
   function prepare(size = payload.length) {
     const uuid = randomUUID()
     const file = join(staging, `${digest}.${uuid}.tmp`)
-    writeFileSync(file, payload, { flag: "wx", flush: true })
+    if (rights === "file") renameSync(join(staging, "test"), file)
+    writeFileSync(file, payload, { flag: rights === "file" ? "r+" : "wx", flush: true })
     const id = identity(file)
     return { file, id, command: [...prefix, uuid, digest, size, id].join(" ") }
   }
@@ -285,6 +342,29 @@ function tamper(path: string, kind: string) {
   if (kind === "hardlink") linkSync(path, `${path}-alias`)
 }
 
+test("기존 방식으로 권한을 상속한 폴더의 파일도 단일 객체로 게시한다", async () => {
+  const { dest, prepare, intact } = fixture(bytes, "legacy")
+  const first = prepare()
+  await run(async (session) => {
+    session.send(first.command)
+    expect(await session.read()).toBe("READY")
+    await publish(session, first.id)
+    await quit(session)
+  })
+  intact(dest, first.id)
+}, 20000)
+
+test.each(["objects", "staging", "file", "protected", "mixed"] as const)(
+  "기존 상속에 다른 권한을 섞으면(%s) 원본을 남기고 거절한다",
+  async (kind) => {
+    const { objects, prepare, intact } = fixture(bytes, kind)
+    const next = prepare()
+    await rejectBeforeReady(next.command)
+    expect(readdirSync(objects)).toEqual([])
+    intact(next.file, next.id)
+  },
+  20000,
+)
 function preserved(path: string, kind: string, id: string) {
   expect(identity(path)).toBe(id)
   expect(readFileSync(path)).toEqual(kind === "hash" ? other : bytes)

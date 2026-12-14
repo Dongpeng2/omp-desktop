@@ -28,17 +28,27 @@ static partial class Mutation
             objects.Publish(root, request[3], temp, request[8], size);
     }
 
-    [DllImport("ntdll.dll")]
-    static extern uint NtQuerySecurityObject(SafeFileHandle handle, uint fields, [Out] byte[] descriptor, int length, out int needed);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityInfo(SafeFileHandle handle, int type, int fields, out IntPtr owner, out IntPtr group,
+        out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
+    [DllImport("advapi32.dll")]
+    static extern int GetSecurityDescriptorLength(IntPtr descriptor);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr memory);
 
     static byte[] DirectoryPermissions(SafeFileHandle directory)
     {
-        int size;
-        // OWNER | GROUP | DACL; STATUS_BUFFER_TOO_SMALL supplies the descriptor size.
-        Require(NtQuerySecurityObject(directory, 7, null, 0, out size) == 0xc0000023, "unsupported");
-        var bytes = new byte[size];
-        CheckStatus(NtQuerySecurityObject(directory, 7, bytes, bytes.Length, out size));
-        return bytes;
+        // Use the same Windows inheritance view as FileStream.GetAccessControl.
+        // Raw NT descriptors of legacy directories can omit INHERITED_ACE.
+        IntPtr owner, group, dacl, sacl, descriptor;
+        Require(GetSecurityInfo(directory, 1, 7, out owner, out group, out dacl, out sacl, out descriptor) == 0, "denied");
+        try
+        {
+            var bytes = new byte[GetSecurityDescriptorLength(descriptor)];
+            Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+            return bytes;
+        }
+        finally { LocalFree(descriptor); }
     }
 
     [DllImport("advapi32.dll")]
