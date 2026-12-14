@@ -2,7 +2,16 @@ import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { constants, createHash, generateKeyPairSync, randomBytes, verify } from "node:crypto"
 import { createReadStream } from "node:fs"
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -15,7 +24,7 @@ const builder = createRequire(import.meta.resolve("electron-builder"))
 const dependency = createRequire(builder.resolve("app-builder-lib"))
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "omp 조립-"))
+  const root = await mkdtemp(join(await realpath(tmpdir()), "omp 조립-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const directory = join(root, "out")
   const output = join(root, "artifacts")

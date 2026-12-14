@@ -138,14 +138,16 @@ test("R02-AC2 관리형 배포 정보를 보고 취소하거나 승인 후 새 �
     version: release.version,
     protocol: 2,
   }
-  runtime.install.mockResolvedValue({
-    ok: true,
-    data: { state: "ready", current, candidates: [current] },
-  })
+  const response = Promise.withResolvers<unknown>()
+  runtime.install.mockReturnValue(response.promise)
   await user.click(button("관리형 설치 확인"))
+  expect(screen.getByText(/다음 창에서 승인하면/)).toBeTruthy()
   await user.click(button("설치"))
   expect(runtime.install).toHaveBeenCalledWith({ releaseId: release.releaseId })
-  expect(screen.getByText(/현재 선택.*관리형 설치본.*19\.10\.0/)).toBeTruthy()
+  expect(screen.queryByText(/다음 창에서 승인하면/)).toBeNull()
+  expect(screen.getByText(release.path)).toBeTruthy()
+  response.resolve({ ok: true, data: { state: "ready", current, candidates: [current] } })
+  expect(await screen.findByText(/현재 선택.*관리형 설치본.*19\.10\.0/)).toBeTruthy()
   expect(screen.getByText(/연결 검증됨.*RPC-UI v2/)).toBeTruthy()
 })
 

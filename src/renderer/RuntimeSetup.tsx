@@ -362,7 +362,6 @@ export function RuntimeSetup({
                 {ko ? "대상" : "Target"}: OMP {progress.target.version}
               </h2>
               <code className="select-text">{progress.target.path}</code>
-              {!failed && <p className="hint">{verification}</p>}
             </>
           )}
         </div>

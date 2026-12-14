@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -18,7 +18,7 @@ function run(file, args, cwd) {
 }
 
 before(() => {
-  build = mkdtempSync(join(tmpdir(), "omp child build-"))
+  build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp child build-"))
   exe = join(build, "Fixture app.exe")
   writeFileSync(join(build, "Fixture.cs"), harness())
   run(
@@ -31,7 +31,7 @@ before(() => {
 after(() => rmSync(build, { recursive: true, force: true, maxRetries: 3 }))
 
 function fixture(mode) {
-  const cwd = mkdtempSync(join(tmpdir(), "omp child-"))
+  const cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "omp child-"))
   try {
     run(exe, [mode], cwd)
   } finally {

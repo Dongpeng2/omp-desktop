@@ -91,6 +91,15 @@ class TransferClient
                 return 0;
             }
             string scenario = File.ReadAllText(Path.Combine(Root, "scenario"));
+            if (scenario == "first")
+            {
+                // Wait for the owner to expose the verified process before completing the session.
+                Request(prepare + Name, "PREPARED");
+                Request(drop + Name, "DROPPED");
+                File.WriteAllText(trace,"first");
+                Console.WriteLine("CLOSE " + token);
+                return 0;
+            }
             if (scenario == "disconnect")
             {
                 Request(prepare + Name, "PREPARED");

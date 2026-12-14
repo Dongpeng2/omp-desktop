@@ -139,13 +139,14 @@ namespace OmpDesktop
                 Selection selected;
                 if (active == null)
                 {
-                    Require(Directory.GetFileSystemEntries(data).Length == 0 && Directory.GetFileSystemEntries(versions).Length == 0);
+                    Require(Directory.GetFileSystemEntries(versions).Length == 0);
+                    held.CheckInitialData(data);
                     if (Build.Target == "Installed")
                         Require(Self == Path.Combine(Test ?? Folder(Environment.SpecialFolder.LocalApplicationData),
                             "Programs", Build.Scope, "versions", Build.Version, Filename(Build.Version)));
                     selected = self;
-                    Custody.Reserve(data, selected.Slot);
                     active = selected.Seal(Build.Scope,Build.Target,null);
+                    Custody.Reserve(data, selected.Slot);
                     Custody.ReplacePointer(pointer,null,active);
                 }
                 else

@@ -1,6 +1,11 @@
 import { useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
-import type { Channel, DesktopUpdate, UpdateAccount } from "../shared/updates"
+import {
+  type Channel,
+  type DesktopUpdate,
+  type UpdateAccount,
+  updateFailure,
+} from "../shared/updates"
 import { CheckedAt, ReleaseNotes } from "./RuntimeSetup"
 
 type AccountAction = "accounts" | "select" | "disconnect" | "issue" | "login"
@@ -132,15 +137,6 @@ function Account({ ko, account }: { ko: boolean; account?: UpdateAccount }) {
   )
 }
 
-function failure(code: ErrorCode, review: boolean) {
-  if (code === "disconnected") return "credentials"
-  if (code === "denied") return "denied"
-  if (code === "unsupported" || code === "conflict") return "unverified"
-  if (code === "stale") return "changed"
-  if (code === "busy") return "deferred"
-  return review ? "interrupted" : "failed"
-}
-
 function Release({
   ko,
   status,
@@ -164,7 +160,7 @@ function Release({
   const state = checking
     ? "checking"
     : code && code !== "cancelled"
-      ? failure(code, progress?.action === "review")
+      ? updateFailure(code, progress?.action === "review")
       : status.state
   const offer = state === "available" && target && account ? status.offer : undefined
   async function run(action: "check" | "review", request: Request) {

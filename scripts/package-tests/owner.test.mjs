@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -15,7 +16,7 @@ import { basename, join } from "node:path"
 import { after, before, test } from "node:test"
 import { buildOwner } from "../build-owner.mjs"
 
-const build = mkdtempSync(join(tmpdir(), "omp owner-"))
+const build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp owner-"))
 const host = join(build, "테스트 Desktop.exe")
 const addon = join(build, "owner.node")
 const parent = join(build, "테스트 Launcher.exe")
@@ -40,7 +41,7 @@ before(async () => {
 after(() => rmSync(build, { recursive: true, force: true, maxRetries: 3 }))
 
 function fixture(t) {
-  const cwd = mkdtempSync(join(tmpdir(), "omp owner run-"))
+  const cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "omp owner run-"))
   t.after(() => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }))
   return cwd
 }

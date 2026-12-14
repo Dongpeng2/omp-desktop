@@ -43,6 +43,8 @@ const desktop = z.strictObject({
     "unverified",
     "downloading",
     "deferred",
+    "changed",
+    "interrupted",
   ]),
   current: version,
   target: binaryTarget.optional(),
@@ -52,6 +54,16 @@ const desktop = z.strictObject({
   offer: desktopProposal.optional(),
 })
 export type DesktopUpdate = z.infer<typeof desktop>
+
+export function updateFailure(code: unknown, review: boolean) {
+  if (code === "disconnected") return "credentials"
+  if (code === "denied") return "denied"
+  if (code === "unsupported" || code === "conflict") return "unverified"
+  if (code === "stale") return "changed"
+  if (code === "busy") return "deferred"
+  return review ? "interrupted" : "failed"
+}
+
 export const updateSnapshot = z.strictObject({
   revision: z.int().nonnegative(),
   desktop,

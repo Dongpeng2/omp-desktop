@@ -8,6 +8,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   symlink,
@@ -24,7 +25,7 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 30
 const version = "1.0.0-beta.1"
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "omp-first-"))
+  const root = await mkdtemp(join(await realpath(tmpdir()), "omp-first-"))
   t.after(() => rm(root, { recursive: true }))
   const scope = `OMPDesktop-Test-${randomBytes(16).toString("hex")}`
   const testRoot = join(root, "시험 사용자")

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto"
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
@@ -55,7 +55,7 @@ class Switch {
 test("R17-AC3 후보 자료가 준비될 때까지 원본을 잠그고 다른 스트림과 미확인 사본을 보존한다", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "omp-slot-"))
+  const dir = await mkdtemp(join(await realpath(tmpdir()), "omp-slot-"))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const exe = join(dir, "switch.exe")
   const program = join(dir, "Switch.cs")
@@ -116,7 +116,7 @@ async function launcher(directory, version, options, execution) {
 test("R17-AC3 전송 순서를 강제하고 후보 취소 후 같은 세대에서 다시 승인할 수 있다", {
   skip: process.platform !== "win32" || process.arch !== "x64",
 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "omp-transfer-"))
+  const root = await mkdtemp(join(await realpath(tmpdir()), "omp-transfer-"))
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
   const directory = join(root, "client")
   await mkdir(join(directory, "resources"), { recursive: true })
@@ -165,8 +165,23 @@ test("R17-AC3 전송 순서를 강제하고 후보 취소 후 같은 세대에�
     assert.deepEqual(await readdir(join(slot, "downloads")), [])
   }
 
+  // Simulate loss after an exclusive first-slot reservation and before the selector is made durable.
+  await exercise("first", "first")
+  const data = join(slot, "data")
+  const original = (await readdir(data))[0]
+  assert.match(original, /^[a-f0-9]{32}$/)
+  await rm(join(slot, "selected"))
+  const marker = join(data, original, "keep")
+  await writeFile(marker, "do not adopt")
+  await exercise("first", "", true)
+  assert.equal(await readFile(marker, "utf8"), "do not adopt")
+  await rm(marker)
+  await exercise("first", "first")
+  assert.deepEqual(await readdir(join(data, original)), [])
+  assert.equal((await readdir(data)).length, 2)
+
   await exercise("cancel", "restaged")
-  assert.equal((await readdir(join(slot, "data"))).length, 1)
+  assert.equal((await readdir(data)).filter((id) => id !== original).length, 1)
   assert.deepEqual(
     await readFile(join(slot, "versions/1.0.1/OMP-Desktop-1.0.1-Portable-x64.exe")),
     await readFile(next.path),

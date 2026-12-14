@@ -180,6 +180,18 @@ namespace OmpDesktop
             return handle;
         }
 
+        internal void CheckInitialData(string data)
+        {
+            // A crash before selected was published may leave an empty reservation. Never adopt it.
+            foreach (string slot in Directory.EnumerateFileSystemEntries(data))
+            {
+                Require(Regex.IsMatch(Leaf(slot), @"\A[0-9a-f]{32}\z"));
+                Streams(Pin(slot, true), true);
+                using (var entries = Directory.EnumerateFileSystemEntries(slot).GetEnumerator())
+                    Require(!entries.MoveNext());
+            }
+        }
+
         internal void PinDirectory(string absolute)
         {
             Pin(absolute, false);

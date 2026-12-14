@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { type BrowserWindow, shell } from "electron"
-import type { BinaryTarget, Channel, DesktopUpdate, UpdateAccount } from "../../shared/updates"
+import {
+  type BinaryTarget,
+  type Channel,
+  type DesktopUpdate,
+  type UpdateAccount,
+  updateFailure,
+} from "../../shared/updates"
 import { confirm, loginToken } from "../dialogs"
 import { DesktopError } from "../ipc"
 import { type AccountStore, accounts, type Binding, credentials } from "./accounts"
@@ -38,23 +44,6 @@ const issueUrl =
 
 function current(signal: AbortSignal) {
   if (signal.aborted) throw new DesktopError("stale")
-}
-
-function errorState(error: unknown): DesktopUpdate["state"] {
-  const code = error instanceof Error && "code" in error ? error.code : "io"
-  switch (code) {
-    case "denied":
-      return "denied"
-    case "disconnected":
-      return "credentials"
-    case "unsupported":
-    case "conflict":
-      return "unverified"
-    case "busy":
-      return "deferred"
-    default:
-      return "failed"
-  }
 }
 
 function identity({ id, login, source, expiresAt }: Binding) {
@@ -334,7 +323,10 @@ export class DesktopUpdates {
     this.release = undefined
     this.status = {
       ...this.status,
-      state: errorState(error),
+      state: updateFailure(
+        error instanceof Error && "code" in error ? error.code : "io",
+        this.reviewing,
+      ),
       checkedAt: Date.now(),
       offer: undefined,
     }

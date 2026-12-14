@@ -59,7 +59,7 @@ const row = {
   ],
 }
 function setup(saved = true) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "desktop-dist-"))
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-dist-"))
   onTestFinished(() => rmSync(root, { force: true, recursive: true }))
   const store = new AccountStore(root, {
     isEncryptionAvailable: () => true,
@@ -177,6 +177,7 @@ test("R17-AC3 승인 중 자산이 바뀌면 이전 서명으로 실행 파일�
   })
   expect(download).not.toHaveBeenCalled()
   expect(service.state.offer).toBeUndefined()
+  expect(service.state.state).toBe("changed")
 })
 
 test("R17-AC3 승인 도중 여유 공간이 사라지면 파일을 받지 않는다", async () => {
@@ -217,6 +218,7 @@ test("R17-AC3 다운로드가 실패하면 승인으로 예약한 파일만 돌�
   await service.check()
   vi.mocked(download).mockRejectedValueOnce(new Error("transport"))
   await expect(service.update(service.state.offer?.id ?? "")).rejects.toThrow("transport")
+  expect(service.state.state).toBe("interrupted")
   expect(activate).not.toHaveBeenCalled()
   expect(drop).toHaveBeenCalledWith(file.path)
   await service.check()

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
@@ -31,7 +31,7 @@ static class Check {
 test("R17-AC3·4 전환 기록을 현재 사용자·형식에 고정하고 낮거나 같은 버전을 거부한다", {
   skip: process.platform !== "win32",
 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "desktop-selector-"))
+  const root = await mkdtemp(join(await realpath(tmpdir()), "desktop-selector-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const exe = join(root, "check.exe")
   const source = join(root, "check.cs")

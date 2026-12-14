@@ -170,12 +170,26 @@ test("R17-AC3 서명 확인이 실패하면 이전 제안을 다시 실행하지
   await user.click(button("Desktop 업데이트 검토"))
   expect(screen.getByText(/서명.*설치할 수 없습니다/)).toBeTruthy()
   expect(screen.getByText(/파일 무결성/)).toBeTruthy()
-  for (const state of ["unverified", "denied", "deferred", "downloading"] as const) {
+  for (const state of [
+    "unverified",
+    "denied",
+    "deferred",
+    "downloading",
+    "changed",
+    "interrupted",
+  ] as const) {
     rerender(<Updates {...props} status={{ ...available, state, checkedAt: 123456 }} />)
     expect(screen.queryByRole("button", { name: "Desktop 업데이트 검토" })).toBeNull()
     expect(screen.queryByText(/최신 버전/)).toBeNull()
     expect(screen.getByRole("status").textContent).toContain(
-      { unverified: "서명", denied: "읽기 권한", deferred: "보류", downloading: "다운로드" }[state],
+      {
+        unverified: "서명",
+        denied: "읽기 권한",
+        deferred: "보류",
+        downloading: "다운로드",
+        changed: "대상이 변경",
+        interrupted: "진행하지 못했습니다",
+      }[state],
     )
   }
   expect(api.update).toHaveBeenCalledTimes(1)

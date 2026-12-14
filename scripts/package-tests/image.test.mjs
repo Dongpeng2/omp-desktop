@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   symlink,
@@ -30,7 +31,7 @@ const identity = () => ({
 })
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "omp-image-"))
+  const root = await mkdtemp(join(await realpath(tmpdir()), "omp-image-"))
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 2 }))
   const source = join(root, "실행 파일")
   const output = join(root, "output")

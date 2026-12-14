@@ -1,6 +1,14 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import {
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
@@ -18,7 +26,7 @@ function run(file, args, cwd) {
 }
 
 before(() => {
-  build = mkdtempSync(join(tmpdir(), "omp lease build-"))
+  build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp lease build-"))
   exe = join(build, "OMP-Desktop-1.0.0-Portable-x64.exe")
   writeFileSync(join(build, "Fixture.cs"), harness())
   const sources = ["Custody.cs", "Child.cs", "Lease.cs"].map((name) => join(source, name))
@@ -32,7 +40,7 @@ before(() => {
 after(() => rmSync(build, { recursive: true, force: true, maxRetries: 3 }))
 
 function fixture(mode, inspect) {
-  const cwd = mkdtempSync(join(tmpdir(), "omp lease-"))
+  const cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "omp lease-"))
   try {
     run(exe, [mode], cwd)
     inspect?.(cwd)
