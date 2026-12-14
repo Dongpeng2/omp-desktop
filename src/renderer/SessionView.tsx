@@ -245,7 +245,7 @@ export function SessionView({
 }) {
   const { session, workspace, history, generation } = active
   const [messages, setMessages] = useState(history.messages)
-  const { controls, draft, problem } = useChat(active, mode, connected, (rows) =>
+  const { controls, draft, problem, toolActions } = useChat(active, mode, connected, (rows) =>
     setMessages((previous) => previous.concat(rows)),
   )
   const issue = draft.error ? { action: "draft" as const, code: draft.error } : problem

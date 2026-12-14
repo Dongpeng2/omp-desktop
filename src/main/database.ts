@@ -227,6 +227,15 @@ const migrations = [
   CREATE INDEX mutationHistory ON mutations(workspaceId,relativePath,createdAt);
   CREATE UNIQUE INDEX pendingMutation ON mutations(rootIdentity,relativePath)
     WHERE state NOT IN ('completed','cancelled');`,
+
+  `CREATE TABLE toolSessions (
+    sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
+    mode TEXT CHECK(mode IN ('plan','implement')),
+    approval TEXT CHECK(approval IS NULL OR mode IS 'plan'),
+    boundary INTEGER CHECK(boundary > 256),
+    digest TEXT CHECK(length(digest) = 64),
+    CHECK((boundary IS NULL) = (digest IS NULL))
+  ) STRICT;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

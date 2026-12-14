@@ -145,6 +145,7 @@ test("R10-AC4 v3 작업의 새 보호 기록이 중단 뒤 다시 열리고 원�
   prior.exec(`${project}
     INSERT INTO runs(id,sessionId,state,startedAt) VALUES ('r','s','interrupted',1);
     INSERT INTO checkpoints(id,runId,state,createdAt,sourceRef) VALUES ('c','r','ready',2,'snapshot');
+    DROP TABLE IF EXISTS toolSessions;
     DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     PRAGMA user_version=3;
@@ -177,6 +178,7 @@ test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기�
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
+    DROP TABLE IF EXISTS toolSessions;
     DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
@@ -202,6 +204,7 @@ test("R04-AC6 v3의 기존 초안과 전송 도중 끊긴 입력을 별도로 �
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
+    DROP TABLE IF EXISTS toolSessions;
     DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     PRAGMA user_version=3;
@@ -227,6 +230,7 @@ function versionOne(dir: string) {
   using db = openDatabase(dir)
   db.exec(`${project}
     UPDATE appState SET selectedSessionId='s', cleanExit=0;
+    DROP TABLE IF EXISTS toolSessions;
     DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
@@ -263,7 +267,7 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   })
 
   using upgraded = openDatabase(dir)
-  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5)
+  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(6)
   expect(
     upgraded
       .prepare(`SELECT i.title, i.revision, a.cleanExit FROM appState a

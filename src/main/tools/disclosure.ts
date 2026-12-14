@@ -100,6 +100,9 @@ export type ReadProof = { path: string; parentId: string; fileId: string; hash: 
 // 한 권한 세대 안에서 명시적으로 기억한 정규 파일만 대조한다.
 export class RememberedReads {
   private readonly files = new Map<string, ReadProof>()
+  get any() {
+    return this.files.size > 0
+  }
 
   remember(proof: ReadProof): void {
     this.files.set(proof.path, { ...proof })
