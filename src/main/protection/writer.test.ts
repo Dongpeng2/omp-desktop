@@ -132,6 +132,36 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     })
     afterAll(() => rmSync(suite, { recursive: true, force: true }))
 
+    test("미선택 대화 없이 작업 위치만으로 저장하고 대화 명의의 편집과 작업 위치 명의의 AI 요청은 거절한다", async () => {
+      const { ctx, db, cwd, edit, checkpoint } = setup()
+      const file = join(cwd, "기존")
+      writeFileSync(file, "old")
+      const change = await edit("기존", Buffer.from("user"))
+      await expect(publish(ctx, [change])).rejects.toThrow("denied")
+      const editor = { ...ctx, sessionId: null }
+      const point = await checkpoint()
+      await expect(
+        publish(editor, [
+          {
+            ...change,
+            actor: {
+              kind: "ai-write",
+              checkpointId: point.id,
+              runId: point.runId,
+              toolCallId: "call",
+              callId: "one",
+              argsHash: hash("sha256", "user"),
+            },
+          },
+        ]),
+      ).rejects.toThrow("denied")
+      db.exec("DELETE FROM checkpoints;DELETE FROM runs;DELETE FROM sessions")
+      await publish(editor, [change])
+      expect(readFileSync(file, "utf8")).toBe("user")
+      expect(db.prepare("SELECT sessionId,workspaceId FROM mutations").all()).toEqual([
+        { sessionId: null, workspaceId: ctx.workspaceId },
+      ])
+    })
     test("편집기 저장은 원본과 실제 게시 정체를 별도로 보존한다", async () => {
       const { ctx, db, cwd, objects, edit } = setup()
       const file = join(cwd, "한글.txt")
@@ -139,7 +169,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       const after = Buffer.from([0, 255, 13, 10])
       writeFileSync(file, before)
       const write = await edit("한글.txt", after)
-      const [id] = await publish(ctx, [write])
+      const [id] = await publish({ ...ctx, sessionId: null }, [write])
       const row = db.prepare("SELECT * FROM mutations").get()
       const actual = await objects.capture(ctx.root, "한글.txt")
       expect(readFileSync(file)).toEqual(after)
@@ -311,7 +341,9 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
           writeFileSync(join(objects.directory, hash("sha256", "old")), "bad")
         }
       }
-      await expect(publish(ctx, [write])).rejects.toBeInstanceOf(DesktopError)
+      await expect(publish({ ...ctx, sessionId: null }, [write])).rejects.toBeInstanceOf(
+        DesktopError,
+      )
       expect(damaged).toBe(true)
       expect(readFileSync(path, "utf8")).toBe("old")
       const row = db.prepare("SELECT * FROM mutations").get()
@@ -380,7 +412,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
         },
       }
       await expect(
-        publish(current, [await edit("B", Buffer.from("unrelated"))]),
+        publish({ ...current, sessionId: null }, [await edit("B", Buffer.from("unrelated"))]),
       ).rejects.toBeInstanceOf(DesktopError)
       expect(existsSync(join(cwd, "b"))).toBe(false)
       const undo = await edit("a", Buffer.from("old"))
@@ -406,7 +438,9 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       writeFileSync(file, "external")
       const bytes = readFileSync(idx)
       const index = await captureIndex(ctx.root, ctx.repository, objects)
-      await publish(ctx, [{ ...(await edit("target", Buffer.from("saved"))), index }])
+      await publish({ ...ctx, sessionId: null }, [
+        { ...(await edit("target", Buffer.from("saved"))), index },
+      ])
       expect(readFileSync(idx)).toEqual(bytes)
       expect(readFileSync(file, "utf8")).toBe("saved")
       ctx.assertAccess = () => {
@@ -417,7 +451,9 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
           writeFileSync(`${idx}.lock`, "busy")
       }
       await expect(
-        publish(ctx, [{ ...(await edit("target", Buffer.from("blocked"))), index }]),
+        publish({ ...ctx, sessionId: null }, [
+          { ...(await edit("target", Buffer.from("blocked"))), index },
+        ]),
       ).rejects.toMatchObject({ code: "conflict" })
       expect(readFileSync(`${idx}.lock`, "utf8")).toBe("busy")
       expect(readFileSync(idx)).toEqual(bytes)
@@ -431,12 +467,15 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       const sub = join(cwd, "sub")
       mkdirSync(sub)
       const index = await captureIndex(ctx.root, ctx.repository, objects)
+      writeFileSync(join(sub, "file"), "unchanged")
       const write = await edit("sub/file", Buffer.from("user"))
       write.index = index
       write.parentIdentity = inspectRoot(sub).identity
-      await expect(publish(ctx, [write])).rejects.toBeInstanceOf(DesktopError)
+      await expect(publish({ ...ctx, sessionId: null }, [write])).rejects.toBeInstanceOf(
+        DesktopError,
+      )
       expect(db.prepare("SELECT id FROM mutations").get()).toBeUndefined()
-      expect(existsSync(join(sub, "file"))).toBe(false)
+      expect(readFileSync(join(sub, "file"), "utf8")).toBe("unchanged")
     })
 
     test("역복원은 앞 원장의 출처와 직전 보관본까지 일치해야 시작한다", async () => {
@@ -522,7 +561,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
         )
         await publish(other, [await make("other", next)])
       } else if (which === "에디터가 같은 파일을 교체")
-        await publish(ctx, [await edit("target", Buffer.from("other"))])
+        await publish({ ...ctx, sessionId: null }, [await edit("target", Buffer.from("other"))])
       else writeFileSync(path, "other")
       await expect(publish(ctx, [await make("overwrite")])).rejects.toThrow("conflict")
       expect(readFileSync(path, "utf8")).toBe("other")
@@ -588,9 +627,9 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
           writeFileSync(foreign, "foreign", { flag: "wx" })
         }
       }
-      await expect(publish(ctx, [await edit("target", Buffer.from("new"))])).rejects.toBeInstanceOf(
-        DesktopError,
-      )
+      await expect(
+        publish({ ...ctx, sessionId: null }, [await edit("target", Buffer.from("new"))]),
+      ).rejects.toBeInstanceOf(DesktopError)
       expect(readFileSync(file, "utf8")).toBe("new")
       expect(foreign && readFileSync(foreign, "utf8")).toBe("foreign")
       expect(db.prepare("SELECT state,observedRef FROM mutations").get()).toEqual({

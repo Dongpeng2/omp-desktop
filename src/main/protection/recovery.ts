@@ -8,7 +8,7 @@ import { acknowledge, type Observation, reattach } from "./interrupted"
 import { recoveryList } from "./list"
 import { type Plan, plan, selectedWrites } from "./plan"
 import { project, selection } from "./projection"
-import { assertScope, type Context, type Expected } from "./records"
+import { assertOwner, type Context, type Expected, type OwnerContext } from "./records"
 import { publish } from "./writer"
 
 const lifetime = 5 * 60 * 1000
@@ -16,7 +16,7 @@ type Evidence = { scope: string; until: number } & (
   | { pending: Map<string, Observation> }
   | { plan: Plan; display: ReturnType<typeof project> }
 )
-function binding(ctx: Context) {
+function binding(ctx: OwnerContext) {
   return JSON.stringify([
     ctx.projectId,
     ctx.workspaceId,
@@ -44,20 +44,20 @@ export class Recovery {
     clearTimeout(this.expiry)
     this.evidence = undefined
   }
-  private take(ctx: Context) {
+  private take(ctx: OwnerContext) {
     const saved = this.evidence
     this.clear()
     if (!saved || saved.scope !== binding(ctx) || saved.until <= Date.now())
       throw new DesktopError("stale")
-    assertScope(ctx)
+    assertOwner(ctx)
     return saved
   }
-  private remember(ctx: Context) {
-    assertScope(ctx)
+  private remember(ctx: OwnerContext) {
+    assertOwner(ctx)
     this.expiry = setTimeout(() => this.clear(), lifetime).unref()
     return { scope: binding(ctx), until: Date.now() + lifetime }
   }
-  async list(ctx: Context) {
+  async list(ctx: OwnerContext) {
     this.clear()
     const { view, pending } = await recoveryList(ctx)
     if (pending.size) this.evidence = { ...this.remember(ctx), pending }
@@ -124,7 +124,7 @@ export class Recovery {
     for (const path of view.conflicts) unselected.delete(path)
     return { applied, skipped: [...unselected], conflicts: view.conflicts }
   }
-  async acknowledge(ctx: Context, id: string) {
+  async acknowledge(ctx: OwnerContext, id: string) {
     const saved = this.take(ctx)
     const item = "pending" in saved && saved.pending.get(id)
     if (!item) throw new DesktopError("stale")

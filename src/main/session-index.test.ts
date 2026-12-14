@@ -266,10 +266,14 @@ test("R10-AC4 중단된 저장을 확인하기 전에는 복구 진입점인 휴
   const { index, a, db } = setup()
   const first = index.add(a.projectId, a.workspaceId, original())
   index.edit({ ...first, action: "delete" })
+  db.prepare(
+    "INSERT INTO runs(id,sessionId,state,startedAt,endedAt) VALUES ('r',?,'unknown',1,2)",
+  ).run(first.sessionId)
+  db.exec("INSERT INTO checkpoints(id,runId,state,createdAt) VALUES ('c','r','interrupted',2)")
   db.prepare(`INSERT INTO mutations (
-    id,sessionId,workspaceId,kind,generation,ordinal,relativePath,rootIdentity,parentIdentity,indexRef,
+    id,sessionId,workspaceId,kind,checkpointId,runId,toolCallId,generation,ordinal,relativePath,rootIdentity,parentIdentity,indexRef,
     preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
-    VALUES ('op',?,?,'editor-save','g',0,'a.txt','4:1','4:1','index','before','after','{}','stage','held','detached',3)`).run(
+    VALUES ('op',?,?,'ai-write','c','r','tool','g',0,'a.txt','4:1','4:1','index','before','after','{}','stage','held','detached',3)`).run(
     first.sessionId,
     a.workspaceId,
   )

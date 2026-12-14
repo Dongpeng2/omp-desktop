@@ -11,14 +11,14 @@ import { mutate } from "./mutation"
 import { safeFile, separate } from "./objects"
 import {
   actor,
-  assertScope,
-  type Context,
+  assertOwner,
   type Expected,
   expected,
+  type OwnerContext,
   readRef,
   saveRef,
 } from "./records"
-import { loadCheckpoint } from "./snapshot"
+import { verifyCheckpointSource } from "./snapshot"
 import { entry, type FileRef, fileRef, indexRef } from "./types"
 
 type Residue = "none" | "owned" | "unknown"
@@ -35,7 +35,7 @@ export type Observation = {
 
 const journal = z.object({
   id: z.uuid().lowercase(),
-  sessionId: z.string(),
+  sessionId: z.string().nullable(),
   workspaceId: z.string(),
   projectId: z.string(),
   rootIdentity: entry.shape.identity,
@@ -76,27 +76,46 @@ function failure(error: unknown): never {
   throw new DesktopError("io")
 }
 
-function pending(ctx: Context, id: string) {
-  assertScope(ctx)
+function pending(ctx: OwnerContext, id: string) {
+  assertOwner(ctx)
   separate(ctx.root, ctx.objects.directory)
   if (ctx.repository && ctx.repository !== ctx.root) separate(ctx.repository, ctx.objects.directory)
+  const local = ctx.repository ?? ctx.root
   const row = ctx.db
     .prepare(`SELECT m.*,w.projectId,i.preHash,i.expectedHash,c.sourceRef AS checkpointRef,
       c.runId AS checkpointRun,c.state AS checkpointState FROM mutations m
     JOIN workspaces w ON w.id=m.workspaceId
+    JOIN projects p ON p.id=w.projectId
+    LEFT JOIN sessions owner ON owner.id=m.sessionId AND owner.workspaceId=m.workspaceId
     LEFT JOIN checkpoints c ON c.id=m.checkpointId
     LEFT JOIN runs run ON run.id=c.runId AND run.sessionId=m.sessionId
     LEFT JOIN restores r ON r.id=m.restoreId AND r.checkpointId=m.checkpointId AND r.state='pending'
     LEFT JOIN restoreItems i ON i.restoreId=r.id AND i.relativePath=m.relativePath AND i.preRef=m.preRef AND i.state='pending'
-    WHERE m.id=? AND m.sessionId=? AND m.workspaceId=? AND m.rootIdentity=?
+    WHERE m.id=? AND m.rootIdentity=? AND w.identity=m.rootIdentity
+      AND (m.sessionId IS NULL OR owner.id IS NOT NULL)
+      AND ((m.sessionId=? AND m.workspaceId=?) OR (? IS NULL AND w.rootKey=? AND w.displayPath=?
+        AND p.rootKey=? AND p.displayPath=? AND (p.id=? OR p.trustedIdentity=?)))
       AND m.state NOT IN ('completed','cancelled') AND (m.restoreId IS NULL OR i.restoreId IS NOT NULL)
       AND (m.checkpointId IS NULL OR (run.id IS NOT NULL AND c.sourceRef IS NOT NULL))`)
-    .get(id, ctx.sessionId, ctx.workspaceId, ctx.root.identity)
+    .get(
+      id,
+      ctx.root.identity,
+      ctx.sessionId,
+      ctx.workspaceId,
+      ctx.sessionId,
+      ctx.root.rootKey,
+      ctx.root.displayPath,
+      local.rootKey,
+      local.displayPath,
+      ctx.projectId,
+      local.identity,
+    )
   if (!row) throw new DesktopError("stale")
   const m = journal.parse(row)
   const intent = actor.parse(JSON.parse(m.intent))
   if (
     m.kind !== intent.kind ||
+    (intent.kind === "editor-save") !== (m.sessionId === null) ||
     (intent.kind === "ai-write" && m.checkpointRun !== intent.runId) ||
     (!("restoreId" in intent) && m.ordinal !== 0) ||
     m.checkpointId !== ("checkpointId" in intent ? intent.checkpointId : null) ||
@@ -130,8 +149,8 @@ function pending(ctx: Context, id: string) {
           intent.sourceId,
           intent.checkpointId,
           m.relativePath,
-          ctx.sessionId,
-          ctx.workspaceId,
+          m.sessionId,
+          m.workspaceId,
           ctx.root.identity,
           m.parentIdentity,
         )
@@ -181,16 +200,16 @@ async function residue(path: string, identity: string | null, ref: Expected): Pr
   }
 }
 
-async function verifyBytes(ctx: Context, ref: Expected) {
+async function verifyBytes(ctx: OwnerContext, ref: Expected) {
   if (ref.exists && (await ctx.objects.get(ref.sha256)).length !== ref.size)
     throw new DesktopError("conflict")
 }
 
-export async function inspectInterruption(ctx: Context, id: string): Promise<Observation> {
+export async function inspectInterruption(ctx: OwnerContext, id: string): Promise<Observation> {
   return observe(ctx, id, false)
 }
 
-async function observe(ctx: Context, id: string, cleaned: boolean): Promise<Observation> {
+async function observe(ctx: OwnerContext, id: string, cleaned: boolean): Promise<Observation> {
   try {
     const m = pending(ctx, id)
     const { relativePath, stagedIdentity } = m
@@ -200,7 +219,18 @@ async function observe(ctx: Context, id: string, cleaned: boolean): Promise<Obse
     const desired = await readRef(ctx, m.expectedRef, expected)
     const index = await readRef(ctx, m.indexRef, indexRef)
     if (m.checkpointId) {
-      const point = await loadCheckpoint(ctx, m.checkpointId)
+      if (
+        !m.sessionId ||
+        !m.checkpointRef ||
+        !m.checkpointRun ||
+        !["ready", "completed", "interrupted"].includes(m.checkpointState ?? "")
+      )
+        throw new DesktopError("invalid")
+      const point = await verifyCheckpointSource(
+        { ...ctx, sessionId: m.sessionId, workspaceId: m.workspaceId, projectId: m.projectId },
+        m.checkpointId,
+        { sourceRef: m.checkpointRef, runId: m.checkpointRun },
+      )
       const parent = relativePath.substring(0, relativePath.lastIndexOf("/"))
       const key = relativePath.toUpperCase()
       if (
@@ -331,7 +361,7 @@ async function observe(ctx: Context, id: string, cleaned: boolean): Promise<Obse
   }
 }
 
-export async function reattach(ctx: Context, previous: Observation): Promise<void> {
+export async function reattach(ctx: OwnerContext, previous: Observation): Promise<void> {
   const proof = evidence.get(previous)
   if (!proof || proof.generation !== ctx.generation) throw new DesktopError("stale")
   evidence.delete(previous)
@@ -389,7 +419,7 @@ export async function reattach(ctx: Context, previous: Observation): Promise<voi
     failure(error)
   }
 }
-export async function acknowledge(ctx: Context, previous: Observation): Promise<void> {
+export async function acknowledge(ctx: OwnerContext, previous: Observation): Promise<void> {
   const proof = evidence.get(previous)
   if (!proof || proof.generation !== ctx.generation) throw new DesktopError("stale")
   evidence.delete(previous)

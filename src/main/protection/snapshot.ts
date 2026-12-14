@@ -304,6 +304,17 @@ export async function checkpoint(
 
 export async function loadCheckpoint(ctx: Context, id: string): Promise<Manifest> {
   const row = sourceRow(ctx, id)
+  const snapshot = await verifyCheckpointSource(ctx, id, row)
+  check(isDeepStrictEqual(sourceRow(ctx, id), row))
+  return snapshot
+}
+
+// Verify stored bytes and lineage, not access: callers pin the source row before and after this read.
+export async function verifyCheckpointSource(
+  ctx: Context,
+  id: string,
+  row: { runId: unknown; sourceRef: string },
+): Promise<Manifest> {
   separate(ctx.root, ctx.objects.directory)
   const snapshot = await readRef(ctx, row.sourceRef, manifest)
   ctx.assertAccess()
@@ -327,7 +338,6 @@ export async function loadCheckpoint(ctx: Context, id: string): Promise<Manifest
         current.adminIdentity === snapshot.index.adminIdentity,
     )
   }
-  check(isDeepStrictEqual(sourceRow(ctx, id), row))
   repositoryBoundary(ctx, snapshot)
   check(
     !ctx.db

@@ -9,11 +9,12 @@ import { mutate, type Phase } from "./mutation"
 import { safeFile } from "./objects"
 import {
   actor,
-  assertScope,
+  assertOwner,
   type Context,
   type Expected,
   expected as expectedSchema,
   manifest,
+  type OwnerContext,
   readRef,
   saveRef,
   type Write,
@@ -110,8 +111,14 @@ async function undoSource(
   return () => check(isDeepStrictEqual(receipts(), snapshot))
 }
 
-async function source(ctx: Context, owner: Write["actor"], targets: Target[], index: IndexRef) {
+async function source(
+  ctx: OwnerContext,
+  owner: Write["actor"],
+  targets: Target[],
+  index: IndexRef,
+) {
   if (owner.kind === "editor-save") return
+  if (ctx.sessionId === null) throw new DesktopError("denied")
   const { checkpointId } = owner
   const lookup = ctx.db.prepare(`SELECT c.sourceRef,c.state,c.runId,r.state AS runState,r.endedAt
     FROM checkpoints c JOIN runs r ON c.runId=r.id WHERE c.id=? AND r.sessionId=?`)
@@ -213,18 +220,18 @@ async function source(ctx: Context, owner: Write["actor"], targets: Target[], in
   }
 }
 
-async function capture(ctx: Context, target: Target) {
+async function capture(ctx: OwnerContext, target: Target) {
   const { relativePath, parentIdentity } = target
   const file = await ctx.objects.capture(ctx.root, relativePath)
   check((await safeFile(ctx.root, relativePath)).parentIdentity === parentIdentity)
   return file
 }
 
-async function checkIndex(ctx: Context, index: IndexRef) {
+async function checkIndex(ctx: OwnerContext, index: IndexRef) {
   check(isDeepStrictEqual(await captureIndex(ctx.root, ctx.repository, ctx.objects), index))
 }
 
-async function preflight(ctx: Context, targets: Target[], indexRef: string) {
+async function preflight(ctx: OwnerContext, targets: Target[], indexRef: string) {
   const batch = []
   for (const [ordinal, target] of targets.entries()) {
     const { relativePath, parentIdentity, before, expected, after, actor } = target
@@ -281,7 +288,7 @@ type Receipt = {
 }
 
 async function apply(
-  ctx: Context,
+  ctx: OwnerContext,
   target: Target,
   row: Receipt,
   index: IndexRef,
@@ -380,11 +387,16 @@ async function apply(
   record("completed", row.stagedIdentity, observedRef)
 }
 
-export async function publish(ctx: Context, writes: readonly Write[]): Promise<string[]> {
+export async function publish(ctx: OwnerContext, writes: readonly Write[]): Promise<string[]> {
   try {
-    assertScope(ctx)
+    assertOwner(ctx)
     const first = writes[0]
     if (!first) throw new DesktopError("invalid")
+    if (
+      (first.actor.kind === "editor-save") !== (ctx.sessionId === null) ||
+      (ctx.sessionId === null && (!first.before.exists || first.after === null))
+    )
+      throw new DesktopError("denied")
     const index = indexRef.parse(first.index)
     const targets = writes.map(authorize)
     const owner = targets[0]?.actor
@@ -425,7 +437,7 @@ export async function publish(ctx: Context, writes: readonly Write[]): Promise<s
     const open = db.prepare(`SELECT id,relativePath,restoreId FROM mutations
       WHERE (workspaceId=? OR rootIdentity=?) AND state NOT IN ('completed','cancelled')`)
     function guard() {
-      assertScope(ctx)
+      assertOwner(ctx)
       binding?.verify()
       for (const pending of open.all(ctx.workspaceId, ctx.root.identity)) {
         if (typeof pending.id === "string" && ids.has(pending.id)) continue

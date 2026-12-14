@@ -51,7 +51,7 @@ function setup() {
   async function start() {
     const { id, manifest } = await checkpoint(ctx, "r")
     async function write(relativePath: string, after: Buffer | null, actor?: Write["actor"]) {
-      const owner = actor?.kind === "editor-save" ? { ...ctx, sessionId: "other" } : ctx
+      const owner = actor?.kind === "editor-save" ? { ...ctx, sessionId: null } : ctx
       const [receipt] = await publish(owner, [
         {
           actor: actor ?? {

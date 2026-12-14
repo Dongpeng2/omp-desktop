@@ -241,7 +241,7 @@ test("R10-AC1 같은 작업 위치의 다른 세션에 미해결 기록이 있�
   const { ctx, db } = setup()
   db.prepare(`INSERT INTO mutations(id, sessionId, workspaceId, kind, generation, ordinal, relativePath, rootIdentity,
     parentIdentity, indexRef, preRef, expectedRef, intent, stagedName, detachedName, state, createdAt)
-    VALUES(?, 'other', 'w', 'editor-save', 'previous', 0, 'original', ?, ?, 'damaged','damaged','damaged',
+    VALUES(?, NULL, 'w', 'editor-save', 'previous', 0, 'original', ?, ?, 'damaged','damaged','damaged',
     '{}','stage','held','conflict',1)`).run(randomUUID(), ctx.root.identity, ctx.root.identity)
   await expect(checkpoint(ctx, "r")).rejects.toThrow("conflict")
   expect(db.prepare("SELECT id FROM checkpoints").get()).toBeUndefined()

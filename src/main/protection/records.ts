@@ -32,6 +32,8 @@ export type Context = {
   generation: string
   assertAccess: () => void
 }
+export type WorkspaceContext = Omit<Context, "sessionId"> & { sessionId: null }
+export type OwnerContext = Context | WorkspaceContext
 export const expected = z.discriminatedUnion("exists", [
   z.strictObject({ exists: z.literal(false) }),
   z.strictObject({ exists: z.literal(true), sha256: hash, size: z.int().nonnegative() }),
@@ -66,17 +68,24 @@ export type Write = {
 }
 
 export function assertScope(ctx: Context) {
+  if (!ctx.sessionId) throw new DesktopError("denied")
+  assertOwner(ctx)
+}
+
+export function assertOwner(ctx: OwnerContext) {
   ctx.assertAccess()
   const { root, repository } = ctx
   const row = ctx.db
     .prepare(`SELECT p.rootKey, p.displayPath, p.trustedIdentity
-    FROM sessions s JOIN workspaces w ON s.workspaceId=w.id
+    FROM workspaces w
     JOIN projects p ON p.id=w.projectId
     JOIN workspaces own ON own.projectId=p.id AND own.kind='local' AND own.retiredAt IS NULL
-    WHERE s.id=? AND w.id=? AND p.id=? AND p.retiredAt IS NULL AND w.retiredAt IS NULL
+    WHERE (? IS NULL OR EXISTS (SELECT 1 FROM sessions s WHERE s.id=? AND s.workspaceId=w.id))
+      AND w.id=? AND p.id=? AND p.retiredAt IS NULL AND w.retiredAt IS NULL
       AND w.rootKey=? AND w.displayPath=? AND w.identity=? AND own.rootKey=p.rootKey
       AND own.displayPath=p.displayPath AND own.identity=p.trustedIdentity`)
     .get(
+      ctx.sessionId,
       ctx.sessionId,
       ctx.workspaceId,
       ctx.projectId,
@@ -103,7 +112,7 @@ export function assertScope(ctx: Context) {
   }
 }
 
-export async function readRef<T>(ctx: Context, ref: string, schema: z.ZodType<T>): Promise<T> {
+export async function readRef<T>(ctx: OwnerContext, ref: string, schema: z.ZodType<T>): Promise<T> {
   const data = await ctx.objects.get(ref)
   try {
     const value = JSON.parse(data.toString("utf8"))
@@ -114,6 +123,6 @@ export async function readRef<T>(ctx: Context, ref: string, schema: z.ZodType<T>
   }
 }
 
-export function saveRef(ctx: Context, value: unknown): Promise<string> {
+export function saveRef(ctx: OwnerContext, value: unknown): Promise<string> {
   return ctx.objects.put(Buffer.from(JSON.stringify(value)))
 }

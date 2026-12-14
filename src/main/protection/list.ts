@@ -4,7 +4,7 @@ import type { RecoveryList } from "../../shared/recovery"
 import { DesktopError } from "../ipc"
 import { inspectInterruption, type Observation } from "./interrupted"
 import { separate } from "./objects"
-import { assertScope, type Context, type Expected, manifest, readRef } from "./records"
+import { assertOwner, type Expected, manifest, type OwnerContext, readRef } from "./records"
 
 const id = z.uuid().lowercase()
 const source = z.object({
@@ -19,7 +19,7 @@ function revision(ref: Expected) {
   return ref.exists ? { size: ref.size, sha256: ref.sha256 } : null
 }
 
-export async function recoveryList(ctx: Context): Promise<{
+export async function recoveryList(ctx: OwnerContext): Promise<{
   view: RecoveryList
   pending: Map<string, Observation>
 }> {
@@ -29,7 +29,7 @@ export async function recoveryList(ctx: Context): Promise<{
     const active = ctx.db.prepare(`SELECT 1 FROM sessionIndex
       WHERE sessionId=? AND deletedAt IS NULL AND archivedAt IS NULL`)
     function checkAccess() {
-      assertScope(ctx)
+      assertOwner(ctx)
       if (
         ctx.sessionId !== sessionId ||
         ctx.workspaceId !== workspaceId ||
@@ -37,7 +37,7 @@ export async function recoveryList(ctx: Context): Promise<{
         ctx.root.identity !== scope.$root
       )
         throw new DesktopError("stale")
-      if (!active.get(sessionId)) throw new DesktopError("denied")
+      if (sessionId !== null && !active.get(sessionId)) throw new DesktopError("denied")
     }
     checkAccess()
     separate(ctx.root, ctx.objects.directory)
@@ -45,7 +45,7 @@ export async function recoveryList(ctx: Context): Promise<{
     const pending = new Map<string, Observation>()
     const interruptions: RecoveryList["interruptions"] = []
     const unresolved = ctx.db.prepare(`SELECT id,state,createdAt FROM mutations
-      WHERE sessionId=$session AND workspaceId=$workspace AND rootIdentity=$root
+      WHERE ($session IS NULL OR (sessionId=$session AND workspaceId=$workspace)) AND rootIdentity=$root
         AND state NOT IN ('completed','cancelled')
       ORDER BY createdAt DESC,id`)
     const open = unresolved.all(scope)
@@ -62,6 +62,11 @@ export async function recoveryList(ctx: Context): Promise<{
         current: revision(seen.current),
         unknownResidue: seen.stage === "unknown" || seen.held === "unknown",
       })
+    }
+    if (sessionId === null) {
+      if (open.length && !isDeepStrictEqual(open, unresolved.all(scope)))
+        throw new DesktopError("stale")
+      return { view: { items: [], interruptions }, pending }
     }
     const sources = ctx.db.prepare(`WITH points AS (
       SELECT c.* FROM checkpoints c JOIN runs r ON r.id=c.runId
@@ -96,7 +101,7 @@ export async function recoveryList(ctx: Context): Promise<{
       if (item.kind === "checkpoint") {
         if (typeof row.sourceRef !== "string") throw new DesktopError("invalid")
         // 목록에서는 명세 소유권만 대조한다. 전체 파일과 인덱스 원본은 미리보기에서 검증한다.
-        const point = await readRef(ctx, row.sourceRef, manifest)
+        const point: z.infer<typeof manifest> = await readRef(ctx, row.sourceRef, manifest)
         checkAccess()
         if (
           point.id !== item.id ||

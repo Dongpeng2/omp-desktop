@@ -194,7 +194,7 @@ const migrations = [
   ) STRICT;`,
   `CREATE TABLE mutations (
     id TEXT PRIMARY KEY,
-    sessionId TEXT NOT NULL REFERENCES sessions(id),
+    sessionId TEXT REFERENCES sessions(id),
     workspaceId TEXT NOT NULL REFERENCES workspaces(id),
     kind TEXT NOT NULL CHECK(kind IN ('ai-write','editor-save','restore','restore-undo')),
     checkpointId TEXT REFERENCES checkpoints(id),
@@ -218,6 +218,7 @@ const migrations = [
     state TEXT NOT NULL CHECK(state IN ('pending','ready','prepared','detached','published','completed','cancelled','conflict')),
     createdAt INTEGER NOT NULL,
     FOREIGN KEY (sessionId,runId) REFERENCES runs(sessionId,id),
+    CHECK((sessionId IS NULL) = (kind = 'editor-save')),
     CHECK(kind != 'ai-write' OR (runId IS NOT NULL AND checkpointId IS NOT NULL AND toolCallId IS NOT NULL)),
     CHECK(kind NOT IN ('restore','restore-undo') OR (restoreId IS NOT NULL AND sourceId IS NOT NULL)),
     UNIQUE (runId,toolCallId,relativePath),

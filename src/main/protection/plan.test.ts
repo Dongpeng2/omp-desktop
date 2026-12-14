@@ -287,7 +287,7 @@ test("R10-AC4 미해결 쓰기 저널이 생기면 확인된 변경도 새 복�
   ctx.db
     .prepare(`INSERT INTO mutations(id,sessionId,workspaceId,kind,generation,ordinal,relativePath,
     rootIdentity,parentIdentity,indexRef,preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
-    VALUES(?,'s','w','editor-save',?,0,'문서',?,?,?,?,?,?,?,?,'pending',1)`)
+    VALUES(?,NULL,'w','editor-save',?,0,'문서',?,?,?,?,?,?,?,?,'pending',1)`)
     .run(
       id,
       ctx.generation,

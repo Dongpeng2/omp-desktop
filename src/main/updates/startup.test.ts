@@ -107,7 +107,7 @@ test("R17-AC4 종료 보류는 저장 중인 작업과 복구 초안을 놓치�
   expect(idle(db)).toBe(true)
   db.exec(`INSERT INTO mutations(id,sessionId,workspaceId,kind,generation,ordinal,relativePath,rootIdentity,
     parentIdentity,indexRef,preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
-    VALUES ('op','s','w','editor-save','g',0,'file','root','parent','index','before','after','{}','stage','held','detached',3)`)
+    VALUES ('op',NULL,'w','editor-save','g',0,'file','root','parent','index','before','after','{}','stage','held','detached',3)`)
   expect(idle(db)).toBe(false)
   db.exec("UPDATE mutations SET state='cancelled'")
   expect(idle(db)).toBe(true)

@@ -119,7 +119,7 @@ async function interrupt(
   const next = operation === "delete" ? null : { bytes, sha256: await objects.put(bytes) }
   db.prepare(`INSERT INTO mutations(id,sessionId,workspaceId,kind,generation,ordinal,relativePath,rootIdentity,
       parentIdentity,indexRef,preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
-    VALUES(?,'s','w','editor-save','previous',0,?,?,?,?,?,?,?,?,?,'pending',1)`).run(
+    VALUES(?,NULL,'w','editor-save','previous',0,?,?,?,?,?,?,?,?,?,'pending',1)`).run(
     id,
     relativePath,
     root.identity,
@@ -147,7 +147,7 @@ async function interrupt(
       argsHash: next.sha256,
     }
     db.prepare(
-      "UPDATE mutations SET kind='ai-write',checkpointId=?,runId='run',toolCallId='tool',intent=? WHERE id=?",
+      "UPDATE mutations SET sessionId='s',kind='ai-write',checkpointId=?,runId='run',toolCallId='tool',intent=? WHERE id=?",
     ).run(checkpointId, JSON.stringify(intent), id)
   }
   if (operation === "restore" && before.exists && next) {
@@ -163,7 +163,7 @@ async function interrupt(
         changeIds: [randomUUID()],
       })
     db.prepare(
-      "UPDATE mutations SET kind='restore',checkpointId=?,sourceId=?,restoreId=?,intent=? WHERE id=?",
+      "UPDATE mutations SET sessionId='s',kind='restore',checkpointId=?,sourceId=?,restoreId=?,intent=? WHERE id=?",
     ).run(checkpointId, checkpointId, restoreId, intent(), id)
     db.prepare(`INSERT INTO mutations(id,sessionId,workspaceId,kind,checkpointId,sourceId,restoreId,generation,ordinal,
         relativePath,rootIdentity,parentIdentity,indexRef,preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
@@ -205,7 +205,7 @@ async function interrupt(
     else await expect(writing).rejects.toThrow("stale")
   }
   return {
-    ctx,
+    ctx: operation === "restore" || operation === "ai" ? ctx : { ...ctx, sessionId: null },
     id,
     path,
     stage: join(parent, stagedName),
@@ -434,7 +434,9 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       ctx.db.exec("INSERT INTO sessions VALUES('other','w')")
       const other = { ...ctx, sessionId: "other" }
       await expect(inspectInterruption(other, id)).rejects.toThrow("stale")
-      ctx.db.prepare("UPDATE mutations SET sessionId='other' WHERE id=?").run(id)
+      expect(() =>
+        ctx.db.prepare("UPDATE mutations SET sessionId='other' WHERE id=?").run(id),
+      ).toThrow()
       await expect(acknowledge(other, observation)).rejects.toThrow("stale")
       expect(readFileSync(held)).toEqual(original)
       expect(readFileSync(path)).toEqual(changed)

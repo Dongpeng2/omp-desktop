@@ -11,7 +11,7 @@ import { history } from "./history"
 import { acknowledge } from "./interrupted"
 import { recoveryList } from "./list"
 import { Objects } from "./objects"
-import type { Context, Write } from "./records"
+import type { Context, OwnerContext, Write } from "./records"
 import { checkpoint, finishCheckpoint } from "./snapshot"
 import { publish } from "./writer"
 
@@ -65,13 +65,13 @@ function setup() {
       db.prepare("UPDATE checkpoints SET createdAt=? WHERE id=?").run(time, id)
       return id
     }
-    return { id, finish }
+    return { id, run, finish }
   }
   async function write(
     relativePath: string,
     after: Buffer | null,
     actor: Write["actor"],
-    owner = ctx,
+    owner: OwnerContext = ctx,
   ) {
     const [id] = await publish(owner, [
       {
@@ -222,12 +222,36 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   })
 
   test("중단 원장은 실제 파일·잔여물과 대조하고 마지막 관찰을 확인 전까지 보존한다", async () => {
-    const { ctx, db, work, write } = setup()
-    const actor = { kind: "editor-save" as const, draftId: "draft", revision: 1 }
-    await write("비공개", Buffer.from("private"), actor, { ...ctx, sessionId: "other" })
-    const created = await write("빈 파일", Buffer.alloc(0), actor)
+    const { ctx, db, work, write, start } = setup()
+    async function change(path: string, bytes: Buffer, scope = ctx) {
+      const point = await start(scope)
+      const receipt = await write(
+        path,
+        bytes,
+        {
+          kind: "ai-write",
+          checkpointId: point.id,
+          runId: point.run,
+          toolCallId: randomUUID(),
+          callId: randomUUID(),
+          argsHash: hash("sha256", bytes),
+        },
+        scope,
+      )
+      await point.finish(1, true)
+      return receipt
+    }
+    const privateId = await change("비공개", Buffer.from("private"), { ...ctx, sessionId: "other" })
+    const created = await change("빈 파일", Buffer.alloc(0))
     writeFileSync(join(work, "수정"), "old")
-    const edited = await write("수정", Buffer.from("next"), actor)
+    const edited = await change("수정", Buffer.from("next"))
+    writeFileSync(join(work, "직접 편집"), "draft")
+    const editorId = await write(
+      "직접 편집",
+      Buffer.from("saved"),
+      { kind: "editor-save", draftId: randomUUID(), revision: 1 },
+      { ...ctx, sessionId: null },
+    )
     // 실제 게시 뒤 완료 기록만 남기기 전 시점. 한 대상은 외부 편집과 미확인 잔여물이 있다.
     db.exec(`UPDATE mutations SET state='published', observedRef=NULL,
       createdAt=CASE WHEN relativePath='수정' THEN 2 ELSE 1 END`)
@@ -268,5 +292,26 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     db.exec("PRAGMA query_only=OFF")
     await acknowledge(ctx, observation)
     expect((await recoveryList(ctx)).view.interruptions).toEqual([view.interruptions[0]])
+    db.exec(`UPDATE sessionIndex SET archivedAt=3 WHERE sessionId='other';
+       UPDATE sessionIndex SET deletedAt=4 WHERE sessionId='s';
+       UPDATE workspaces SET retiredAt=5 WHERE id='w';
+       INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
+         SELECT 'new',projectId,kind,rootKey,displayPath,identity FROM workspaces WHERE id='w';`)
+    const workspace = { ...ctx, sessionId: null, workspaceId: "new", generation: randomUUID() }
+    const all = await recoveryList(workspace)
+    expect(all.view.items).toEqual([])
+    expect(new Set(all.pending.keys())).toEqual(new Set([edited, privateId, editorId]))
+    const interrupted = all.pending.get(editorId)
+    if (!interrupted) throw Error("missing editor receipt")
+    db.exec("UPDATE projects SET trustedIdentity=NULL")
+    await expect(acknowledge(workspace, interrupted)).rejects.toThrow("denied")
+    db.prepare("UPDATE projects SET trustedIdentity=?").run(ctx.root.identity)
+    const fresh = (await recoveryList(workspace)).pending.get(editorId)
+    if (!fresh) throw Error("missing evidence")
+    await acknowledge(workspace, fresh)
+    expect(readFileSync(join(work, "직접 편집"), "utf8")).toBe("saved")
+    expect((await recoveryList(workspace)).view.interruptions.map((row) => row.id).sort()).toEqual(
+      [edited, privateId].sort(),
+    )
   })
 })
