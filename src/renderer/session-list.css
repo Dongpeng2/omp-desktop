@@ -1,0 +1,76 @@
+.session-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  border-radius: 8px;
+}
+.session-row .session-title {
+  flex: 1;
+  min-width: 0;
+  gap: 12px;
+  padding: 8px 4px 8px 12px;
+}
+.session-row:has([aria-current="true"]) {
+  background: var(--selected);
+  color: var(--accent);
+  font-weight: 600;
+}
+.session-row .session-title[aria-current="true"] {
+  background: transparent;
+  color: inherit;
+  position: relative;
+}
+.session-title[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 18px;
+  border-left: 3px solid;
+  border-radius: 4px;
+}
+.session-row .session-toggle {
+  width: 32px;
+  min-height: 32px;
+  padding: 4px;
+  justify-content: center;
+  color: var(--muted);
+}
+.session-actions {
+  flex-basis: 100%;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--tool);
+  color: var(--fg);
+  font-weight: 400;
+}
+.session-actions button {
+  width: 100%;
+  min-height: 36px;
+}
+.session-actions [role="menuitem"]:last-child {
+  color: var(--error);
+}
+.session-actions [role="menuitem"][aria-disabled="true"] {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.session-rename {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.session-rename input {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  background: var(--input);
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+}
+.session-rename button {
+  justify-content: center;
+}
+.session-rename button[type="submit"] {
+  color: var(--accent);
+}

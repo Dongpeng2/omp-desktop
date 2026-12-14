@@ -125,6 +125,9 @@ export function RuntimeSetup({
       ? "설치본을 검증하지 못했습니다. 공식 서명된 OMP를 선택하세요."
       : "Could not verify the installation. Choose an officially signed copy of OMP.",
     ready: ko ? "연결 검증됨" : "Connection verified",
+    management: ko
+      ? "관리 전용 · 기본 연결을 시작하지 못했습니다. 제공자·모델에서 구성을 확인하고 다시 연결하세요. 대화를 전송하지 않습니다."
+      : "Management only. Normal startup failed. Check Providers & models and reconnect. Chat is disabled.",
   }
   return (
     <div className="grid min-w-0 gap-2 text-sm wrap-anywhere break-keep">

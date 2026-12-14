@@ -1,0 +1,195 @@
+import { useCallback, useEffect, useRef, useState } from "react"
+import { type ErrorCode, errorCode } from "../shared/ipc"
+import type { Edit, Folder, Scope, Session, Snapshot, Workspace } from "../shared/session"
+import type { ProjectControls } from "./ProjectControls"
+
+type Api = Window["desktop"]["session"]
+type Result<T> = { ok: true; data: T } | { ok: false; error: { code: ErrorCode } }
+async function value<T>(response: Promise<Result<T>>) {
+  const reply = await response
+  if (!reply.ok) throw new Error(reply.error.code)
+  return reply.data
+}
+function failure(reason: unknown): ErrorCode {
+  return (reason instanceof Error && errorCode.safeParse(reason.message).data) || "disconnected"
+}
+
+const explanations: Record<ErrorCode, [string, string]> = {
+  notFound: [
+    "세션 원본이나 작업 폴더를 찾을 수 없습니다. 위치를 확인한 뒤 다시 여세요.",
+    "Session original or working folder not found. Check its location and reopen.",
+  ],
+  unsupported: [
+    "안전하게 열 수 없는 OMP 구성입니다. 설정·프로필·원본 형식과 설치본을 확인하세요.",
+    "Cannot open this configuration safely. Check OMP settings, profile, original format and version.",
+  ],
+  conflict: [
+    "원본·작업 위치가 바뀌었거나 복구할 자료가 있습니다. 기존 항목은 유지됩니다.",
+    "The original or workspace changed, or recovery is pending. The existing entry is preserved.",
+  ],
+  stale: [
+    "목록이나 작업 위치가 변경되었습니다. 대상을 확인하고 다시 시도하세요.",
+    "The list or workspace changed. Check your selection and retry.",
+  ],
+  invalid: [
+    "저장할 수 없는 값입니다. 이름은 짧게 입력하고 브랜치 규칙을 확인하세요.",
+    "Invalid value. Try a shorter name or check the branch name.",
+  ],
+  busy: [
+    "다른 OMP에서 점유 중이거나 작업·복구가 끝나지 않았습니다. 해제한 뒤 다시 시도하세요.",
+    "Another OMP holds the session or work or recovery is pending. Retry after release.",
+  ],
+  disconnected: [
+    "연결이 끊겼습니다. OMP 연결을 확인한 뒤 세션을 다시 여세요.",
+    "Connection lost. Check OMP and reopen the session.",
+  ],
+  denied: [
+    "신뢰 상태와 작업 위치의 접근 권한을 확인하세요.",
+    "Check trust and workspace permissions.",
+  ],
+  timeout: [
+    "응답이 지연되었습니다. 원본과 진행 상태를 확인한 뒤 다시 시도하세요.",
+    "No reply. Check the original and task state before retrying.",
+  ],
+  io: [
+    "열기 또는 저장을 확인하지 못했습니다. 원본과 저장 권한을 확인하세요.",
+    "Could not verify opening or saving. Check the original and permissions.",
+  ],
+  cancelled: ["취소했습니다.", "Cancelled."],
+}
+
+function scope({ projectId, workspaceId, sessionId }: Scope): Scope {
+  return { projectId, workspaceId, sessionId }
+}
+export function useSessions(ko: boolean, projects: ProjectControls) {
+  const api = window.desktop.session
+  const { current, selection } = projects
+  const [filter, setFilter] = useState<{ folder: Folder; query: string }>({
+    folder: "active",
+    query: "",
+  })
+  const [items, setItems] = useState<Session[]>([])
+  const [snapshot, setSnapshot] = useState<Snapshot>()
+  const [lost, setLost] = useState<string>()
+  const [pending, setPending] = useState(false)
+  const lock = useRef(false)
+  const [problem, setProblem] = useState<ErrorCode>()
+  const active =
+    snapshot &&
+    current?.trusted &&
+    snapshot.session.projectId === current.projectId &&
+    selection.selectedSessionId === snapshot.session.sessionId
+      ? snapshot
+      : undefined
+  const workspace = active?.workspace ?? current
+  const projectId = current?.trusted ? current.projectId : undefined
+  const workspaceId = workspace?.workspaceId
+  const [location, setLocation] = useState<{
+    workspaceId: string
+    data: Extract<Awaited<ReturnType<Api["status"]>>, { ok: true }>["data"]
+  }>()
+  const requested = useRef(0)
+  useEffect(() => api.onDisconnect(({ generation }) => setLost(generation)), [api])
+  const refreshStatus = useCallback(() => {
+    if (!projectId || !workspaceId) return
+    const sequence = ++requested.current
+    setLocation(undefined)
+    value(api.status({ projectId, workspaceId })).then(
+      (data) => {
+        if (sequence === requested.current) setLocation({ workspaceId, data })
+      },
+      (reason) => {
+        if (sequence === requested.current) setProblem(failure(reason))
+      },
+    )
+  }, [api, projectId, workspaceId])
+  useEffect(() => {
+    refreshStatus()
+    return () => {
+      requested.current++
+    }
+  }, [refreshStatus])
+  useEffect(() => {
+    if (selection.storageReadOnly || !selection.projects.length) return
+    let live = true
+    value(api.list(filter)).then(
+      (next) => {
+        if (live) setItems(next)
+      },
+      (reason) => {
+        if (live) setProblem(failure(reason))
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [api, filter, selection.storageReadOnly, selection.projects.length])
+
+  async function run(operation: () => Promise<Snapshot | undefined>) {
+    if (lock.current || projects.pending) return
+    lock.current = true
+    setPending(true)
+    setProblem(undefined)
+    try {
+      const opened = await operation()
+      if (opened) {
+        setFilter({ folder: "active", query: "" })
+        setSnapshot(opened)
+      }
+      await projects.refresh()
+    } catch (reason) {
+      const code = failure(reason)
+      if (code !== "cancelled") setProblem(code)
+    } finally {
+      lock.current = false
+      setFilter((previous) => (previous === filter ? { ...previous } : previous))
+      setPending(false)
+    }
+  }
+  function open(s: Scope) {
+    return run(() => value(api.open(scope(s))))
+  }
+  function create({ projectId, workspaceId }: Pick<Workspace, "projectId" | "workspaceId">) {
+    return run(() => value(api.create({ projectId, workspaceId })))
+  }
+  function worktree(target: { branch: string } | { intentId: string }) {
+    if (!projectId) return
+    return run(async () => {
+      try {
+        const w = await value(api.worktree({ projectId, ...target }))
+        return await value(api.create({ projectId, workspaceId: w.workspaceId }))
+      } finally {
+        refreshStatus()
+      }
+    })
+  }
+  function edit(e: Edit) {
+    return run(async () => {
+      const { session, opened } = await value(api.edit(e))
+      if (snapshot?.session.sessionId === e.sessionId)
+        setSnapshot(session?.folder === "active" ? { ...snapshot, session } : undefined)
+      return opened
+    })
+  }
+  const code = problem ?? (active && lost === active.generation ? "disconnected" : undefined)
+  return {
+    ...filter,
+    items,
+    setQuery: (query: string) => setFilter({ ...filter, query }),
+    changeFolder: (folder: Folder) => {
+      setProblem(undefined)
+      setItems([])
+      setFilter({ folder, query: "" })
+    },
+    active,
+    create,
+    worktree,
+    edit,
+    open,
+    refreshStatus,
+    status: location && location.workspaceId === workspaceId ? location.data : undefined,
+    pending: pending || projects.pending,
+    warning: code ? explanations[code][ko ? 0 : 1] : undefined,
+  }
+}
+export type SessionControls = ReturnType<typeof useSessions>

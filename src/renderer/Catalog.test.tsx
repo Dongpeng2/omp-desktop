@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, expect, test, vi } from "vitest"
+import { Catalog } from "./Catalog"
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+function setup(ko = true) {
+  const catalog = vi.fn()
+  vi.stubGlobal("desktop", { runtime: { catalog } })
+  render(<Catalog ko={ko} />)
+  return { user: userEvent.setup(), catalog }
+}
+
+const button = (name: string) => screen.getByRole("button", { name })
+
+test("R11-AC1 확장 제외 범위를 확인한 뒤 조회하고, 미선택 설치본을 확인한 후 빈 목록을 다시 조회한다", async () => {
+  const { user, catalog } = setup()
+  expect(screen.getByText(/확장 제외/)).toBeTruthy()
+  expect(catalog).not.toHaveBeenCalled()
+  catalog.mockResolvedValueOnce({ ok: false, error: { code: "notFound", messageKey: "private" } })
+  await user.click(button("목록 조회"))
+  expect(screen.getByRole("alert").textContent).toMatch(/OMP 설치본을 먼저 선택/)
+  expect(screen.queryByText(/모델 후보가 없습니다|private/)).toBeNull()
+  catalog.mockResolvedValueOnce({ ok: true, data: { providers: [], models: [] } })
+  await user.click(button("다시 시도"))
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.getByText("사용 가능한 모델 후보가 없습니다.")).toBeTruthy()
+  expect(screen.getByText("로그인 제공자가 없습니다.")).toBeTruthy()
+})
+
+const profiles = {
+  providers: [
+    { id: "one", name: "로컬 하나", available: true, authenticated: false },
+    { id: "other", name: "다른 제공자", available: false, authenticated: true },
+  ],
+  models: [
+    {
+      provider: "one",
+      id: "alpha",
+      name: "같은 이름",
+      reasoning: true,
+      contextWindow: 128000,
+      maxTokens: 4096,
+    },
+    { provider: "two", id: "alpha", name: "같은 이름", reasoning: false },
+  ],
+}
+
+test("R11-AC1 로그인 노출과 저장 정보, 로그인 목록에 없는 모델 후보를 독립적으로 표시한다", async () => {
+  const { user, catalog } = setup()
+  catalog.mockResolvedValueOnce({ ok: true, data: profiles })
+  await user.click(button("목록 조회"))
+  expect(screen.getByText(/인증 유효성이나 연결은 검사하지 않습니다/)).toBeTruthy()
+  const local = screen.getByText("로컬 하나").closest("li")?.textContent
+  expect(local).toContain("로그인 가능")
+  expect(local).toContain("인증 정보 없음")
+  expect(local).toContain("one/alpha")
+  expect(local).toContain("추론 지원")
+  expect(local).toContain("컨텍스트 128,000")
+  expect(local).toContain("최대 출력 4,096")
+  const unavailable = screen.getByText("다른 제공자").closest("li")?.textContent
+  expect(unavailable).toContain("로그인 불가")
+  expect(unavailable).toContain("저장된 인증 정보 있음 (미검증)")
+  expect(unavailable).toContain("모델 후보 없음")
+  expect(screen.getByText("two").closest("li")?.textContent).toContain("인증 정보 확인 불가")
+  expect(screen.getByText("two/alpha")).toBeTruthy()
+  expect(screen.getAllByText("같은 이름")).toHaveLength(2)
+})
+
+test("R11-AC1 제공자명·모델명·전체 식별자 검색과 상태 필터가 같은 이름의 후보를 구분한다", async () => {
+  const { user, catalog } = setup()
+  catalog.mockResolvedValueOnce({
+    ok: true,
+    data: {
+      ...profiles,
+      models: [
+        ...profiles.models,
+        { provider: "one", id: "beta", name: "대조군", reasoning: false },
+      ],
+    },
+  })
+  await user.click(button("목록 조회"))
+  const search = screen.getByRole("searchbox", { name: "제공자·모델 검색" })
+  const filter = screen.getByRole("combobox", { name: "상태 필터" })
+  await user.type(search, "로컬")
+  expect(screen.getByText("one/beta")).toBeTruthy()
+  expect(screen.queryByText("two/alpha")).toBeNull()
+  await user.clear(search)
+  await user.type(search, "ONE/ALPHA")
+  expect(screen.getByText("one/alpha")).toBeTruthy()
+  expect(screen.queryByText("two/alpha")).toBeNull()
+  expect(screen.queryByText("one/beta")).toBeNull()
+  await user.clear(search)
+  await user.type(search, "같은")
+  await user.selectOptions(filter, "인증 정보 미설정")
+  expect(screen.getByText("one/alpha")).toBeTruthy()
+  expect(screen.queryByText("two/alpha")).toBeNull()
+  await user.selectOptions(filter, "로그인 불가")
+  expect(screen.getByText("검색 조건에 맞는 항목이 없습니다.")).toBeTruthy()
+  expect(screen.queryByText("사용 가능한 모델 후보가 없습니다.")).toBeNull()
+  await user.clear(search)
+  expect(screen.getByText("다른 제공자")).toBeTruthy()
+  expect(screen.queryByText("로컬 하나")).toBeNull()
+})
+
+test("R11-AC1 새로고침 대기·시간 초과 시 이전 모델을 숨기고 재조회 결과로 교체한다", async () => {
+  const { user, catalog } = setup(false)
+  const refresh = Promise.withResolvers<unknown>()
+  catalog
+    .mockResolvedValueOnce({ ok: true, data: profiles })
+    .mockReturnValueOnce(refresh.promise)
+    .mockResolvedValueOnce({ ok: true, data: { providers: profiles.providers, models: [] } })
+  await user.click(button("Load catalog"))
+  const search = screen.getByRole("searchbox", { name: "Search providers and models" })
+  await user.type(search, "one")
+  expect(screen.getByText("one/alpha")).toBeTruthy()
+  await user.click(button("Refresh"))
+  expect(button("Loading…").matches(":disabled")).toBe(true)
+  expect(screen.queryByText("one/alpha")).toBeNull()
+  refresh.resolve({ ok: false, error: { code: "timeout", messageKey: "private" } })
+  expect((await screen.findByRole("alert")).textContent).toMatch(/timed out/i)
+  expect(screen.queryByText(/one\/alpha|No available model candidates|private/)).toBeNull()
+  await user.click(button("Retry"))
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.getByText("No available model candidates.")).toBeTruthy()
+  expect(screen.getByDisplayValue("one")).toBeTruthy()
+  expect(screen.getByText("로컬 하나")).toBeTruthy()
+  expect(screen.queryByText("다른 제공자")).toBeNull()
+})

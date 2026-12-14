@@ -169,6 +169,16 @@ const migrations = [
    ALTER TABLE appState ADD COLUMN selectedProjectId TEXT REFERENCES projects(id);
    ALTER TABLE appState ADD COLUMN runtimePath TEXT;
    ALTER TABLE appState ADD COLUMN runtimeIdentity TEXT;`,
+
+  `CREATE TABLE worktreeIntents (
+    id TEXT PRIMARY KEY,
+    projectId TEXT NOT NULL REFERENCES projects(id),
+    displayPath TEXT NOT NULL UNIQUE,
+    branch TEXT NOT NULL,
+    oid TEXT NOT NULL,
+    repoKey TEXT NOT NULL,
+    createdAt INTEGER NOT NULL
+  ) STRICT;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

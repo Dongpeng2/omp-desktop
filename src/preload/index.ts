@@ -1,6 +1,9 @@
-import { contextBridge, ipcRenderer } from "electron"
+import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
+import type { z } from "zod"
+import { catalogApi } from "../shared/catalog"
 import { appApi, type Operation } from "../shared/ipc"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
+import { disconnected, sessionApi } from "../shared/session"
 
 async function call<I, O>(op: Operation<I, O>, input: I) {
   const requestId = crypto.randomUUID()
@@ -27,6 +30,27 @@ const desktop = {
     select: method(runtimeApi.select),
     check: method(runtimeApi.check),
     install: method(runtimeApi.install),
+    catalog: () => call(catalogApi, {}),
+  },
+  session: {
+    list: method(sessionApi.list),
+    create: method(sessionApi.create),
+    open: method(sessionApi.open),
+    edit: method(sessionApi.edit),
+    history: method(sessionApi.history),
+    draft: method(sessionApi.draft),
+    status: method(sessionApi.status),
+    worktree: method(sessionApi.worktree),
+    onDisconnect(callback: (evt: z.infer<typeof disconnected>) => void) {
+      const listener = (_event: IpcRendererEvent, payload: unknown) => {
+        const result = disconnected.safeParse(payload)
+        if (result.success) callback(result.data)
+      }
+      ipcRenderer.on("session:disconnected", listener)
+      return () => {
+        ipcRenderer.off("session:disconnected", listener)
+      }
+    },
   },
   project: {
     list: () => call(projectApi.list, {}),

@@ -22,12 +22,14 @@ export function bindProjects(
   function list(): Selection {
     if (!store || !db) return { projects: [], storageReadOnly: true }
     const rows = store.list()
-    const id = db
-      .prepare("SELECT selectedProjectId FROM appState WHERE id=1")
-      .get()?.selectedProjectId
+    const state = db
+      .prepare("SELECT selectedProjectId,selectedSessionId FROM appState WHERE id=1")
+      .get()
     return {
       projects: rows,
-      selectedProjectId: rows.find((row) => row.projectId === id)?.projectId,
+      selectedProjectId: rows.find((row) => row.projectId === state?.selectedProjectId)?.projectId,
+      selectedSessionId:
+        typeof state?.selectedSessionId === "string" ? state.selectedSessionId : undefined,
       storageReadOnly: false,
     }
   }
@@ -93,9 +95,11 @@ export function bindProjects(
       `${project.displayPath}\n\n${ko ? "실행을 차단하고 권한을 always-ask로 되돌립니다. 세션과 파일은 유지합니다." : "Block execution and reset permissions to always-ask. Sessions and files will stay intact."}`,
       ko ? "철회" : "Revoke",
     )
-    if (runtime.active) throw new DesktopError("busy")
-    projects().revoke(projectId, revision)
-    return list()
+    return runtime.exclusive(async () => {
+      await runtime.release(projectId)
+      projects().revoke(projectId, revision)
+      return list()
+    })
   })
   handle(projectApi.permission, ({ projectId, revision, mode }) =>
     runtime.exclusive(async () => {
@@ -111,6 +115,7 @@ export function bindProjects(
       )
       const checked = projects().require(projectId)
       if (checked.revision !== revision) throw new DesktopError("stale")
+      await runtime.release(projectId)
       await runtime.verifyMode(checked, mode)
       projects().permission(projectId, revision, mode)
       return list()

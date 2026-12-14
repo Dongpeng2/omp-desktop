@@ -58,6 +58,9 @@ export const test = desktop.extend<{
       PATH: [dirname(exe), system, join(system, "WindowsPowerShell", "v1.0")].join(";"),
       PI_NO_TITLE: "1",
       PI_NO_PTY: "1",
+      OMP_DAEMON_DIR: join(agent, "daemon"),
+      OMP_DAEMON_IDLE_GRACE_MS: "30",
+      AWS_EC2_METADATA_DISABLED: "true",
     })
   },
 })

@@ -40,6 +40,7 @@ export const runtimeApi = {
 const selection = z.strictObject({
   projects: z.array(projectSchema),
   selectedProjectId: z.uuid().optional(),
+  selectedSessionId: z.uuid().optional(),
   storageReadOnly: z.boolean(),
 })
 export type Selection = z.infer<typeof selection>

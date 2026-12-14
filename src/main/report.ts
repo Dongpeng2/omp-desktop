@@ -41,6 +41,7 @@ function format(data: Report, ko: boolean) {
   const states = {
     checking: "검사 중",
     ready: "연결 검증됨",
+    management: "관리 전용",
     missing: "미설치",
     failed: "연결 실패",
     disconnected: "미연결",
