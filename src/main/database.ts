@@ -380,6 +380,9 @@ export function openDatabase(userData: string): DatabaseSync {
         migrate(db, version)
       }
     })
+    // 편집기 수명은 이 연결에만 속하고 미저장본만 재시작 뒤에 남는다.
+    db.exec(`CREATE TEMP TABLE openEditor (rootIdentity TEXT NOT NULL, pathKey TEXT NOT NULL,
+      PRIMARY KEY(rootIdentity, pathKey)) WITHOUT ROWID`)
     return db
   } catch (error) {
     db.close()

@@ -36,7 +36,10 @@ export class Files {
     private readonly context: (target: FileTarget, generation: string) => WorkspaceContext,
   ) {
     this.drafts = new EditorDrafts(db, safeStorage)
-    win.once("closed", () => this.reset())
+    win.once("closed", () => {
+      this.release()
+      this.reset()
+    })
   }
   get editing() {
     return this.busy || !!this.current
@@ -80,6 +83,10 @@ export class Files {
       this.busy = false
     }
   }
+  private release() {
+    if (this.current?.ctx.db.isOpen) this.current.ctx.db.exec("DELETE FROM openEditor")
+    this.current = undefined
+  }
   private async read(file: FileTarget & { path: string }) {
     if (this.current) throw new DesktopError("busy")
     const ctx = this.context(file, randomUUID())
@@ -97,6 +104,15 @@ export class Files {
       })
       document.view()
     }
+    const pathKey = view.relativePath.toUpperCase()
+    const pending = ctx.db
+      .prepare(
+        "SELECT relativePath FROM mutations WHERE rootIdentity=? AND state NOT IN ('completed','cancelled')",
+      )
+      .all(ctx.root.identity)
+    if (pending.some((row) => String(row.relativePath).toUpperCase() === pathKey))
+      throw new DesktopError("conflict")
+    ctx.db.prepare("INSERT INTO openEditor VALUES (?,?)").run(ctx.root.identity, pathKey)
     this.current = { ctx, document, handle: view.handle, revision: view.revision }
     return view
   }
@@ -190,14 +206,14 @@ export class Files {
           destructive: true,
         })
         document.discard(key.revision)
-        this.current = undefined
+        this.release()
         return true as const
       }),
     )
     handle(filesApi.close, (key) => {
       if (this.busy) throw new DesktopError("busy")
       this.require(key)
-      this.current = undefined
+      this.release()
       return true as const
     })
   }

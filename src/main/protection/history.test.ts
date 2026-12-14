@@ -130,6 +130,29 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     expect(readFileSync(path, "utf8")).toBe("외부 아님\nx\ny\nz\n다른 변경\n")
   })
 
+  test("복원 확인 중 두 번째 파일에 미저장 편집본이 생기면 첫 파일도 바꾸지 않는다", async () => {
+    const { ctx, cwd, start } = setup()
+    const { id, write, finish } = await start()
+    await write("first", Buffer.from("added"))
+    await write("문서.md", Buffer.from("from AI"))
+    await finish()
+    const recovery = new Recovery(
+      async () => {
+        ctx.db
+          .prepare(
+            "INSERT INTO editorDrafts VALUES ('keep',?,?,'문서.md','문서.MD','v1',1,X'FF',10)",
+          )
+          .run(ctx.workspaceId, ctx.root.identity)
+      },
+      () => false,
+    )
+    const view = await recovery.preview(ctx, id)
+    const ids = view.changes.map((c) => c.id ?? "")
+    await expect(recovery.restore(ctx, view.previewId, ids)).rejects.toThrow("conflict")
+    expect(readFileSync(join(cwd, "first"), "utf8")).toBe("added")
+    expect(readFileSync(join(cwd, "문서.md"), "utf8")).toBe("from AI")
+    expect(ctx.db.prepare("SELECT id FROM restores").get()).toBeUndefined()
+  })
   test("확인 도중의 변경도 선택한 여러 파일 중 첫 파일을 게시하기 전에 차단한다", async () => {
     const { ctx, cwd, start } = setup()
     const { id, write, finish } = await start()
