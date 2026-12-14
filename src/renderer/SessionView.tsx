@@ -20,6 +20,7 @@ import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
 import { Composer } from "./Composer"
 import { sessionTitle } from "./SessionList"
+import { ToolBar } from "./ToolBar"
 import { type Meter, useMeter } from "./Usage"
 import { useChat } from "./useChat"
 import { explanations, type SessionControls } from "./useSessions"
@@ -230,6 +231,7 @@ export function SessionView({
   ko,
   active,
   mode,
+  onTools,
   onPermission,
   connected,
   onMeter,
@@ -239,13 +241,14 @@ export function SessionView({
   active: Snapshot
   mode: ApprovalMode
   onPermission: (mode: ApprovalMode) => void
+  onTools?: SessionControls["tools"]
   connected: boolean
   onMeter?: (meter: Meter | undefined) => void
   flush: RefObject<((final?: boolean) => Promise<unknown>) | null>
 }) {
   const { session, workspace, history, generation } = active
   const [messages, setMessages] = useState(history.messages)
-  const { controls, draft, problem } = useChat(active, mode, connected, (rows) =>
+  const { controls, draft, problem, toolActions } = useChat(active, mode, connected, (rows) =>
     setMessages((previous) => previous.concat(rows)),
   )
   const issue = draft.error ? { action: "draft" as const, code: draft.error } : problem
@@ -379,7 +382,7 @@ export function SessionView({
           <Timeline ko={ko} sessionId={session.sessionId} messages={turns} stream={stream} />
         </Suspense>
       ) : (
-        <div className="grid place-content-center justify-items-center gap-2 text-(--muted)">
+        <div className="grid min-h-0 overflow-auto place-content-center-safe justify-items-center gap-2 text-(--muted)">
           <MessagesSquare />
           {reading && !live
             ? loading
@@ -399,6 +402,26 @@ export function SessionView({
         pending={controls.pending || (!!finished && reading)}
         mode={mode}
         onPermission={onPermission}
+        onTools={onTools}
+        activity={
+          connected &&
+          chat.tools && (
+            <ToolBar
+              ko={ko}
+              tools={chat.tools}
+              actions={toolActions}
+              ready={
+                !!options?.confirmed &&
+                !controls.pending &&
+                !live &&
+                !reading &&
+                !chat.warning &&
+                !chat.held.length
+              }
+              draftEmpty={!controls.body}
+            />
+          )
+        }
         connected={connected}
       />
     </>

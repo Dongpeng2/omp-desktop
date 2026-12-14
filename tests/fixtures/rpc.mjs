@@ -20,6 +20,7 @@ if (scenario !== "silent") send(ready)
 
 let answer
 let delayed
+let answered = 0
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, type: command, message, protocolVersion, value } = JSON.parse(line)
   const result = { type: "response", command, id, success: true }
@@ -36,6 +37,21 @@ for await (const line of createInterface({ input: process.stdin })) {
         setTimeout(() => process.exit(1), 60000)
       }
       break
+    case "host_tool_result": {
+      const { result, isError } = JSON.parse(line)
+      if (
+        scenario !== "host" ||
+        id !== (answered === 0 ? "h1" : "h2") ||
+        isError !== (answered === 1) ||
+        typeof result !== "object" ||
+        result.content?.length !== 1 ||
+        result.content[0].type !== "text" ||
+        result.content[0].text !== (answered === 0 ? "파일\n원문" : "denied")
+      )
+        process.exit(2)
+      answered++
+      break
+    }
     case "extension_ui_response":
       answer = { id, value }
       break
@@ -43,6 +59,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       delayed = { ...result, data: { length: message.length, answer } }
       break
     case "get_state":
+      if (scenario === "host") {
+        send({ ...result, data: { pending: 2 - answered } })
+        break
+      }
       if (scenario === "id") {
         send({ ...result, id: "?" })
         break

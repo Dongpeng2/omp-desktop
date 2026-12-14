@@ -36,54 +36,129 @@ function prompt() {
   return { id: randomUUID(), runId: randomUUID(), kind: "prompt" as const, anchor: "before" }
 }
 
-test("R07-AC3 종료와 알림이 함께 확정되며 결과 연결에 실패하면 요청과 진행 중 상태를 모두 보존한다", () => {
-  const { db, index, requests, s } = setup()
-  const input = { ...prompt(), ...index.saveDraft(s, 0, "요청") }
-  requests.prepare(s, input)
-  requests.ack(s, input.id)
-  const anchor = { startOffset: 300, endOffset: 480, digest: "9".repeat(64) }
-  const store = new NotificationStore(db)
-  db.exec(
-    "CREATE TEMP TRIGGER failed_result BEFORE INSERT ON notificationResult BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+test("R05-AC4·5 Plan은 재시작·일반 전송·다른 모델로 우회하지 못하고 승인한 요청이 접수될 때만 구현으로 바뀐다", () => {
+  const { s, index, requests, db, dir } = setup()
+  const mode = "always-ask" as const
+  const key = { ...s, generation: randomUUID() }
+  const intent = {
+    id: randomUUID(),
+    revision: 2,
+    text: "계획\n\n1. 확인",
+    model: { provider: "vllm", id: "alpha" },
+    mode,
+    thinking: undefined,
+  }
+  const first = { ...prompt(), ...index.saveDraft(s, 0, "계획해 줘") }
+  requests.setToolMode(s, "plan")
+  requests.prepare(s, first, "plan")
+  const blank = requests.ack(s, first.id)
+  requests.finish(s, first.runId, "completed", [first.id])
+  const input = { ...prompt(), ...blank }
+  const proof = requests.approve(key, intent, input.id, blank.revision)
+  expect(index.draft(s).body).toBe(intent.text)
+  expect(() => requests.setToolMode(s, "implement")).toThrow("denied")
+  expect(() => requests.setToolMode(s, undefined)).toThrow("denied")
+  const assigned = { ...input, ...index.draft(s) }
+  expect(() => requests.prepare(s, assigned, "implement")).toThrow("denied")
+  expect(() =>
+    requests.prepare(s, assigned, "implement", { ...proof, generation: randomUUID() }),
+  ).toThrow("denied")
+  expect(() =>
+    requests.prepare(s, assigned, "implement", {
+      ...proof,
+      model: { ...proof.model, id: "gamma" },
+    }),
+  ).toThrow("denied")
+  expect(() => requests.prepare(s, { ...assigned, id: randomUUID() }, "implement", proof)).toThrow(
+    "denied",
   )
-  expect(() => requests.finish(s, input.runId, "completed", [input.id], { anchor })).toThrow(
-    "blocked",
+  db.close()
+  using reopened = openDatabase(dir)
+  const resumed = new Requests(reopened)
+  expect(resumed.tools(s)).toBe("plan")
+  resumed.resetApproval(s)
+  expect(() => resumed.prepare(s, assigned, "implement", proof)).toThrow("denied")
+  expect(resumed.tools(s)).toBe("plan")
+  const next = new SessionIndex(reopened)
+  expect(next.draft(s).body).toBe(intent.text)
+  const cleared = next.saveDraft(s, assigned.revision, "")
+  const planRequest = prompt()
+  const fresh = resumed.approve(
+    { ...s, generation: randomUUID() },
+    { ...intent, id: randomUUID() },
+    planRequest.id,
+    cleared.revision,
   )
-  expect(requests.record(s, input.id).body).toBe("요청")
-  expect(db.prepare("SELECT endedAt FROM runs WHERE id=?").get(input.runId)?.endedAt).toBeNull()
-  expect(store.inbox().items).toEqual([])
-  db.exec("DROP TRIGGER failed_result")
-  const event = requests.finish(s, input.runId, "completed", [input.id], { anchor })
-  if (!event) throw new Error("missing completion")
-  expect(event).toMatchObject({ sessionId: s.sessionId, runId: input.runId, kind: "completed" })
-  expect(store.detail(event.id).anchor).toEqual(anchor)
-  expect(() => requests.record(s, input.id)).toThrow("notFound")
-  expect(() => requests.finish(s, input.runId, "completed", [input.id], { anchor })).toThrow(
-    "stale",
-  )
-  expect(store.inbox().items).toEqual([event])
+  resumed.prepare(s, { ...planRequest, ...next.draft(s) }, "implement", fresh)
+  expect(() => resumed.ack(s, planRequest.id, { ...fresh, id: randomUUID() })).toThrow("denied")
+  expect(resumed.tools(s)).toBe("plan")
+  expect(resumed.ack(s, planRequest.id, fresh).body).toBe("")
+  expect(resumed.tools(s)).toBe("implement")
 })
 
-test("R07-AC3 유휴를 확인한 오류와 근거 없는 완료에는 본문을 연결하지 않고 중단은 발행하지 않는다", () => {
-  const { db, index, requests, session } = setup()
-  const store = new NotificationStore(db)
-  for (const state of ["completed", "error", "aborted", "unknown"] as const) {
-    const s = session()
-    const input = { ...prompt(), ...index.saveDraft(s, 0, "입력") }
-    requests.prepare(s, input)
-    requests.ack(s, input.id)
-    const event = requests.finish(s, input.runId, state, [], {})
-    if (state === "error" || state === "completed") {
-      expect(event?.kind).toBe(state)
-      expect(event && store.detail(event.id).anchor).toBeNull()
-    } else expect(event).toBeUndefined()
+test("R05-AC5 승인 후 접수 전에 연결이 끊기면 구현 권한 없이 요청을 보관한다", () => {
+  const { db, s, dir, requests, index } = setup()
+  const plan = {
+    id: randomUUID(),
+    revision: 3,
+    text: "하나",
+    mode: "always-ask" as const,
+    model: { id: "alpha", provider: "vllm" },
   }
-  expect(
-    store
-      .inbox()
-      .items.map((item) => item.kind)
-      .sort(),
-  ).toEqual(["completed", "error"])
+  const request = prompt()
+  requests.setToolMode(s, "plan")
+  index.saveDraft(s, 0, "")
+  const proof = requests.approve(
+    { ...s, generation: randomUUID() },
+    plan,
+    request.id,
+    index.draft(s).revision,
+  )
+  requests.prepare(s, { ...request, ...index.draft(s) }, "implement", proof)
+  db.close()
+  using reopened = openDatabase(dir)
+  const recovered = new Requests(reopened)
+  expect(recovered.interrupted()).toMatchObject([{ sessionId: s.sessionId, runId: request.runId }])
+  recovered.finish(s, request.runId, "unknown", [])
+  recovered.resetApproval(s)
+  expect(recovered.tools(s)).toBe("plan")
+  expect(recovered.record(s, request.id)).toMatchObject({ body: plan.text, reason: "unknown" })
+  expect(() => recovered.ack(s, request.id, proof)).toThrow("denied")
+  expect(recovered.tools(s)).toBe("plan")
+  expect(new SessionIndex(reopened).draft(s).body).toBe(plan.text)
+})
+test("R05-AC4 확인 입력과 도구 이력의 끝 경계는 함께 확정하고 불명·중단에는 보존한다", () => {
+  const { s, index, requests, db, session } = setup()
+  const proof = { offset: 512, hash: "1".repeat(64) }
+  requests.setToolMode(s, "implement")
+  const input = { ...prompt(), ...index.saveDraft(s, 0, "확인") }
+  requests.prepare(s, input, "implement")
+  const blank = requests.ack(s, input.id)
+  expect(requests.boundary(s)).toBeUndefined()
+  db.exec(
+    "CREATE TRIGGER fail_update BEFORE UPDATE OF boundary ON toolSessions BEGIN SELECT RAISE(ABORT,'fails');END",
+  )
+  expect(() => requests.finish(s, input.runId, "completed", [input.id], proof)).toThrow("fails")
+  expect(requests.boundary(s)).toBeUndefined()
+  expect(requests.record(s, input.id).body).toBe(input.body)
+  db.exec("DROP TRIGGER fail_update")
+  requests.finish(s, input.runId, "completed", [input.id], proof)
+  expect(requests.boundary(s)).toEqual(proof)
+  expect(requests.boundary(session())).toBeUndefined()
+  expect(() => requests.record(s, input.id)).toThrow("notFound")
+  requests.setToolMode(s, undefined)
+  expect(requests.boundary(s)).toEqual(proof)
+  const another = { ...prompt(), ...index.saveDraft(s, blank.revision, "중단") }
+  requests.prepare(s, another)
+  const rejected = { offset: 1024, hash: "2".repeat(64) }
+  for (const state of ["unknown", "aborted", "error"] as const)
+    expect(() => requests.finish(s, another.runId, state, [another.id], rejected)).toThrow(
+      "conflict",
+    )
+  for (const ids of [[], [input.id], [another.id, another.id]])
+    expect(() => requests.finish(s, another.runId, "completed", ids, rejected)).toThrow("conflict")
+  requests.finish(s, another.runId, "unknown", [])
+  expect(requests.boundary(s)).toEqual(proof)
 })
 test("R04-AC6 R17-AC4 종료 기록의 결과 불명은 보존하고 마지막 미확인 입력을 해소한 뒤에만 업데이트한다", () => {
   const { db, index, requests, s, session } = setup()

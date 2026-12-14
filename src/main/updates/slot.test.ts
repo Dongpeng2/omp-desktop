@@ -41,8 +41,7 @@ function original(path: string) {
 test("R17-AC4 구버전의 선택·초안을 보존하고 전환 후보만 변환한다", async () => {
   const { source, target, file } = slots()
   using old = new DatabaseSync(file)
-  old.exec(`${legacyNotifications}
-    DROP TABLE mutations; DROP TABLE requests; DROP TABLE worktreeIntents;
+  old.exec(`DROP TABLE toolSessions; DROP TABLE mutations; DROP TABLE requests; DROP TABLE worktreeIntents;
     DROP TABLE usageCursor;
     ALTER TABLE usage DROP COLUMN rowHash;
     ALTER TABLE usage DROP COLUMN costReason;

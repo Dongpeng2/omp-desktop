@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useEffect, useEffectEvent, useRef, useStat
 import { receipt } from "../shared/chat"
 import { type ErrorCode, errorCode } from "../shared/ipc"
 import type { Edit, Folder, Scope, Session, Snapshot, Workspace } from "../shared/session"
+import type { ToolState } from "../shared/tools"
 import type { ProjectControls } from "./ProjectControls"
 
 type Api = Window["desktop"]["session"]
@@ -241,6 +242,12 @@ export function useSessions(
     connected: active !== undefined && active.generation !== lost,
     create,
     worktree,
+    tools(mode: ToolState["mode"] | null) {
+      if (active)
+        return run(() =>
+          value(api.tools({ ...scope(active.session), generation: active.generation, mode })),
+        )
+    },
     edit,
     open,
     refreshStatus,

@@ -432,6 +432,7 @@ export function Workspace({
               onMeter={setMeter}
               mode={current?.mode ?? "always-ask"}
               onPermission={projectState.permission}
+              onTools={sessions.tools}
               flush={flush}
             />
           ) : (

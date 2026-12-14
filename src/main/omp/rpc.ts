@@ -243,6 +243,27 @@ export class Rpc {
   async notify(fields: Frame): Promise<void> {
     if (fields.type !== "extension_ui_response" || typeof fields.id !== "string" || !fields.id)
       throw new RpcError("invalid")
+    return this.writeReply(fields)
+  }
+
+  async hostResult(id: string, text: string, isError: boolean): Promise<void> {
+    if (
+      !id ||
+      id.length > 256 ||
+      /[\s\p{C}\p{Default_Ignorable_Code_Point}]/u.test(id) ||
+      !text.isWellFormed() ||
+      Buffer.byteLength(text) > 256 * 1024
+    )
+      throw new RpcError("invalid")
+    return this.writeReply({
+      type: "host_tool_result",
+      id,
+      result: { content: [{ type: "text", text }] },
+      isError,
+    })
+  }
+
+  private writeReply(fields: Frame): Promise<void> {
     const line = this.encode(fields)
     const { promise, resolve, reject } = Promise.withResolvers<void>()
     const timer = setTimeout(() => this.fail("timeout"), this.timeoutMs)

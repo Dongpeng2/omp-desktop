@@ -83,12 +83,18 @@ function editor(
     return reservation.sent
   }
 
-  function ack(sent: Draft, actual: Draft) {
+  function ack(sent: Draft, actual: Draft, source?: "plan") {
     if (reservation?.sent !== sent) return
     const unchanged = actual.revision === sent.revision && actual.body === sent.body
     const cleared = actual.body === ""
     const taken = sent.body === "" && !reservation.edited
-    if (!unchanged && (actual.revision !== sent.revision + 1 || !(cleared || taken))) {
+    const implemented =
+      source === "plan" && !sent.body && cleared && actual.revision === sent.revision + 2
+    if (
+      !unchanged &&
+      !implemented &&
+      (actual.revision !== sent.revision + 1 || !(cleared || taken))
+    ) {
       error = "stale"
       update()
     } else {
