@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { after, before, test } from "node:test"
+import headers from "node-api-headers"
 import { buildOwner } from "../build-owner.mjs"
 
 const build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp owner-"))
@@ -82,6 +83,75 @@ test("이름이 다른 호스트에서 실제 부모·실행 경로와 환경 �
   assert.ok(info.path === process.execPath)
   assert.ok(info.local === process.env.LOCALAPPDATA)
 })
+
+test("직접 소유한 최상위 창 하나에만 복원 표시를 등록하고 같은 핸들로 해제한다", (t) => {
+  writeFileSync(join(build, "windows.c"), windows)
+  compile("gcc.exe", [
+    "-shared",
+    "-m64",
+    "-I",
+    headers.include_dir,
+    "-o",
+    "windows.node",
+    "windows.c",
+  ])
+  const script = `
+    const assert = require('node:assert/strict')
+    const { spawnSync } = require('node:child_process')
+    const { mainWindow } = require(process.argv[1])
+    function snapshot() {
+      delete require.cache[process.argv[2]]
+      return require(process.argv[2])
+    }
+    const handles = snapshot()
+    const main = handles.subarray(0, 8)
+    const other = handles.subarray(8, 16)
+    for (const invalid of [null, {}, 1, new Uint8Array(main), Buffer.alloc(8),
+        main.subarray(0, 7), handles, handles.subarray(16, 24), handles.subarray(24, 32)]) {
+      assert.equal(mainWindow(invalid, true), false)
+    }
+    assert.equal(mainWindow(main), false)
+    assert.equal(mainWindow(main, 1), false)
+    const foreign = spawnSync(process.execPath, ['-e',
+      "const {mainWindow} = require(process.argv[1]); process.exit(mainWindow(Buffer.from(process.argv[2], 'hex'), true) === false ? 0 : 1)",
+      process.argv[1], main.toString('hex')], { input: 'PING', windowsHide: true, timeout: 3000 })
+    assert.equal(foreign.status, 0)
+    assert.equal(snapshot().readBigUInt64LE(32), 0n)
+    assert.equal(mainWindow(main, true), true)
+    assert.equal(mainWindow(other, false), false)
+    assert.equal(mainWindow(other, true), false)
+    const marked = snapshot()
+    assert.equal(marked.readBigUInt64LE(32), BigInt(process.pid))
+    assert.equal(marked.readBigUInt64LE(40), BigInt(process.pid))
+    assert.equal(mainWindow(main, false), true)
+    assert.equal(snapshot().readBigUInt64LE(32), 0n)
+    assert.equal(mainWindow(main, false), false)
+  `
+  run(t, host, ["-e", script, addon, join(build, "windows.node")], { input: "PING" })
+})
+
+const windows = `
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <node_api.h>
+
+NAPI_MODULE_INIT() {
+    static HWND main, other, owned, child;
+    const WCHAR *key = L"OMPDesktop.MainWindow";
+    if (!main) {
+        main = CreateWindowW(L"STATIC", L"", WS_POPUP, 0,0,1,1, NULL, NULL, NULL, NULL);
+        other = CreateWindowW(L"STATIC", L"", WS_POPUP, 0,0,1,1, NULL, NULL, NULL, NULL);
+        owned = CreateWindowW(L"STATIC", L"", WS_POPUP, 0,0,1,1, main, NULL, NULL, NULL);
+        child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0,0,1,1, main, NULL, NULL, NULL);
+        if (!main || !other || !owned || !child ||
+                !SetPropW(other, key, (HANDLE)(ULONG_PTR)GetCurrentProcessId())) ExitProcess(60);
+    }
+    HANDLE state[] = { main, other, owned, child, GetPropW(main, key), GetPropW(other, key) };
+    __typeof__(&napi_create_buffer_copy) copy = (void *)GetProcAddress(
+        GetModuleHandleW(NULL), "napi_create_buffer_copy");
+    if (!copy || copy(env, sizeof(state), state, NULL, &exports) != napi_ok) ExitProcess(61);
+    return exports;
+}`
 
 test("컴파일러 코드 페이지 밖의 출력 경로에도 완성된 모듈만 게시한다", async (t) => {
   const dir = mkdtempSync(join(fixture(t), "설치 시험-Ꭰ-"))
