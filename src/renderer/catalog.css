@@ -9,7 +9,8 @@
   padding: 6px 6px 6px 0;
   border-bottom: 1px solid var(--line);
 }
-.recorded-roles th {
+.recorded-roles th,
+.recorded-roles td[aria-describedby] {
   font-weight: 600;
 }
 .recorded-roles th:first-child {

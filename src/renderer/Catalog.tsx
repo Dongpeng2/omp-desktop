@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useId, useMemo, useState } from "react"
 import type { Catalog as CatalogData, Model, Provider, RecordedRoles } from "../shared/catalog"
 import type { SessionKey } from "../shared/chat"
 import type { ErrorCode } from "../shared/ipc"
@@ -245,6 +245,7 @@ function roleValue(role: RecordedRoles["global"]["default"], ko: boolean) {
   return `${role.provider}/${role.id}${role.thinking ? `:${role.thinking}` : ""}`
 }
 function RecordedSettings({ ko, session }: { ko: boolean; session: SessionKey }) {
+  const expected = useId()
   const [state, setState] = useState<RecordedRoles | ErrorCode | "loading">()
   const pending = state === "loading"
   async function load() {
@@ -269,9 +270,10 @@ function RecordedSettings({ ko, session }: { ko: boolean; session: SessionKey })
       {typeof state === "object" ? (
         <>
           <p className="hint">
+            <span id={expected}>{ko ? "기록 기준 예상" : "Expected from settings"}</span>
             {ko
-              ? "마지막 조회 시 기록된 값입니다. 현재 대화에 적용된 모델과 다를 수 있습니다."
-              : "Recorded at last check. The model in this chat may differ."}
+              ? "은 굵게 표시합니다. 현재 대화 모델과 다를 수 있습니다."
+              : " is in bold. The model in this chat may differ."}
           </p>
           <table
             className="recorded-roles select-text"
@@ -285,18 +287,36 @@ function RecordedSettings({ ko, session }: { ko: boolean; session: SessionKey })
               </tr>
             </thead>
             <tbody>
-              {roles.map((name) => (
-                <tr key={name}>
-                  <th scope="row">
-                    {name[0]?.toUpperCase()}
-                    {name.slice(1)}
-                  </th>
-                  <td>{roleValue(state.global[name], ko)}</td>
-                  <td>{roleValue(state.project[name], ko)}</td>
-                </tr>
-              ))}
+              {roles.map((name) => {
+                const global = state.global[name]
+                const project = state.project[name]
+                const known = global !== "unknown" && project !== "unknown"
+                return (
+                  <tr key={name}>
+                    <th scope="row">
+                      {name[0]?.toUpperCase()}
+                      {name.slice(1)}
+                    </th>
+                    <td
+                      aria-describedby={
+                        known && project === "unset" && global !== "unset" ? expected : undefined
+                      }
+                    >
+                      {roleValue(global, ko)}
+                    </td>
+                    <td aria-describedby={known && project !== "unset" ? expected : undefined}>
+                      {roleValue(project, ko)}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
+          <p className="hint">
+            {ko
+              ? "연결 정책: 계획 모드 자동 시작 안 함 · Advisor 꺼짐"
+              : "Connection policy: Plan auto-start off · Advisor off"}
+          </p>
         </>
       ) : pending ? (
         <p role="status" className="hint">

@@ -19,6 +19,37 @@ function setup(ko = true) {
 
 const button = (name: string) => screen.getByRole("button", { name })
 
+test("R11-AC5 기록 기준 예상은 프로젝트를 우선하고 미확인 출처나 양쪽 미지정은 추측하지 않는다", async () => {
+  const a = { provider: "local", id: "alpha" }
+  const b = { provider: "local", id: "beta", thinking: "low" }
+  const recordedRoles = vi.fn().mockResolvedValue({
+    ok: true,
+    data: {
+      global: { default: a, smol: "unset", slow: "unknown", plan: a, advisor: b },
+      project: { default: "unset", smol: "unset", slow: b, plan: b, advisor: "unknown" },
+    },
+  })
+  vi.stubGlobal("desktop", { runtime: { recordedRoles } })
+  render(
+    <Catalog
+      ko
+      session={{
+        projectId: crypto.randomUUID(),
+        workspaceId: crypto.randomUUID(),
+        sessionId: crypto.randomUUID(),
+        generation: crypto.randomUUID(),
+      }}
+    />,
+  )
+  await userEvent.click(button("역할 설정 확인"))
+  const expected = await screen.findAllByRole("cell", { description: "기록 기준 예상" })
+  expect(expected.map((cell) => cell.textContent)).toEqual(["local/alpha", "local/beta:low"])
+  expect(expected[1]?.closest("tr")?.textContent).toContain("Plan")
+  expect(screen.getByText(/연결 정책: 계획 모드 자동 시작 안 함/).textContent).toContain(
+    "Advisor 꺼짐",
+  )
+})
+
 test("R11-AC5 기록된 설정은 현재 연결에서만 명시적으로 조회하고 세대가 바뀌면 이전 값을 지운다", async () => {
   const key = {
     projectId: crypto.randomUUID(),

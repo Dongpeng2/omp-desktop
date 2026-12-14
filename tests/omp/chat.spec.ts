@@ -50,6 +50,9 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
     "vllm/gamma:low",
   ])
   await expect(table.getByRole("row")).toHaveCount(6)
+  await expect(
+    table.getByRole("row", { name: /Plan/ }).getByRole("cell").last(),
+  ).toHaveAccessibleDescription("기록 기준 예상")
   await expect(dialog).not.toContainText(secret)
   await page.screenshot({ path: info.outputPath("role-layers.png") })
   await page.keyboard.press("Escape")
@@ -68,6 +71,15 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
   await button(page, "Check role settings").click()
   const en = page.getByRole("table", { name: "Recorded settings" })
   await expect(en.getByRole("columnheader")).toHaveText(["Role", "Global", "Project"])
+  await expect(
+    en
+      .getByRole("row", { name: /Default/ })
+      .getByRole("cell")
+      .first(),
+  ).toHaveAccessibleDescription("Expected from settings")
+  await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toContainText(
+    "Advisor off",
+  )
   await en.getByRole("row", { name: /Advisor/ }).scrollIntoViewIfNeeded()
   await expect(en.getByRole("row", { name: /Advisor/ })).toBeInViewport({ ratio: 1 })
   expect(await en.evaluate((t) => t.scrollWidth <= t.clientWidth + 1)).toBe(true)
