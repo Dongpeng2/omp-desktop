@@ -56,7 +56,7 @@ function provider() {
     if (!res || !call || res.destroyed || res.writableEnded) throw new Error("inactive request")
     return { res, call }
   }
-  function chunk(n: number, text: string, stop = false) {
+  function chunk(n: number, text: string, stop = false, tools?: object[]) {
     const { res, call } = active(n)
     const first = !res.headersSent
     if (first)
@@ -64,19 +64,45 @@ function provider() {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache",
       })
-    const delta = { ...(first && { role: "assistant" }), ...(text && { content: text }) }
+    const delta = {
+      ...(first && { role: "assistant" }),
+      ...(text && { content: text }),
+      ...(tools?.length && { tool_calls: tools }),
+    }
     const data = {
       id: `turn-${n}`,
       object: "chat.completion.chunk",
       created: Math.floor(Date.now() / 1000),
       model: call.model,
-      choices: [{ index: 0, delta, finish_reason: stop ? "stop" : null }],
+      choices: [{ index: 0, delta, finish_reason: stop ? (tools ? "tool_calls" : "stop") : null }],
     }
     res.write(`data: ${JSON.stringify(data)}\n\n`)
   }
   return {
     calls,
     chunk,
+    tool(
+      n: number,
+      name: string,
+      args: Record<string, unknown>,
+      second?: { name: string; args: Record<string, unknown> },
+    ) {
+      const { res } = active(n)
+      const calls = [{ name, args }, ...(second ? [second] : [])]
+      chunk(
+        n,
+        "",
+        false,
+        calls.map(({ name, args }, index) => ({
+          index,
+          id: `tool-${n}-${index}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        })),
+      )
+      chunk(n, "", true, [])
+      res.end("data: [DONE]\n\n")
+    },
     finish(n: number, text?: string) {
       if (text) chunk(n, text)
       chunk(n, "", true)

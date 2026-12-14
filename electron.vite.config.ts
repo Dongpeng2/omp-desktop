@@ -7,6 +7,7 @@ export default defineConfig({
   preload: {
     build: {
       externalizeDeps: false,
+      isolatedEntries: true,
       rollupOptions: {
         input: { index: "src/preload/index.ts", consent: "src/preload/consent.ts" },
         output: { entryFileNames: "[name].js" },
