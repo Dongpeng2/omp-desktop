@@ -164,6 +164,63 @@ test("R05-AC3·4 요청을 숨기고 세션을 바꿔도 다른 세션의 승인
   await page.screenshot({ path: info.outputPath("cancel-unsafe.png") })
   expect(chat.calls).toHaveLength(5)
 })
+test("R05-AC2·4 / R14 종료를 취소하면 파일 승인이 유지되고 실제 중단 뒤에는 되살아나지 않는다", async ({
+  launch,
+  ompEnv,
+  toolRoot: workspace,
+  chat,
+}, info) => {
+  test.setTimeout(150000)
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  await create(page, "검토 중인 요청")
+  const tools = page.getByRole("combobox", { name: "도구 모드" })
+  await tools.selectOption("implement")
+  await answer(await prompt(app), "구현 도구 켜기")
+  await expect(tools).toHaveValue("implement")
+  const text = page.getByRole("textbox", { name: "메시지", exact: true })
+  await text.fill("자료를 작성해 주세요")
+  await expect(button(page, "전송")).toBeEnabled()
+  await text.press("Enter")
+  await expect.poll(() => chat.calls.length).toBe(1)
+  const path = "검토 자료.txt",
+    file = join(workspace, path)
+  chat.tool(0, "desk_change", { path, text: "허용하지 않은 자료", before: null })
+  const permission = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
+  await expect(permission).toContainText(path)
+  const win = await app.browserWindow(page)
+  await win.evaluate((w) => w.close())
+  await expect.poll(() => win.evaluate((w) => w.isVisible())).toBe(false)
+  const quit = async () => {
+    await app.evaluate(({ app }) => app.quit())
+    const ask = await prompt(app, "작업을 중단하고 종료할까요?")
+    await expect(ask.getByRole("alertdialog")).toContainText("검토 중인 요청")
+    await expect(ask.getByRole("alertdialog")).not.toContainText("허용하지 않은 자료")
+    return ask
+  }
+  await answer(await quit(), "중단 후 종료", false)
+  await expect.poll(() => win.evaluate((w) => w.isVisible() && w.isEnabled())).toBe(true)
+  await expect(permission).toContainText(path)
+  await expect(button(page, "Approve")).toBeEnabled()
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
+  expect(chat.calls).toHaveLength(1)
+  await page.screenshot({ path: info.outputPath("pending-after-cancel.png") })
+  const action = await quit()
+  await Promise.all([app.waitForEvent("close"), answer(action, "중단 후 종료")])
+  const reopened = await launch("ko", ompEnv)
+  const next = await reopened.firstWindow()
+  await button(next, "검토 중인 요청").click()
+  await expect(next.getByRole("main")).toContainText("vllm/alpha")
+  await expect(next.getByRole("region", { name: "대화 이력" })).toContainText(
+    "자료를 작성해 주세요",
+  )
+  await expect(next.getByRole("dialog")).toHaveCount(0)
+  await expect(button(next, "응답 대기 · 1")).toHaveCount(0)
+  await expect(button(next, "Approve")).toHaveCount(0)
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
+  expect(chat.calls).toHaveLength(1)
+  await next.screenshot({ path: info.outputPath("permission-expired.png") })
+})
 test("R05-AC3·4·6 한 응답의 질문과 할 일 권한을 따로 확인하고 재개된 목록을 다시 센다", async ({
   launch,
   ompEnv,
