@@ -6,6 +6,7 @@ import { expect, test } from "./desktop"
 
 test("R14-AC1 X는 창만 숨기고 다시 열어도 같은 작업 화면을 보여준다", async ({ home }, info) => {
   const system = process.env.SystemRoot ?? "C:\\Windows"
+  const stage = info.outputPath("visibility-step.txt")
   const { stdout } = await promisify(execFile)(
     require("electron"),
     ["tests/e2e/visibility.cjs", `--user-data-dir=${home}`, "--lang=ko"],
@@ -22,6 +23,7 @@ test("R14-AC1 X는 창만 숨기고 다시 열어도 같은 작업 화면을 보
         TEMP: home,
         TMP: home,
         PI_CODING_AGENT_DIR: join(home, ".omp", "agent"),
+        TRAY_STEP: stage,
         LIVE: info.outputPath("live.png"),
         REOPENED: info.outputPath("reopened.png"),
         EXTERNAL: info.outputPath("external.png"),
@@ -29,7 +31,13 @@ test("R14-AC1 X는 창만 숨기고 다시 열어도 같은 작업 화면을 보
         HTTPS_PROXY: "http://127.0.0.1:1",
       },
     },
-  )
+  ).catch(async (error) => {
+    const last = await readFile(stage, "utf8").catch(() => "launch")
+    throw new Error(
+      `Visibility probe stopped at ${last} (${error.code ?? error.signal ?? "unknown"})`,
+      { cause: error },
+    )
+  })
   expect(stdout).toContain("desktop visible again")
 })
 

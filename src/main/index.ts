@@ -4,6 +4,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from 
 import { chatApi } from "../shared/chat"
 import { appApi, type QuitBlocked } from "../shared/ipc"
 import { sessionApi } from "../shared/session"
+import { usageApi } from "../shared/usage"
 import { background } from "./background"
 import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
@@ -77,6 +78,8 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   nativeTheme.on("updated", updateFrame)
   win.once("closed", () => nativeTheme.removeListener("updated", updateFrame))
   let pending = 0
+  let reads = 0
+  let drained: ((clean: boolean) => void) | undefined
   let freezing = false
   let reserved = false
   let restart = false
@@ -166,9 +169,17 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         (checking && channel !== appApi.snapshot.channel)
       )
         throw new DesktopError("busy")
+      const read =
+        channel === usageApi.live.channel ||
+        channel === usageApi.report.channel ||
+        channel === sessionApi.history.channel ||
+        channel === chatApi.view.channel
       pending++
+      if (read) reads++
+      else drained?.(false)
       return () => {
-        pending--
+        if (read) reads--
+        if (--pending === 0) drained?.(true)
       }
     },
   )
@@ -238,8 +249,27 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       let resume: (() => void) | undefined
       let warning: QuitBlocked | undefined
       try {
+        // A completed turn can still be fetching its history and usage counters.
+        if (pending && pending === reads) {
+          const done = Promise.withResolvers<boolean>()
+          drained = done.resolve
+          const timer = setTimeout(done.resolve, 10_000, false)
+          try {
+            if (!(await done.promise)) throw new DesktopError("busy")
+          } finally {
+            clearTimeout(timer)
+            drained = undefined
+          }
+        }
         await runtime.idle
-        if (pending || win.isDestroyed() || win.getChildWindows().length)
+        if (
+          pending ||
+          runtime.active ||
+          reserved ||
+          freezing ||
+          win.isDestroyed() ||
+          win.getChildWindows().length
+        )
           throw new DesktopError("busy")
         resume = await runtime.exclusive(async () => {
           if (sessions) return sessions.beforeClose()

@@ -100,6 +100,9 @@ for (const crash of [true, false]) {
       await expect(current.getByRole("region", { name: "대화 이력" })).toContainText("복구 후 답변")
       await expect(current.getByRole("status").filter({ hasText: "완료" })).toBeVisible()
       expect(chat.calls).toHaveLength(2)
+      const shutdown = reopened.waitForEvent("close")
+      await reopened.evaluate(({ app }) => app.quit())
+      await shutdown
     },
   )
 }
