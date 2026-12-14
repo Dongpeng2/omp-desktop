@@ -30,6 +30,7 @@ import { Folders, NewSession, SessionView } from "./SessionView"
 import { categoryNames, SettingsDialog, type SettingsPage } from "./SettingsDialog"
 import { UpdateNotice } from "./UpdateNotice"
 import { Updates } from "./Updates"
+import { type Meter, UsageDialog, UsageStatus } from "./Usage"
 import { useSessions } from "./useSessions"
 
 function QuitNotice({ ko }: { ko: boolean }) {
@@ -82,12 +83,19 @@ export function Workspace({
   onChange: (patch: Partial<Settings>) => void
 }) {
   const { layout, shortcuts } = settings
-  const [modal, setModal] = useState<"palette" | SettingsPage | null>(null)
+  const [modal, setModal] = useState<"palette" | "usage" | SettingsPage | null>(null)
   const flush = useRef<(() => Promise<unknown>) | null>(null)
   const projectState = useProjects(ko, flush)
   const { current, selection } = projectState
   const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
+  const [meter, setMeter] = useState<Meter>()
+  const shown =
+    meter && meter.generation === view?.generation && sessions.connected
+      ? meter.value
+      : sessions.connected
+        ? undefined
+        : null
   const newTask = ko ? "새 작업" : "New task"
   const { runtime: setup, catalog, diagnostics } = categoryNames(ko)
   const sessionGroups = Map.groupBy(sessions.items, (item) => item.projectId)
@@ -421,6 +429,7 @@ export function Workspace({
               ko={ko}
               active={view}
               connected={sessions.connected}
+              onMeter={setMeter}
               mode={current?.mode ?? "always-ask"}
               onPermission={projectState.permission}
               flush={flush}
@@ -518,7 +527,19 @@ export function Workspace({
             <bdi className="truncate">{branch}</bdi>
           </span>
         )}
+        {view && <UsageStatus ko={ko} value={shown} open={() => setModal("usage")} />}
       </footer>
+      {modal === "usage" && view && (
+        <UsageDialog
+          key={view.generation}
+          active={view}
+          connected={sessions.connected}
+          projects={known}
+          value={shown}
+          onClose={close}
+          ko={ko}
+        />
+      )}
       {modal === "palette" && (
         <Palette
           ko={ko}
@@ -545,11 +566,12 @@ export function Workspace({
             })),
             { title: setup, run: () => setModal("runtime") },
             { title: catalog, run: () => setModal("catalog") },
+            ...(view ? [{ title: ko ? "사용량" : "Usage", run: () => setModal("usage") }] : []),
             { title: diagnostics, run: () => setModal("diagnostics") },
           ]}
         />
       )}
-      {modal && modal !== "palette" && (
+      {modal && modal !== "palette" && modal !== "usage" && (
         <SettingsDialog
           ko={ko}
           page={modal}
