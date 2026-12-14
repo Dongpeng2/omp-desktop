@@ -15,6 +15,36 @@ function rpc(before: unknown, children: unknown, after: unknown) {
   }
 }
 
+test("R07-AC3 원본 대조가 진행되는 동안 다시 바빠지거나 연결이 바뀌면 완료를 확정하지 않는다", async () => {
+  let closed = false
+  const same = rpc(idle, empty, idle)
+  const scan = vi.fn(async () => {
+    expect(same.request.mock.calls).toEqual([["get_state"], ["get_subagents"]])
+    closed = true
+  })
+  await expect(
+    settled(
+      same,
+      "session",
+      () => {
+        if (closed) throw new Error("stale")
+      },
+      scan,
+    ),
+  ).rejects.toThrow("stale")
+  expect(same.request).toHaveBeenCalledTimes(2)
+  const changed = rpc(idle, empty, { ...idle, isSettled: false })
+  const inspect = vi.fn(async () => {
+    expect(changed.request.mock.calls).toHaveLength(2)
+  })
+  await expect(settled(changed, "session", vi.fn(), inspect)).resolves.toBe(false)
+  expect(inspect).toHaveBeenCalledTimes(1)
+  await expect(
+    settled(rpc(idle, { subagents: [{ id: "active" }] }, idle), "session", vi.fn(), inspect),
+  ).resolves.toBe(false)
+  expect(inspect).toHaveBeenCalledTimes(1)
+})
+
 test("R07-AC3 자식이 없고 조회 전후 같은 세션의 유휴 상태와 메시지 수가 유지돼야 알린다", async () => {
   const source = rpc(idle, empty, idle)
   await expect(settled(source, "session", vi.fn())).resolves.toBe(true)

@@ -16,6 +16,7 @@ export async function settled(
   rpc: Pick<Rpc, "request">,
   ompSessionId: string,
   check: () => void,
+  scan?: () => Promise<void>,
 ): Promise<boolean> {
   function request(command: string) {
     check()
@@ -33,6 +34,7 @@ export async function settled(
   const before = response(state, await request("get_state"))
   if (!before || before.sessionId !== ompSessionId) return false
   if (!response(empty, await request("get_subagents"))) return false
+  if (scan) await scan()
   const after = response(state, await request("get_state"))
   return after?.sessionId === ompSessionId && after.messageCount === before.messageCount
 }

@@ -4,6 +4,7 @@ import { type Delivery, type Draft, type Finish, type Held, held } from "../shar
 import { type Scope, scopeSchema } from "../shared/session"
 import { transaction } from "./database"
 import { DesktopError } from "./ipc"
+import { NotificationStore, type ResultAnchor } from "./notifications/store"
 import { SessionIndex } from "./session-index"
 
 type Request = Draft & { id: string; runId: string; kind: Delivery; anchor: string }
@@ -106,24 +107,43 @@ export class Requests {
     return record.parse(row)
   }
 
-  finish(s: Scope, runId: string, state: Finish | "unknown", verifiedIds: readonly string[]): void {
-    transaction(this.db, () => {
+  finish(
+    s: Scope,
+    runId: string,
+    state: Finish | "unknown",
+    verifiedIds: readonly string[],
+    notice?: { anchor?: ResultAnchor },
+  ) {
+    return transaction(this.db, () => {
       this.index.require(s)
+      const endedAt = Date.now()
       const run = this.db
         .prepare(`UPDATE runs SET state = ?, endedAt = ?
         WHERE sessionId = ? AND id = ? AND endedAt IS NULL`)
-        .run(state, Date.now(), s.sessionId, runId)
+        .run(state, endedAt, s.sessionId, runId)
       if (!run.changes) throw new DesktopError("stale")
       if (verifiedIds.length) {
         const remove =
           this.db.prepare(`DELETE FROM requests WHERE sessionId = ? AND runId = ? AND id = ?
           AND (reason IS NULL OR reason = 'unknown')`)
-        for (const id of verifiedIds) remove.run(s.sessionId, runId, id)
+        for (const id of verifiedIds) {
+          const removed = remove.run(s.sessionId, runId, id)
+          if (notice?.anchor && !removed.changes) throw new DesktopError("conflict")
+        }
       }
       this.db
         .prepare(`UPDATE requests SET reason = 'unknown'
         WHERE sessionId = ? AND runId = ? AND reason IS NULL`)
         .run(s.sessionId, runId)
+      if (!notice || (state !== "completed" && state !== "error")) return
+      if (notice.anchor && (!verifiedIds.length || state !== "completed"))
+        throw new DesktopError("conflict")
+      const source = { sessionId: s.sessionId, runId, endedAt }
+      return new NotificationStore(this.db).insert(
+        state === "completed"
+          ? { ...source, kind: state, anchor: notice.anchor }
+          : { ...source, kind: state },
+      )
     })
   }
 
