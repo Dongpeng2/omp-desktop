@@ -19,6 +19,53 @@ function setup(ko = true) {
 
 const button = (name: string) => screen.getByRole("button", { name })
 
+test("R11-AC5 기록된 설정은 현재 연결에서만 명시적으로 조회하고 세대가 바뀌면 이전 값을 지운다", async () => {
+  const key = {
+    projectId: crypto.randomUUID(),
+    workspaceId: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(),
+    generation: crypto.randomUUID(),
+  }
+  const smol = { provider: "local", id: "trusted", thinking: "low" }
+  const empty = {
+    default: "unset",
+    smol: "unset",
+    slow: "unset",
+    plan: "unset",
+    advisor: "unknown",
+  }
+  const recordedRoles = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, data: { global: { ...empty, smol }, project: empty } })
+    .mockResolvedValueOnce({
+      ok: false,
+      error: { code: "conflict", messageKey: "private-sentinel" },
+    })
+  const catalog = vi.fn()
+  vi.stubGlobal("desktop", { runtime: { recordedRoles, catalog } })
+  const view = render(<Catalog ko session={key} />)
+  const user = userEvent.setup()
+  expect(recordedRoles).not.toHaveBeenCalled()
+  await user.click(button("역할 설정 확인"))
+  expect(recordedRoles).toHaveBeenCalledWith(key)
+  expect(catalog).not.toHaveBeenCalled()
+  const table = await screen.findByRole("table", { name: "기록된 설정" })
+  expect(table.textContent).toContain("local/trusted:low")
+  expect(table.textContent).toContain("확인 필요")
+  expect(table.textContent).not.toMatch(/병합|활성 모델/)
+  const next = { ...key, generation: crypto.randomUUID() }
+  view.rerender(<Catalog ko session={next} />)
+  expect(screen.queryByText("local/trusted:low")).toBeNull()
+  expect(screen.queryByRole("table")).toBeNull()
+  await user.click(button("역할 설정 확인"))
+  expect(recordedRoles).toHaveBeenLastCalledWith(next)
+  expect((await screen.findByRole("alert")).textContent).toContain("다시 연결")
+  expect(document.body.textContent).not.toContain("private-sentinel")
+  view.rerender(<Catalog ko />)
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.queryByRole("button", { name: "역할 설정 확인" })).toBeNull()
+})
+
 test("R11-AC1 확장 제외 범위를 확인한 뒤 조회하고, 미선택 설치본을 확인한 후 빈 목록을 다시 조회한다", async () => {
   const { user, catalog } = setup()
   expect(screen.getByText(/확장 제외/)).toBeTruthy()

@@ -3,6 +3,7 @@ import { lstatSync } from "node:fs"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
+import { recordedRolesApi } from "../shared/catalog"
 import { chatApi, type Receipt, type Send, type SessionKey } from "../shared/chat"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
@@ -19,6 +20,7 @@ import { Chat } from "./chat"
 import { confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import { history } from "./omp/history"
+import { readRecordedRoles } from "./omp/model-roles"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Frame, type Rpc, RpcError } from "./omp/rpc"
@@ -447,6 +449,23 @@ export class Sessions {
   }
 
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(recordedRolesApi, (key) => {
+      const selected = this.db.prepare(`SELECT w.displayPath FROM appState a
+        JOIN workspaces w ON w.projectId=a.selectedProjectId AND w.retiredAt IS NULL
+        WHERE w.projectId=? AND w.id=? AND a.selectedSessionId=?`)
+      const checkSelection = () => {
+        const row = selected.get(key.projectId, key.workspaceId, key.sessionId)
+        if (!row || row.displayPath !== this.current?.workspace.displayPath)
+          throw new DesktopError("stale")
+      }
+      checkSelection()
+      const { owner, choice, current } = this.usageSession(key)
+      const roles = readRecordedRoles(owner.workspace.displayPath, owner.fingerprint, choice.models)
+      if (owner.control.usageOptions() !== choice) throw new DesktopError("stale")
+      current()
+      checkSelection()
+      return roles
+    })
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)

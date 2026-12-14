@@ -1,3 +1,28 @@
+.recorded-roles {
+  width: 100%;
+  table-layout: fixed;
+  text-align: start;
+}
+.recorded-roles :is(th, td) {
+  text-align: start;
+  vertical-align: top;
+  padding: 6px 6px 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.recorded-roles th {
+  font-weight: 600;
+}
+.recorded-roles th:first-child {
+  width: 24%;
+}
+.recorded-roles thead {
+  color: var(--muted);
+  font-size: var(--meta);
+}
+.recorded-roles tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
 .catalog-results {
   container-type: inline-size;
 }

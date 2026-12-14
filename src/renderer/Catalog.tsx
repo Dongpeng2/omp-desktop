@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react"
-import type { Catalog as CatalogData, Model, Provider } from "../shared/catalog"
+import type { Catalog as CatalogData, Model, Provider, RecordedRoles } from "../shared/catalog"
+import type { SessionKey } from "../shared/chat"
 import type { ErrorCode } from "../shared/ipc"
 import "./catalog.css"
 
@@ -237,7 +238,86 @@ function restoreFocus(button: HTMLButtonElement | null) {
   if (document.activeElement === document.body) button?.focus()
 }
 
-export function Catalog({ ko }: { ko: boolean }) {
+const roles = ["default", "smol", "slow", "plan", "advisor"] as const
+function roleValue(role: RecordedRoles["global"]["default"], ko: boolean) {
+  if (role === "unset") return ko ? "미지정" : "Unset"
+  if (role === "unknown") return ko ? "확인 필요" : "Check setting"
+  return `${role.provider}/${role.id}${role.thinking ? `:${role.thinking}` : ""}`
+}
+function RecordedSettings({ ko, session }: { ko: boolean; session: SessionKey }) {
+  const [state, setState] = useState<RecordedRoles | ErrorCode | "loading">()
+  const pending = state === "loading"
+  async function load() {
+    setState("loading")
+    const result = await window.desktop.runtime.recordedRoles(session).catch(() => null)
+    setState(result?.ok ? result.data : (result?.error.code ?? "disconnected"))
+  }
+  return (
+    <section className="mt-4 grid min-w-0 gap-2 border-t border-(--line) pt-4">
+      <div className="actions justify-between">
+        <h2>{ko ? "모델 역할" : "Model roles"}</h2>
+        <button
+          type="button"
+          className="secondary"
+          ref={state && !pending ? restoreFocus : undefined}
+          disabled={pending}
+          onClick={load}
+        >
+          {pending ? (ko ? "조회 중…" : "Loading…") : ko ? "역할 설정 확인" : "Check role settings"}
+        </button>
+      </div>
+      {typeof state === "object" ? (
+        <>
+          <p className="hint">
+            {ko
+              ? "마지막 조회 시 기록된 값입니다. 현재 대화에 적용된 모델과 다를 수 있습니다."
+              : "Recorded at last check. The model in this chat may differ."}
+          </p>
+          <table
+            className="recorded-roles select-text"
+            aria-label={ko ? "기록된 설정" : "Recorded settings"}
+          >
+            <thead>
+              <tr>
+                <th scope="col">{ko ? "역할" : "Role"}</th>
+                <th scope="col">{ko ? "전역" : "Global"}</th>
+                <th scope="col">{ko ? "프로젝트" : "Project"}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {roles.map((name) => (
+                <tr key={name}>
+                  <th scope="row">
+                    {name[0]?.toUpperCase()}
+                    {name.slice(1)}
+                  </th>
+                  <td>{roleValue(state.global[name], ko)}</td>
+                  <td>{roleValue(state.project[name], ko)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ) : pending ? (
+        <p role="status" className="hint">
+          {ko ? "역할 설정 확인 중…" : "Checking role settings…"}
+        </p>
+      ) : state ? (
+        <p role="alert" className="feedback">
+          {state === "unsupported"
+            ? ko
+              ? "이 설정 형식은 구분해 표시할 수 없습니다."
+              : "This configuration cannot be displayed separately."
+            : ko
+              ? "역할 설정을 확인할 수 없습니다. 세션을 다시 연결하세요."
+              : "Could not read model roles. Reconnect the session."}
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
+export function Catalog({ ko, session }: { ko: boolean; session?: SessionKey }) {
   const [state, setState] = useState<CatalogData | ErrorCode | "loading">()
   const data = typeof state === "object" ? state : undefined
   const pending = state === "loading"
@@ -287,6 +367,7 @@ export function Catalog({ ko }: { ko: boolean }) {
           ? "모델 후보와 인증 정보 저장 여부만 조회합니다. 인증 유효성이나 연결은 검사하지 않습니다."
           : "Lists model candidates and whether credentials are saved. No credential or connection checks."}
       </p>
+      {session && <RecordedSettings key={session.generation} ko={ko} session={session} />}
       {pending && (
         <p role="status" className="feedback mt-4">
           {ko

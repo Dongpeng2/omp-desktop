@@ -89,6 +89,15 @@ export function Workspace({
   const { current, selection } = projectState
   const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
+  const connected =
+    view && sessions.connected && !sessions.pending
+      ? {
+          projectId: view.session.projectId,
+          workspaceId: view.session.workspaceId,
+          sessionId: view.session.sessionId,
+          generation: view.generation,
+        }
+      : undefined
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
@@ -614,7 +623,7 @@ export function Workspace({
             ) : (
               <p role="status">{ko ? "업데이트 상태 확인 중…" : "Reading update status…"}</p>
             ))}
-          {modal === "catalog" && (storageWarning || <Catalog ko={ko} />)}
+          {modal === "catalog" && (storageWarning || <Catalog ko={ko} session={connected} />)}
           {modal === "diagnostics" && <Report ko={ko} />}
           {modal === "settings" && (
             <>
