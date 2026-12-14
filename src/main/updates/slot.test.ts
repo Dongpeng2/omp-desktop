@@ -41,6 +41,13 @@ test("R17-AC4 구버전의 선택·초안을 보존하고 전환 후보만 변�
   const { source, target, file } = slots()
   using old = new DatabaseSync(file)
   old.exec(`DROP TABLE requests; DROP TABLE worktreeIntents;
+    DROP TABLE usageCursor;
+    ALTER TABLE usage DROP COLUMN rowHash;
+    ALTER TABLE usage DROP COLUMN costReason;
+    ALTER TABLE usage DROP COLUMN outcome;
+    ALTER TABLE usage DROP COLUMN api;
+    ALTER TABLE usage DROP COLUMN cacheRead;
+    ALTER TABLE usage DROP COLUMN cacheWrite;
     PRAGMA user_version=2;
     INSERT INTO projects(id,rootKey,displayPath,name,sortOrder) VALUES('p','key','root','프로젝트',0);
     INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
