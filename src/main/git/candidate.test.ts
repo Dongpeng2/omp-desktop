@@ -16,7 +16,7 @@ import {
 } from "node:fs"
 import { dirname, join } from "node:path"
 import { expect, onTestFinished, test, vi } from "vitest"
-import { candidate } from "./candidate"
+import { candidate } from "./candidate-oracle.fixture"
 import { gitCommand } from "./command"
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -104,7 +104,11 @@ test.each(["sha1", "sha256"] as const)(
         Buffer.from("ref: refs/heads/main\n"),
       ]
       expect(metadata).toEqual([expected, expected])
-      expect(processes).toEqual(Array(2).fill(String.raw`C:\Program Files\Git\mingw64\bin\git.exe`))
+      expect(processes).toEqual(
+        Array(2).fill(
+          process.env.OMP_TEST_GIT ?? String.raw`C:\Program Files\Git\mingw64\bin\git.exe`,
+        ),
+      )
       expect(spawn).toHaveBeenCalledTimes(2)
       const calls = vi.mocked(spawn).mock.calls
       expect(calls.map(([, args]) => args?.slice(-3))).toEqual([

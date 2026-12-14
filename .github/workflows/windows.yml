@@ -21,7 +21,19 @@ jobs:
       - run: pnpm exec install-electron
       - run: pnpm typecheck
       - run: pnpm lint
-      - run: pnpm test --maxWorkers=1
+      - name: Check Git index results against pinned MinGit
+        shell: pwsh
+        run: |
+          $archive=Join-Path $env:RUNNER_TEMP 'MinGit-2.55.0.3.zip'
+          $oracle=Join-Path $env:RUNNER_TEMP 'MinGit-2.55.0.3'
+          Invoke-WebRequest 'https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.3/MinGit-2.55.0.3-64-bit.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne 'f48e2d2dc74a24454adc6d8fd0ac25bf9c2386f19cfb06202b9465aaad4f9f05') { throw 'MinGit archive digest mismatch' }
+          if (Test-Path -LiteralPath $oracle) { throw 'Unexpected MinGit directory' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($archive,$oracle)
+          $env:OMP_TEST_GIT = Join-Path $oracle 'mingw64\bin\git.exe'
+          if ((Get-FileHash -LiteralPath $env:OMP_TEST_GIT).Hash -ne '1a0043555d254618f2d56c936c3d9a1fbfb878bc878416a133c346bc7835eda9') { throw 'MinGit executable digest mismatch' }
+          pnpm test --maxWorkers=1
       - run: pnpm build
       - name: Verify Windows setup, update custody and recovery
         shell: pwsh

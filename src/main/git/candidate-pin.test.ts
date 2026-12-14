@@ -3,11 +3,11 @@ import type * as fs from "node:fs"
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { expect, onTestFinished, test, vi } from "vitest"
-import { candidate } from "./candidate"
+import { candidate } from "./candidate-oracle.fixture"
 import { gitCommand } from "./command"
 
 const pin = vi.hoisted(() => ({
-  path: String.raw`C:\Program Files\Git\mingw64\bin\git.exe`,
+  path: process.env.OMP_TEST_GIT ?? String.raw`C:\Program Files\Git\mingw64\bin\git.exe`,
   fault: "",
   injected: false,
   controller: new AbortController(),
