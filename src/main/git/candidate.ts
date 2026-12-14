@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import {
   type BigIntStats,
   closeSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -158,8 +159,8 @@ async function generate({
   const config = join(admin, "config")
   const head = join(admin, "HEAD")
   const dirs = new Map<string, BigIntStats>()
-  const allowed = new Set<string>()
-  // update-index는 잠금 파일을 rename한다. 파일 번호 대신 상위 폴더 ID와 정확한 이름을 고정한다.
+  // 직접 만든 관리 파일은 열린 핸들의 ID로 고정한다. Git이 교체하는 index와 잠금만 이름으로 한정한다.
+  const allowed = new Map<string, BigIntStats | null>()
   function inspect() {
     guard()
     const files = []
@@ -169,8 +170,17 @@ async function generate({
       for (const name of readdirSync(parent)) {
         const path = join(parent, name)
         if (dirs.has(path)) continue
-        check(allowed.has(path))
-        files.push({ path, stat: file(path) })
+        const owned = allowed.get(path)
+        check(owned !== undefined)
+        const current = file(path)
+        if (owned) {
+          check(
+            current.dev === owned.dev &&
+              current.ino === owned.ino &&
+              current.birthtimeNs === owned.birthtimeNs,
+          )
+        }
+        files.push({ path, stat: current })
       }
     }
     return files
@@ -182,13 +192,24 @@ async function generate({
   )
   function pristine() {
     check(inspect().length === allowed.size)
-    if (allowed.has(config)) {
-      check(bounded(config, 1024).equals(expectedConfig))
-      check(bounded(head, 128).equals(expectedHead))
+    if (allowed.has(config)) check(bounded(config, 1024).equals(expectedConfig))
+    if (allowed.has(head)) check(bounded(head, 128).equals(expectedHead))
+  }
+  function createMetadata(path: string, bytes: Buffer) {
+    signal?.throwIfAborted()
+    const fd = openSync(path, "wx", 0o600)
+    try {
+      allowed.set(path, fstatSync(fd, { bigint: true }))
+      check(inspect().length === allowed.size)
+      signal?.throwIfAborted()
+      writeFileSync(fd, bytes)
+    } finally {
+      closeSync(fd)
     }
+    pristine()
   }
   let checkedBinary: string | undefined
-  async function git(command: string[], outputs: string[], input?: Buffer | string) {
+  async function git(command: string[], input: Buffer | string) {
     const requested = launch(cwd)
     const trusted = gitCommand(cwd)
     const { args, options } = trusted
@@ -197,7 +218,7 @@ async function generate({
     options.timeout = timeout
     check(isDeepStrictEqual(requested, trusted))
     args.push("--no-replace-objects", "--literal-pathspecs", "-c", "core.ignorecase=false")
-    if (command[0] !== "init") args.push(`--git-dir=${admin}`, `--work-tree=${cwd}`)
+    args.push(`--git-dir=${admin}`, `--work-tree=${cwd}`)
     const env = {
       ...options.env,
       HOME: cwd,
@@ -206,9 +227,10 @@ async function generate({
       GIT_INDEX_FILE: index,
     }
     pristine()
-    if (original && command[0] === "update-index") {
+    const update = command[0] === "update-index"
+    if (original && update) {
       const fd = openSync(index, "wx", 0o600)
-      allowed.add(index)
+      allowed.set(index, null)
       try {
         writeFileSync(fd, original)
       } finally {
@@ -217,11 +239,11 @@ async function generate({
       copy = bounded(index, original.length)
       check(digest && createHash("sha256").update(copy).digest().equals(digest))
     }
-    for (const path of outputs) allowed.add(path).add(`${path}.lock`)
+    if (update) allowed.set(index, null).set(`${index}.lock`, null)
     args.push(...command)
     checkedBinary = verifyGit(checkedBinary)
     const output = await run(args, cwd, env, timeout, input, signal)
-    for (const path of outputs) allowed.delete(`${path}.lock`)
+    if (update) allowed.delete(`${index}.lock`)
     pristine()
     return output
   }
@@ -243,18 +265,16 @@ async function generate({
       check(directory(path) === `${stat.dev}:${stat.ino}`)
       dirs.set(path, stat)
     }
-    const init = await git(
-      ["init", "-q", "--bare", "--template=", `--object-format=${format}`, "-b", "main", admin],
-      [config, head],
-    )
-    check(!init.length)
+    pristine()
+    createMetadata(config, expectedConfig)
+    createMetadata(head, expectedHead)
     if (target && desired) {
-      const hash = await git(["hash-object", "--no-filters", "--stdin"], [], desired.bytes)
+      const hash = await git(["hash-object", "--no-filters", "--stdin"], desired.bytes)
       check(hash.equals(Buffer.from(`${target.oid}\n`)))
     }
     const oid = target?.oid ?? null
     const entry = `${target?.mode ?? "0"} ${oid ?? "0".repeat(format === "sha1" ? 40 : 64)}\t${path}\0`
-    check(!(await git(["update-index", "-z", "--index-info"], [index], entry)).length)
+    check(!(await git(["update-index", "-z", "--index-info"], entry)).length)
     const bytes = bounded(index, 16 * 1024 * 1024)
     check(!original || copy?.equals(original))
     verifyCandidate(original, bytes, format, path, target)

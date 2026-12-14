@@ -60,44 +60,75 @@ function fixture(format: "sha1" | "sha256" = "sha1") {
   }
 }
 
-test("R09-AC1 후보를 만드는 세 명령은 취소 시 따로 남는 Git 래퍼를 사용하지 않는다", async () => {
-  const { options } = fixture()
-  const processes: string[] = []
-  const observer = (value: unknown) => {
-    if (
-      value &&
-      typeof value === "object" &&
-      "process" in value &&
-      value.process instanceof ChildProcess
-    ) {
-      const child = value.process
-      child.once("spawn", () => processes.push(child.spawnfile))
+test.each(["sha1", "sha256"] as const)(
+  "R09-AC1 고정한 관리 파일로 래퍼 없이 해시·인덱스만 실행한다: %s",
+  async (format) => {
+    const { options } = fixture(format)
+    vi.mocked(spawn).mockClear()
+    const metadata: Buffer[][] = []
+    const processes: string[] = []
+    const observer = (value: unknown) => {
+      if (
+        value &&
+        typeof value === "object" &&
+        "process" in value &&
+        value.process instanceof ChildProcess
+      ) {
+        const child = value.process
+        child.once("spawn", () => processes.push(child.spawnfile))
+      }
     }
-  }
-  const channel = diagnosticsChannel.channel("child_process")
-  channel.subscribe(observer)
-  try {
-    const selected = await candidate({
-      ...options,
-      original: undefined,
-      path: "한글",
-      desired: { mode: "100644", bytes: Buffer.from("파일 본문") },
-    })
-    expect(selected.bytes.subarray(0, 4).toString()).toBe("DIRC")
-    expect(processes).toEqual(Array(3).fill(String.raw`C:\Program Files\Git\mingw64\bin\git.exe`))
-    expect(spawn).toHaveBeenCalledTimes(3)
-    for (const [, , options] of vi.mocked(spawn).mock.calls) {
-      expect(options).toMatchObject({
-        detached: true,
-        shell: false,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "pipe"],
+    const channel = diagnosticsChannel.channel("child_process")
+    channel.subscribe(observer)
+    try {
+      const selected = await candidate({
+        ...options,
+        original: undefined,
+        path: "한글",
+        desired: { mode: "100644", bytes: Buffer.from("파일 본문") },
+        gitCommand(cwd) {
+          const admin = join(dirname(cwd), "admin")
+          metadata.push([readFileSync(join(admin, "config")), readFileSync(join(admin, "HEAD"))])
+          return gitCommand(cwd)
+        },
       })
+      expect(selected.bytes.subarray(0, 4).toString()).toBe("DIRC")
+      const config =
+        format === "sha1"
+          ? "[core]\n\trepositoryformatversion = 0\n"
+          : "[extensions]\n\tobjectformat = sha256\n[core]\n\trepositoryformatversion = 1\n"
+      const expected = [
+        Buffer.from(
+          `${config}\tfilemode = false\n\tbare = true\n\tsymlinks = false\n\tignorecase = true\n`,
+        ),
+        Buffer.from("ref: refs/heads/main\n"),
+      ]
+      expect(metadata).toEqual([expected, expected])
+      expect(processes).toEqual(Array(2).fill(String.raw`C:\Program Files\Git\mingw64\bin\git.exe`))
+      expect(spawn).toHaveBeenCalledTimes(2)
+      const calls = vi.mocked(spawn).mock.calls
+      expect(calls.map(([, args]) => args?.slice(-3))).toEqual([
+        ["hash-object", "--no-filters", "--stdin"],
+        ["update-index", "-z", "--index-info"],
+      ])
+      for (const [, args, options] of calls) {
+        const cwd = String(options?.cwd)
+        expect(args?.slice(-5, -3)).toEqual([
+          `--git-dir=${join(dirname(cwd), "admin")}`,
+          `--work-tree=${cwd}`,
+        ])
+        expect(options).toMatchObject({
+          detached: true,
+          shell: false,
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+      }
+    } finally {
+      channel.unsubscribe(observer)
     }
-  } finally {
-    channel.unsubscribe(observer)
-  }
-})
+  },
+)
 test("R09-AC1 최초 인덱스에 빈 파일을 정확한 이름으로 추가하고 임시 저장소를 지운다", async () => {
   const { list, options } = fixture()
   const path = "-한글 [a].txt"
@@ -170,23 +201,31 @@ test("R09-AC1 TREE가 있는 인덱스에서 빈 파일 하나만 제거한다",
   expect(readdirSync(options.folder)).toEqual([])
 })
 
-test("R09-AC1 Git 작업 중 취소하면 후보나 임시 잠금을 남기지 않는다", async () => {
-  const { options } = fixture()
-  const controller = new AbortController()
-  const action = candidate({
-    ...options,
-    original: undefined,
-    path: "cancel",
-    desired: { mode: "100644", bytes: Buffer.from("pending") },
-    signal: controller.signal,
-    gitCommand(cwd) {
-      queueMicrotask(() => controller.abort())
-      return gitCommand(cwd)
-    },
-  })
-  await expect(action).rejects.toMatchObject({ code: "unsupported", message: "unsupported" })
-  expect(readdirSync(options.folder)).toEqual([])
-})
+test.each(["취소", "시간 초과"])(
+  "R09-AC1 첫 Git 작업 중 %s 시 후보나 임시 잠금을 남기지 않는다",
+  async (stop) => {
+    const { options } = fixture()
+    vi.mocked(spawn).mockClear()
+    const controller = new AbortController()
+    const action = candidate({
+      ...options,
+      original: undefined,
+      path: "cancel",
+      desired: { mode: "100644", bytes: Buffer.from("pending") },
+      signal: controller.signal,
+      gitCommand(cwd) {
+        const command = gitCommand(cwd)
+        if (stop === "취소") queueMicrotask(() => controller.abort())
+        else command.options.timeout = 1
+        return command
+      },
+    })
+    await expect(action).rejects.toMatchObject({ code: "unsupported", message: "unsupported" })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(spawn).mock.calls[0]?.[1]).toContain("hash-object")
+    expect(readdirSync(options.folder)).toEqual([])
+  },
+)
 
 test("R09-AC1 update-index 시간 초과 시 전용 폴더에 남은 index.lock도 정리한다", async () => {
   const { options } = fixture()
@@ -199,7 +238,7 @@ test("R09-AC1 update-index 시간 초과 시 전용 폴더에 남은 index.lock�
     desired: { mode: "100644", bytes: Buffer.from("pending") },
     gitCommand(cwd) {
       const command = gitCommand(cwd)
-      if (++calls === 3) {
+      if (++calls === 2) {
         command.options.timeout = 1
         // 자식 시작 뒤 강제 종료로 남는 잠금 파일을 같은 전용 폴더에서 재현한다.
         queueMicrotask(() => {
