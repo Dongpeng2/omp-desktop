@@ -139,13 +139,55 @@ test.each([
   expectProtected(dir)
 })
 
+function versionFour(db: DatabaseSync) {
+  db.exec(`DROP TABLE mutations; DROP TABLE usageCursor;
+    ALTER TABLE usage DROP COLUMN rowHash;
+    ALTER TABLE usage DROP COLUMN costReason;
+    ALTER TABLE usage DROP COLUMN outcome;
+    ALTER TABLE usage DROP COLUMN api;
+    ALTER TABLE usage DROP COLUMN cacheRead;
+    ALTER TABLE usage DROP COLUMN cacheWrite;
+    PRAGMA user_version=4;`)
+}
+
+test("R07-AC2 v4 백업과 미확인 사용량을 보존하고 원본 검증을 추정하지 않는다", () => {
+  const dir = directory()
+  using old = openDatabase(dir)
+  versionFour(old)
+  old.exec(`${project}
+    INSERT INTO usage(sessionId, sourceKey, measuredAt, inputTokens)
+    VALUES ('s', 'legacy', 101, 7);`)
+  old.close()
+
+  using db = openDatabase(dir)
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(6)
+  expect(
+    db
+      .prepare(`SELECT inputTokens, rowHash, outcome, costReason, readAt FROM usage
+    LEFT JOIN usageCursor USING(sessionId) WHERE sourceKey='legacy'`)
+      .get(),
+  ).toEqual({
+    inputTokens: 7,
+    rowHash: null,
+    outcome: null,
+    costReason: null,
+    readAt: null,
+  })
+  const backup = readdirSync(dir).find((name) => name.startsWith("desktop-v4-"))
+  using saved = new DatabaseSync(join(dir, String(backup), "desktop.sqlite"), { readOnly: true })
+  expect(saved.prepare("PRAGMA user_version").get()?.user_version).toBe(4)
+  expect(
+    saved.prepare("SELECT inputTokens FROM usage WHERE sourceKey='legacy'").get()?.inputTokens,
+  ).toBe(7)
+})
+
 test("R10-AC4 v3 작업의 새 보호 기록이 중단 뒤 다시 열리고 원본과 구분된다", () => {
   const dir = directory()
   using prior = openDatabase(dir)
+  versionFour(prior)
   prior.exec(`${project}
     INSERT INTO runs(id,sessionId,state,startedAt) VALUES ('r','s','interrupted',1);
     INSERT INTO checkpoints(id,runId,state,createdAt,sourceRef) VALUES ('c','r','ready',2,'snapshot');
-    DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     PRAGMA user_version=3;
   `)
@@ -266,7 +308,7 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   })
 
   using upgraded = openDatabase(dir)
-  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5)
+  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(6)
   expect(
     upgraded
       .prepare(`SELECT i.title, i.revision, a.cleanExit FROM appState a

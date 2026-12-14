@@ -77,6 +77,7 @@ const desktop = {
     restore: method(checkpointApi.restore),
     acknowledge: method(checkpointApi.acknowledge),
   },
+  usage: { live: method(usageApi.live), report: method(usageApi.report) },
   session: {
     list: method(sessionApi.list),
     create: method(sessionApi.create),
