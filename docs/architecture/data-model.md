@@ -21,7 +21,6 @@ R01–R03, R07–R10, R14–R15, R17의 저장 기준이다. 앱 데이터는 Wi
 | `restores` / `restoreItems` | `id, checkpointId, state` / `restoreId, relativePath, preRef, preHash, expectedHash, state` — 쓰기 전에 복원 직전 원본 및 기대 결과를 기록한다. 중단 후 현재본이 양쪽 어디에도 맞지 않으면 충돌이다. |
 | `usage` | 세션·원본 종류·행 ID로 중복을 막는다. 검증한 행 해시, 발생·조회 시각, 당시 Provider·모델·API, 종료 상태, 입력·출력·캐시 토큰과 OMP가 제공한 비용·단위만 담는다. 같은 세션의 마지막 완결 행 위치와 접두부 해시를 측정값과 원자적으로 갱신한다. 이전 행은 추정해서 대응시키지 않는다. |
 | `mutations` | 작업·편집·복원·복원 취소별 파일 변경 원장. 의도 ID, 작업 위치·세션·실행·세대·도구 호출과 출처, 순서, 부모 정체·원래 경로·인덱스·직전/예상/관찰 원본, 고유 준비·분리 이름, 새 파일 정체와 상태를 기록한다. 편집기 저장만 세션이 없고 작업 위치와 편집 세대·초안 ID·버전에 귀속된다. 그 외 기록은 원래 세션이 필수다. |
-| `usage` | `sessionId, sourceKey, provider?, model?, measuredAt, inputTokens?, outputTokens?, cost?, currency?` — `(sessionId, sourceKey)`로 중복 반영을 막는다. 같은 원천의 누적 스냅샷은 교체하고 개별 사용량과 중복 합산하지 않는다. 출처 없는 금액·한도·Provider를 추정하지 않는다. |
 | `notifications` | `id, sessionId, runId?, kind, targetKey?, createdAt, readAt?` — 내용을 복제하지 않고 상태와 이동 대상을 보관한다. 만료된 승인 요청은 실행할 수 없다. |
 | `appState` | 단일 행 `cleanExit, selectedSessionId?, openItems` — 열어 둔 탭·파일 식별자만 저장한다. PID나 활성 권한을 복원하지 않는다. |
 

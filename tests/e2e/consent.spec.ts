@@ -33,9 +33,16 @@ test("R02-AC5 실제 소유 창의 신뢰 대상과 취소 기본값, 명시적 
   // 설치 준비처럼 닫기를 거부한 창에서도 새 승인을 받을 수 있어야 한다.
   const owner = await app.browserWindow(page)
   await owner.evaluate((win) => {
-    win.once("close", (event: Electron.Event) => event.preventDefault())
+    win.prependOnceListener("close", (event: Electron.Event) => event.preventDefault())
     win.close()
   })
+  expect(await owner.evaluate((win) => win.isVisible())).toBe(true)
+  await owner.evaluate((win) => win.close())
+  await expect.poll(() => owner.evaluate((win) => win.isVisible())).toBe(false)
+  await app.evaluate(({ app }) => {
+    app.emit("second-instance", {}, [], "", {})
+  })
+  await expect.poll(() => owner.evaluate((win) => win.isVisible())).toBe(true)
   await owner.dispose()
   await open.click()
   const second = await prompt(app)

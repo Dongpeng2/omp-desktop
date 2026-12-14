@@ -3,7 +3,7 @@ import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
 import { changesApi } from "../shared/changes"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
-import { appApi, type Operation } from "../shared/ipc"
+import { appApi, type Operation, quitBlocked } from "../shared/ipc"
 import { checkpointApi } from "../shared/recovery"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
@@ -42,6 +42,7 @@ const desktop = {
     preferences: method(appApi.preferences),
     settingsTransfer: method(appApi.settingsTransfer),
     diagnostics: method(diagnosticsApi),
+    onQuitBlocked: subscribe("app:quit-blocked", quitBlocked),
   },
   desktopUpdate: {
     state: () => call(updates.state, {}),

@@ -12,7 +12,8 @@ import {
   SquareTerminal,
 } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
-import type { ErrorCode } from "../shared/ipc"
+import { createPortal } from "react-dom"
+import type { ErrorCode, QuitBlocked } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import type { UpdateSnapshot } from "../shared/updates"
@@ -31,6 +32,40 @@ import { UpdateNotice } from "./UpdateNotice"
 import { Updates } from "./Updates"
 import { type Meter, UsageDialog, UsageStatus } from "./Usage"
 import { useSessions } from "./useSessions"
+
+function QuitNotice({ ko }: { ko: boolean }) {
+  const [reason, set] = useState<QuitBlocked>()
+  useEffect(() => window.desktop.app.onQuitBlocked(set), [])
+  useEffect(() => {
+    if (!reason) return
+    const clear = () => set(undefined)
+    window.addEventListener("keydown", clear, true)
+    window.addEventListener("pointerdown", clear, true)
+    return () => {
+      window.removeEventListener("keydown", clear, true)
+      window.removeEventListener("pointerdown", clear, true)
+    }
+  }, [reason])
+  if (!reason) return null
+  const text = {
+    system: ko
+      ? "저장하지 않은 작업이 있어 Windows 종료를 보류했습니다. 작업을 확인한 뒤 트레이에서 종료하세요."
+      : "Windows shutdown paused. Check your work, then quit from the tray.",
+    save: ko
+      ? "창 위치를 저장하지 못했습니다. 설정 원본은 유지됩니다. 저장하지 않고 종료하려면 트레이에서 다시 종료하세요."
+      : "Window position wasn’t saved. Settings are unchanged. Choose Quit again to exit without saving the position.",
+    busy: ko
+      ? "작업 정리를 마치지 못했습니다. 입력과 실행 중인 작업을 확인한 뒤 다시 종료하세요."
+      : "Cleanup is incomplete. Check your drafts and running tasks, then try quitting again.",
+  }
+  const alert = (
+    <p className="persistence-warning shrink-0 px-4 py-2" role="alert">
+      {text[reason]}
+    </p>
+  )
+  const modal = Array.from(document.querySelectorAll("dialog:modal")).at(-1)
+  return modal ? createPortal(alert, modal.querySelector(".settings-page") ?? modal) : alert
+}
 
 export function Workspace({
   settings,
@@ -372,6 +407,7 @@ export function Workspace({
       >
         <main className={view ? "session-view" : "conversation"}>
           <div className="session-notice">
+            <QuitNotice ko={ko} />
             {(!modal || modal === "palette") && preferenceWarning}
             {updates?.recovered && (
               <p role="alert">
