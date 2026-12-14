@@ -130,19 +130,39 @@ function directory(path: string) {
   return root.identity
 }
 
+export async function scratch(folder: string, prefix: "compare-" | "candidate-") {
+  check(!/^[\\/]{2}/.test(folder))
+  const parent = directory(folder)
+  check(!readdirSync(folder).some((name) => /^\.git(?:attributes)?$/i.test(name)))
+  const cwd = await mkdtemp(join(folder, prefix))
+  const identity = directory(cwd)
+  function guard() {
+    check(directory(folder) === parent && directory(cwd) === identity)
+  }
+  async function remove(file?: Owned) {
+    for (let attempt = 0; ; attempt++) {
+      guard()
+      if (file) verify(file)
+      try {
+        if (file?.stat.isFile()) unlinkSync(file.path)
+        else rmdirSync(file?.path ?? cwd)
+        return
+      } catch (error) {
+        if (attempt >= 2 || !(error instanceof Error && "code" in error && error.code === "EBUSY"))
+          throw error
+        await setTimeout(25)
+      }
+    }
+  }
+  return { cwd, guard, remove }
+}
+
 async function isolated(folder: string, a: Buffer, b: Buffer, gitCommand: Launcher) {
   // A zero-diff parse applies the same text and resource limits before writing either input.
   parseChanges(a, a, empty)
   parseChanges(b, b, empty)
-  check(!/^[\\/]{2}/.test(folder))
-  const parent = directory(folder)
-  check(!readdirSync(folder).some((name) => /^\.git(?:attributes)?$/i.test(name)))
-  const cwd = await mkdtemp(join(folder, "compare-"))
-  const identity = directory(cwd)
+  const { cwd, guard, remove } = await scratch(folder, "compare-")
   const files: Owned[] = []
-  function guard() {
-    check(directory(folder) === parent && directory(cwd) === identity)
-  }
   async function save(name: string, bytes: Buffer) {
     guard()
     const path = join(cwd, name)
@@ -159,21 +179,6 @@ async function isolated(folder: string, a: Buffer, b: Buffer, gitCommand: Launch
       check(file.stat.size === BigInt(bytes.length))
     } finally {
       await handle.close()
-    }
-  }
-  async function remove(file?: Owned) {
-    for (let attempt = 0; ; attempt++) {
-      guard()
-      if (file) verify(file)
-      try {
-        if (file?.stat.isFile()) unlinkSync(file.path)
-        else rmdirSync(file?.path ?? cwd)
-        return
-      } catch (error) {
-        if (attempt >= 2 || !(error instanceof Error && "code" in error && error.code === "EBUSY"))
-          throw error
-        await setTimeout(25)
-      }
     }
   }
   try {

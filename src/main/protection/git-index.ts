@@ -13,6 +13,7 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { isDeepStrictEqual, promisify } from "node:util"
 import { gitCommand } from "../git/command"
+import { decodeRawIndex, type RawIndex } from "../git/flags"
 import { DesktopError } from "../ipc"
 import { inspectRoot, type Root, within } from "../paths"
 import { type Objects, separate, validateName } from "./objects"
@@ -280,6 +281,132 @@ export function parseEntries(stdout: Buffer, bytes: Buffer): Entries {
   }
   if (bytes.readUInt32BE(8) !== entries.length) throw new DesktopError("conflict")
   return entries
+}
+
+// 같은 위조 TREE가 양쪽에 있어도 통과할 수 없다. 정렬된 원본 항목으로 유효한
+// 각 디렉터리의 Git tree 객체를 재구성한다. 무효 노드는 OID를 제공하지 않는다.
+function verifyTree(index: RawIndex, format: "sha1" | "sha256") {
+  const nodes = new Map<string, { oid: string; count: number; parts: Buffer[] }>()
+  for (const { prefix, oid } of index.tree) {
+    nodes.set(prefix, { oid, count: 0, parts: [] })
+  }
+  for (const entry of index.entries) {
+    const path = entry.relativePath
+    let parent = nodes.get("")
+    let start = 0
+    while (parent) {
+      parent.count++
+      const slash = path.indexOf("/", start)
+      const child = slash < 0 ? undefined : nodes.get(path.slice(0, slash + 1))
+      if (parent.oid) {
+        if (entry.intent || (slash >= 0 && !child?.oid)) throw new DesktopError("unsupported")
+        if (!child?.count) {
+          const name = child ? path.slice(start, slash) : path.slice(start)
+          const mode = child ? "40000" : entry.mode
+          parent.parts.push(
+            Buffer.from(`${mode} ${name}\0`),
+            Buffer.from(child?.oid ?? entry.oid, "hex"),
+          )
+        }
+      }
+      parent = child
+      start = slash + 1
+    }
+  }
+  for (const { prefix, entries, oid } of index.tree) {
+    if (entries < 0) continue
+    const node = nodes.get(prefix)
+    if (!node || node.count !== entries || (prefix && !entries))
+      throw new DesktopError("unsupported")
+    const size = node.parts.reduce((total, part) => total + part.length, 0)
+    const hash = createHash(format).update(`tree ${size}\0`)
+    for (const part of node.parts) hash.update(part)
+    if (hash.digest("hex") !== oid) throw new DesktopError("unsupported")
+  }
+}
+
+function verifyPaths(index: RawIndex) {
+  const spelling = new Map<string, string>()
+  function register(parent: string, name: string, directory: boolean) {
+    validateName(name)
+    if (/~\d+(?:\.|$)/.test(name)) throw new DesktopError("unsupported")
+    const path = parent + name
+    const key = path.toUpperCase()
+    const exact = directory ? `${path}/` : path
+    const seen = spelling.get(key)
+    if (seen && seen !== exact) throw new DesktopError("unsupported")
+    spelling.set(key, exact)
+    if (spelling.size > 10_000) throw new DesktopError("unsupported")
+    return exact
+  }
+  for (const { relativePath } of index.entries) {
+    const parts = relativePath.split("/")
+    if (parts.length > 257) throw new DesktopError("unsupported")
+    let prefix = ""
+    for (const [i, name] of parts.entries()) prefix = register(prefix, name, i < parts.length - 1)
+  }
+  for (const { prefix } of index.tree) {
+    if (!prefix) continue
+    const start = prefix.lastIndexOf("/", prefix.length - 2) + 1
+    register(prefix.slice(0, start), prefix.slice(start, -1), true)
+  }
+}
+
+export function verifyCandidate(
+  original: Buffer | undefined,
+  candidate: Buffer,
+  format: "sha1" | "sha256",
+  path: string,
+  desired: { mode: string; oid: string } | null,
+): void {
+  const before = original && decodeRawIndex(original, format)
+  const after = decodeRawIndex(candidate, format)
+  const previous = before?.entries.find((entry) => entry.relativePath === path)
+  const position = after.entries.findIndex((entry) => entry.relativePath === path)
+  const target = after.entries[position]
+  if (
+    previous?.assume ||
+    previous?.skip ||
+    (previous?.intent && !desired) ||
+    target?.assume ||
+    target?.skip ||
+    target?.intent
+  )
+    throw new DesktopError("unsupported")
+  if (desired ? target?.mode !== desired.mode || target.oid !== desired.oid : !previous || target)
+    throw new DesktopError("conflict")
+  // --index-info는 대상의 mode 외 stat 필드를 0으로 초기화한다.
+  const record = after.raw[position]
+  if (record?.subarray(0, 40).some((byte, i) => (i < 24 || i >= 28) && byte !== 0))
+    throw new DesktopError("conflict")
+
+  let next = 0
+  for (const [i, entry] of after.entries.entries()) {
+    if (entry === target) continue
+    if (previous && before?.entries[next] === previous) next++
+    const prior = before?.raw[next++]
+    if (!prior || !after.raw[i]?.equals(prior)) throw new DesktopError("conflict")
+  }
+  if (previous && before?.entries[next] === previous) next++
+  if (next !== (before?.entries.length ?? 0)) throw new DesktopError("conflict")
+
+  if ((before?.tree.length ?? 0) !== after.tree.length) throw new DesktopError("conflict")
+  for (const [i, node] of after.tree.entries()) {
+    const saved = before?.tree[i]
+    if (
+      !saved ||
+      node.prefix !== saved.prefix ||
+      node.children !== saved.children ||
+      (path.startsWith(node.prefix)
+        ? node.entries !== -1
+        : node.entries !== saved.entries || node.oid !== saved.oid)
+    )
+      throw new DesktopError("conflict")
+  }
+
+  // 추가·교체 때는 후보, 제거 때는 원본 하나에 양쪽의 모든 경로가 있다.
+  verifyPaths(!desired && before ? before : after)
+  if (before?.tree.length) verifyTree(before, format)
 }
 
 async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, objects: Objects) {

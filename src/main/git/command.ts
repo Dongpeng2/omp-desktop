@@ -1,4 +1,34 @@
+import { execFile } from "node:child_process"
 import { dirname } from "node:path"
+import { DesktopError } from "../ipc"
+import type { Plumbing } from "../protection/git-index"
+
+export function run(
+  { executable, args, options }: Plumbing,
+  command: string[],
+  input?: string | Buffer,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
+  const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
+  const child = execFile(
+    executable,
+    [...args, ...command],
+    { ...options, encoding: "buffer" },
+    (error, stdout, stderr) => {
+      signal?.removeEventListener("abort", stop)
+      const noIgnores = command[1] === "check-ignore" && error?.code === 1 && !stdout.length
+      if (signal?.aborted || stderr.length || (error && !noIgnores))
+        reject(new DesktopError("unsupported"))
+      else resolve(stdout)
+    },
+  )
+  // AbortError 콜백은 프로세스 종료보다 빠를 수 있어 종료까지 기다린 뒤 폴더를 정리한다.
+  const stop = () => child.kill()
+  signal?.addEventListener("abort", stop, { once: true })
+  child.stdin?.on("error", stop).end(input)
+  return promise
+}
 
 const windows = process.platform === "win32"
 export const executable = windows ? "C:\\Program Files\\Git\\cmd\\git.exe" : "/usr/bin/git"

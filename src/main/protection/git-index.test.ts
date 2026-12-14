@@ -16,11 +16,256 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, onTestFinished, test } from "vitest"
+import { gitCommand } from "../git/command"
+import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
-import { captureIndex } from "./git-index"
+import { captureIndex, verifyCandidate } from "./git-index"
 import { objectHelper } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { indexRef } from "./types"
+
+function candidateFixture(format: "sha1" | "sha256") {
+  const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-candidate-")))
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }))
+  const { executable, args, options } = gitCommand(cwd)
+  const run = (command: string[], input?: string) =>
+    execFileSync(
+      executable,
+      [
+        ...args,
+        "--literal-pathspecs",
+        "--no-replace-objects",
+        "-c",
+        "core.ignorecase=false",
+        ...command,
+      ],
+      { ...options, input, encoding: "utf8", timeout: 5000 },
+    ).trimEnd()
+  run(["init", "-q", "--template=", `--object-format=${format}`])
+  const index = () => readFileSync(join(cwd, ".git", "index"))
+  const update = (path: string, mode: string, oid: string) => {
+    run(["update-index", "-z", "--index-info"], `${mode} ${oid}\t${path}\0`)
+    return index()
+  }
+  return { cwd, run, index, update }
+}
+
+test("R09-AC1 새 인덱스에는 지정한 일반 파일과 모드·OID만 허용한다", () => {
+  const { update, run } = candidateFixture("sha1")
+  const path = "-한글 [a].txt"
+  const desired = { mode: "100755", oid: run(["hash-object", "--no-filters", "--stdin"], "") }
+  const added = update(path, desired.mode, desired.oid)
+  verifyCandidate(undefined, added, "sha1", path, desired)
+  for (const wrong of [{ ...desired, mode: "100644" }, { ...desired, oid: "1".repeat(40) }, null])
+    expect(() => verifyCandidate(undefined, added, "sha1", path, wrong)).toThrow("conflict")
+  expect(() => verifyCandidate(undefined, added, "sha1", "other", desired)).toThrow("conflict")
+})
+
+function signed(body: Buffer, format: "sha1" | "sha256" = "sha1") {
+  return Buffer.concat([body, createHash(format).update(body).digest()])
+}
+
+test("R09-AC1 SHA-256 교체·제거 시 다른 파일의 stat·경로·OID와 세 표시를 바이트 단위로 보존한다", () => {
+  const { cwd, run, index, update } = candidateFixture("sha256")
+  for (const path of ["assume", "intent", "selected", "skip"]) writeFileSync(join(cwd, path), "old")
+  run(["add", "--", "assume", "selected", "skip"])
+  run(["add", "-N", "--", "intent"])
+  run(["update-index", "--assume-unchanged", "--", "assume"])
+  run(["update-index", "--skip-worktree", "--", "skip"])
+  const original = index()
+  const desired = { mode: "100755", oid: run(["hash-object", "--no-filters", "--stdin"], "new") }
+  const replaced = update("selected", desired.mode, desired.oid)
+  const removed = update("selected", "0", "0".repeat(64))
+  verifyCandidate(original, replaced, "sha256", "selected", desired)
+  verifyCandidate(original, removed, "sha256", "selected", null)
+  // SHA-256 v3: 첫 항목 stat·OID·assume·경로와 마지막 항목의 skip 표시.
+  for (const offset of [12, 52, 84, 86, replaced.lastIndexOf("skip") - 2]) {
+    const body = Buffer.from(replaced.subarray(0, -32))
+    body.writeUInt8(body.readUInt8(offset) ^ (offset === 84 ? 0x80 : 1), offset)
+    expect(() =>
+      verifyCandidate(original, signed(body, "sha256"), "sha256", "selected", desired),
+    ).toThrow(DesktopError)
+  }
+})
+
+test("R09-AC1 유일한 추가 예정 파일을 Stage하면 v2로 낮추고 대상의 stat·특수 표시·충돌은 허용하지 않는다", () => {
+  const { cwd, run, index, update } = candidateFixture("sha1")
+  const path = "item"
+  writeFileSync(join(cwd, path), "content")
+  run(["add", "-N", "--", path])
+  const original = index()
+  const desired = { mode: "100644", oid: run(["hash-object", "--no-filters", "--", path]) }
+  const candidate = update(path, desired.mode, desired.oid)
+  expect(original.readUInt32BE(4)).toBe(3)
+  expect(candidate.readUInt32BE(4)).toBe(2)
+  verifyCandidate(original, candidate, "sha1", path, desired)
+
+  const verify = (bytes: Buffer) => verifyCandidate(original, bytes, "sha1", path, desired)
+  for (const [offset, byte] of [
+    [7, 3],
+    [7, 4],
+    [12, 1],
+    [72, 0x80],
+    [72, 0x10],
+  ] as const) {
+    const body = Buffer.from(candidate.subarray(0, -20))
+    body.writeUInt8(byte, offset)
+    expect(() => verify(signed(body))).toThrow(DesktopError)
+  }
+  for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+    run(["update-index", flag, "--", path])
+    const flagged = index()
+    expect(() => verify(flagged)).toThrow(DesktopError)
+    expect(() => verifyCandidate(flagged, candidate, "sha1", path, desired)).toThrow(DesktopError)
+    run(["update-index", flag.replace("--", "--no-"), "--", path])
+  }
+  const empty = run(["hash-object", "--no-filters", "--stdin"], "")
+  expect(() =>
+    verifyCandidate(undefined, original, "sha1", path, { ...desired, oid: empty }),
+  ).toThrow(DesktopError)
+})
+
+test("R09-AC1 상위 경로의 Windows 별칭과 파일·디렉터리 충돌에 따른 묵시적 제거를 거부한다", () => {
+  const { update } = candidateFixture("sha1")
+  const desired = { mode: "100644", oid: "ab".repeat(20) }
+  const original = update("dir/old", desired.mode, desired.oid)
+  const added = update("dir/new", desired.mode, desired.oid)
+  verifyCandidate(original, added, "sha1", "dir/new", desired)
+  for (const name of ["Dir/new", "dir/OLD", "dir/NUL", "GIT~1/a"]) {
+    const body = Buffer.from(added.subarray(0, -20))
+    body.write(name, body.indexOf("dir/new"))
+    expect(() => verifyCandidate(original, signed(body), "sha1", name, desired)).toThrow(
+      DesktopError,
+    )
+  }
+  const collision = update("dir", desired.mode, desired.oid)
+  expect(() => verifyCandidate(added, collision, "sha1", "dir", desired)).toThrow("conflict")
+  const nested = update("dir/file", desired.mode, desired.oid)
+  expect(() => verifyCandidate(collision, nested, "sha1", "dir/file", desired)).toThrow("conflict")
+})
+
+test("R09-AC1 Git TREE의 대상 조상만 무효화하고 다른 하위 트리와 확장 유무를 보존한다", () => {
+  const { cwd, run, index, update } = candidateFixture("sha1")
+  for (const dir of ["a/deep", "b"]) {
+    mkdirSync(join(cwd, dir), { recursive: true })
+    writeFileSync(join(cwd, dir, "file"), "original")
+  }
+  run(["add", "--", "a", "b"])
+  const uncached = index()
+  run(["write-tree"])
+  const original = index()
+  const desired = { mode: "100755", oid: run(["hash-object", "--no-filters", "--stdin"], "after") }
+  const path = "a/deep/file"
+  const candidate = update(path, desired.mode, desired.oid)
+  verifyCandidate(original, candidate, "sha1", path, desired)
+
+  const tree = candidate.indexOf("TREE")
+  const sibling = candidate.indexOf("b\0" + "1 0\n", tree)
+  expect(sibling).toBeGreaterThan(tree)
+  const entries = candidate.subarray(0, tree)
+  const stale = signed(Buffer.concat([entries, original.subarray(original.indexOf("TREE"), -20)]))
+  const forged = Buffer.from(candidate.subarray(0, -20))
+  forged.writeUInt8(forged.readUInt8(sibling + 6) ^ 1, sibling + 6)
+  for (const invalid of [signed(entries), stale, signed(forged)])
+    expect(() => verifyCandidate(original, invalid, "sha1", path, desired)).toThrow(DesktopError)
+  expect(() => verifyCandidate(uncached, candidate, "sha1", path, desired)).toThrow(DesktopError)
+  const removed = update(path, "0", "0".repeat(40))
+  verifyCandidate(candidate, removed, "sha1", path, null)
+  function alias(bytes: Buffer) {
+    const body = Buffer.from(bytes.subarray(0, -20))
+    body.write("A", body.indexOf("a\0-1 ", body.indexOf("TREE")))
+    return signed(body)
+  }
+  const oldAlias = alias(candidate)
+  const newAlias = alias(removed)
+  expect(() => verifyCandidate(oldAlias, newAlias, "sha1", path, null)).toThrow(DesktopError)
+})
+
+test("R09-AC1 양쪽에서 동일하게 위조한 SHA-256 TREE의 하위 OID·개수·중복 이름을 거절한다", () => {
+  const { cwd, run, index, update } = candidateFixture("sha256")
+  for (const dir of ["a", "b"]) {
+    mkdirSync(join(cwd, dir))
+    writeFileSync(join(cwd, dir, "file"), dir)
+  }
+  run(["add", "--", "a", "b"])
+  run(["write-tree"])
+  const original = index()
+  const desired = { mode: "100644", oid: "ab".repeat(32) }
+  const candidate = update("extra", desired.mode, desired.oid)
+  verifyCandidate(original, candidate, "sha256", "extra", desired)
+  function corrupt(bytes: Buffer, offset: number) {
+    const body = Buffer.from(bytes.subarray(0, -32))
+    const node = body.indexOf("b\0" + "1 0\n", body.indexOf("TREE"))
+    expect(node).toBeGreaterThan(0)
+    body.writeUInt8(
+      offset === 0 ? 97 : offset === 2 ? 50 : body.readUInt8(node + offset) ^ 1,
+      node + offset,
+    )
+    return signed(body, "sha256")
+  }
+  for (const offset of [6, 2, 0])
+    expect(() =>
+      verifyCandidate(
+        corrupt(original, offset),
+        corrupt(candidate, offset),
+        "sha256",
+        "extra",
+        desired,
+      ),
+    ).toThrow(DesktopError)
+})
+
+test("R09-AC1 일반 파일의 완전 제거와 달리 추가 예정의 삭제·충돌 단계 해소·확장 손실은 허용하지 않는다", () => {
+  const { cwd, run, index, update } = candidateFixture("sha1")
+  const path = "item"
+  writeFileSync(join(cwd, path), "")
+  run(["add", "-N", "--", path])
+  const intent = index()
+  const oid = run(["hash-object", "--no-filters", "--stdin"], "")
+  const regular = update(path, "100644", oid)
+  const removed = update(path, "0", "0".repeat(40))
+  verifyCandidate(intent, regular, "sha1", path, { oid, mode: "100644" })
+  verifyCandidate(regular, removed, "sha1", path, null)
+  expect(() => verifyCandidate(intent, removed, "sha1", path, null)).toThrow(DesktopError)
+  expect(() => verifyCandidate(removed, removed, "sha1", path, null)).toThrow(DesktopError)
+  const conflict = Buffer.from(regular.subarray(0, -20))
+  conflict.writeUInt8(0x20, 72)
+  expect(() => verifyCandidate(signed(conflict), removed, "sha1", path, null)).toThrow(DesktopError)
+  for (const type of ["link", "sdir", "REUC", "UNTR", "FSMN", "EOIE", "IEOT", "TEST"]) {
+    const body = Buffer.concat([regular.subarray(0, -20), Buffer.from(type), Buffer.alloc(4)])
+    expect(() => verifyCandidate(signed(body), removed, "sha1", path, null)).toThrow(DesktopError)
+  }
+})
+
+test("R09-AC1 Git이 이름 바이트 길이부터 정렬한 TREE를 양쪽에서 뒤집어도 거절한다", () => {
+  const { cwd, run, index, update } = candidateFixture("sha1")
+  for (const dir of ["aa", "z"]) {
+    mkdirSync(join(cwd, dir))
+    writeFileSync(join(cwd, dir, "file"), dir)
+  }
+  run(["add", "--", "aa", "z"])
+  run(["write-tree"])
+  const original = index()
+  const desired = { mode: "100644", oid: "12".repeat(20) }
+  const candidate = update("extra", desired.mode, desired.oid)
+  verifyCandidate(original, candidate, "sha1", "extra", desired)
+  function swapped(bytes: Buffer) {
+    const tree = bytes.indexOf("TREE")
+    const first = bytes.indexOf("z\0", tree)
+    const second = bytes.indexOf("aa\0", tree)
+    expect(second).toBeGreaterThan(first)
+    return signed(
+      Buffer.concat([
+        bytes.subarray(0, first),
+        bytes.subarray(second, -20),
+        bytes.subarray(first, second),
+      ]),
+    )
+  }
+  const invalid = swapped(original)
+  const updated = swapped(candidate)
+  expect(() => verifyCandidate(invalid, updated, "sha1", "extra", desired)).toThrow(DesktopError)
+})
 
 function git(cwd: string, command: string | Buffer, ...args: string[]) {
   if (typeof command === "string") args.unshift(command)

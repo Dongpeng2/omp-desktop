@@ -17,6 +17,22 @@ const changes = Buffer.from(
     "@@ -1,3 +1,3 @@\n-a\r\n+A\r\n b\r\n-c\n\\ No newline at end of file\n+C\n\\ No newline at end of file\n",
 )
 
+it("unstages only the displayed blocks without recomputing their boundaries", () => {
+  const head = file("a\r\nb\r\nc"),
+    index = file("A\r\nb\r\nC")
+  const review = new Comparison(head, index, changes)
+  const { revision, blocks } = review
+  const first = block(blocks, 0).id
+  const last = block(blocks, 1).id
+  expect(review.select(revision, [first], "unstage")).toEqual(file("a\r\nb\r\nC"))
+  expect(review.select(revision, [last], "unstage")).toEqual(file("A\r\nb\r\nc"))
+  expect(review.select(revision, [last, first], "unstage")).toEqual(head)
+  expect(() => review.select(revision, [last, last], "unstage")).toThrow(
+    new DesktopError("invalid"),
+  )
+  expect(review.consume(revision, "all", "unstage")).toEqual(head)
+  expect(() => review.consume(revision, [first], "stage")).toThrow(new DesktopError("stale"))
+})
 it("previews separate edits on the same index but consumes the comparison only once", () => {
   const comparison = new Comparison(
     file("a\r\nb\r\nc", "100755"),

@@ -68,6 +68,47 @@ it("keeps CRLF and a missing final newline when selecting a real Git edit", asyn
   expect(readdirSync(root)).toEqual([])
 })
 
+it("keeps overlapping disk edits out of a crossing Stage and Unstage with the original CRLF boundaries", async () => {
+  const root = session()
+  const lines = Array.from({ length: 40 }, (_, i) => `원문 ${i + 1}`)
+  const version = (input: string[]) => file(input.join("\r\n"))
+  const head = version(lines)
+  const staged = lines.with(1, "기존 선택").with(13, "해제할 내용")
+  const disk = version(
+    staged.with(1, "디스크 재수정").with(39, "마지막 수정").toSpliced(25, 0, "추가"),
+  )
+  const stage = await compare(root, version(staged), disk, git)
+  expect(stage.blocks).toHaveLength(3)
+  const expected = [
+    (s: string[]) => s.with(1, "디스크 재수정"),
+    (s: string[]) => s.toSpliced(25, 0, "추가"),
+    (s: string[]) => s.with(-1, "마지막 수정"),
+  ]
+  for (let mask = 1; mask < 8; mask++) {
+    const ids = stage.blocks.filter((_, i) => mask & (1 << i)).map((b) => b.id)
+    const next = expected.reduce((s, update, i) => (mask & (1 << i) ? update(s) : s), staged)
+    expect(stage.select(stage.revision, ids, "stage")).toEqual(version(next))
+  }
+  const last = stage.blocks[2]
+  if (!last) throw new Error("missing last edit")
+  const next = stage.consume(stage.revision, [last.id], "stage")
+  const undo = await compare(root, head, next, git)
+  expect(undo.blocks).toHaveLength(3)
+  const changed = [1, 13, 39]
+  for (let mask = 1; mask < 8; mask++) {
+    const ids = undo.blocks.filter((_, i) => mask & (1 << i)).map((b) => b.id)
+    const kept = staged.with(39, "마지막 수정")
+    for (const [index, line] of changed.entries())
+      if (mask & (1 << index)) kept[line] = `원문 ${line + 1}`
+    expect(undo.select(undo.revision, ids, "unstage")).toEqual(version(kept))
+  }
+  const middle = undo.blocks[1]
+  if (!middle) throw new Error("missing middle edit")
+  expect(undo.consume(undo.revision, [middle.id], "unstage")).toEqual(
+    version(lines.with(1, "기존 선택").with(39, "마지막 수정")),
+  )
+  expect(readdirSync(root)).toEqual([])
+})
 it("rejects a third comparison without disturbing either active comparison", async () => {
   const root = session()
   const start = () => compare(root, file("same"), file("same", "100755"), git)

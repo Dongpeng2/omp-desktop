@@ -1,5 +1,4 @@
 import { isUtf8 } from "node:buffer"
-import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   type BigIntStats,
@@ -22,7 +21,6 @@ import {
   file,
   location,
   metadataTree,
-  type Plumbing,
   parseEntries,
   plumbing,
   present,
@@ -33,7 +31,7 @@ import {
 } from "../protection/git-index"
 import { separate, validateName } from "../protection/objects"
 import { type Changes, classify } from "./changes"
-import { gitCommand } from "./command"
+import { gitCommand, run } from "./command"
 import type { Version } from "./comparison"
 import { decodeIndex, type IndexFlag } from "./flags"
 import { commitTree, headRef, tip } from "./head"
@@ -67,22 +65,6 @@ function supported(ok: unknown): asserts ok {
 }
 function unchanged(ok: unknown): asserts ok {
   if (!ok) throw new DesktopError("conflict")
-}
-
-function run({ executable, args, options }: Plumbing, command: string[], input?: string) {
-  const { promise, resolve, reject } = Promise.withResolvers<Buffer>()
-  const child = execFile(
-    executable,
-    [...args, ...command],
-    { ...options, encoding: "buffer" },
-    (error, stdout, stderr) => {
-      const noIgnores = command[1] === "check-ignore" && error?.code === 1 && !stdout.length
-      if (stderr.length || (error && !noIgnores)) reject(new DesktopError("unsupported"))
-      else resolve(stdout)
-    },
-  )
-  child.stdin?.on("error", () => child.kill()).end(input)
-  return promise
 }
 
 function records(output: Buffer) {

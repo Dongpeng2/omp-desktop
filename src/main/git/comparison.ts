@@ -4,6 +4,7 @@ import { type Change, chosen, parseChanges } from "./selection"
 
 export type Version = { mode: "100644" | "100755"; bytes: Buffer } | null
 type Selection = readonly string[] | "all"
+type Action = "stage" | "unstage"
 const empty = Buffer.alloc(0)
 
 function digest(entry: Version) {
@@ -37,18 +38,22 @@ export class Comparison {
     this.afterHash = digest(this.after)
   }
 
-  select(revision: string, ids: Selection): Version {
+  select(revision: string, ids: Selection, action: Action = "stage"): Version {
     if (this.consumed || revision !== this.revision) throw new DesktopError("stale")
     if (digest(this.before) !== this.beforeHash || digest(this.after) !== this.afterHash)
       throw new DesktopError("conflict")
-    if (ids === "all") return this.after
+    const forward = action === "stage"
+    if (ids === "all") return forward ? this.after : this.before
     if (!ids.length || ids.length > this.blocks.length) throw new DesktopError("invalid")
     const requested = new Set(ids)
+    if (requested.size !== ids.length) throw new DesktopError("invalid")
+    // Unstage는 표시한 H→I 경계를 그대로 두고 선택하지 않은 블록만 I에서 가져온다.
     const indices = new Set<number>()
     for (const [index, { id }] of this.blocks.entries()) {
-      if (requested.has(id)) indices.add(index)
+      if (requested.delete(id) === forward) indices.add(index)
     }
-    if (indices.size !== ids.length) throw new DesktopError("invalid")
+    if (requested.size) throw new DesktopError("invalid")
+    if (!indices.size) return this.before
     if (indices.size === this.blocks.length) return this.after
     if (!this.before || !this.after || this.before.mode !== this.after.mode)
       throw new DesktopError("unsupported")
@@ -58,8 +63,8 @@ export class Comparison {
     }
   }
 
-  consume(revision: string, ids: Selection): Version {
-    const result = this.select(revision, ids)
+  consume(revision: string, ids: Selection, action: Action = "stage"): Version {
+    const result = this.select(revision, ids, action)
     this.consumed = true
     return result
   }
