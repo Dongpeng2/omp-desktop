@@ -22,11 +22,17 @@ import { afterAll, beforeAll, expect, test } from "vitest"
 
 let base: string
 let helper: string
+let afterRename: string
 beforeAll(() => {
   base = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-publish-"))
   const output = join(base, "bin")
   execFileSync(process.execPath, ["scripts/build-mutation.mjs", output], { windowsHide: true })
   helper = join(output, "mutation.exe")
+  const fault = join(base, "fault")
+  execFileSync(process.execPath, ["scripts/build-mutation.mjs", fault, "--fault-rename"], {
+    windowsHide: true,
+  })
+  afterRename = join(fault, "mutation.exe")
 })
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 4 })
@@ -151,6 +157,7 @@ type Session = { read: () => Promise<string>; send: (line: string) => void; stop
 async function run(
   body: (session: Session) => Promise<void>,
   exit: 0 | 1 | "helper" | "parent" | "EOF" = 0,
+  executable = helper,
 ) {
   const options = {
     cwd: base,
@@ -160,11 +167,11 @@ async function run(
   }
   const child =
     exit === "parent"
-      ? spawn(process.execPath, ["-e", grandparent, owner, helper], {
+      ? spawn(process.execPath, ["-e", grandparent, owner, executable], {
           ...options,
           stdio: ["pipe", "pipe", "pipe", "ipc"],
         })
-      : spawn(helper, [], options)
+      : spawn(executable, [], options)
   const closed = once(child, "close")
   const { stdin, stdout, stderr } = child
   if (!stdin || !stdout || !stderr) throw new Error("테스트 파이프 연결 실패")
@@ -226,30 +233,35 @@ test.each([
     step === "rename" ? Buffer.alloc(16 * 1024 * 1024, bytes) : bytes,
   )
   const first = prepare()
-  await run(async ({ read, send, stop }) => {
-    if (step === "staged") return stop()
-    send(first.command)
-    expect(await read()).toBe("READY")
-    if (step === "rename") {
-      // 게시 응답을 기다리지 않고 새 이름이 보이는 즉시 재검증 도중 종료한다.
-      const watcher = watch(objects)
-      try {
-        const changed = once(watcher, "change", { signal: AbortSignal.timeout(3000) })
-        send("GO")
-        expect(await changed).toEqual(["rename", digest])
-        stop()
-      } finally {
-        watcher.close()
+  await run(
+    async ({ read, send, stop }) => {
+      if (step === "staged") return stop()
+      send(first.command)
+      expect(await read()).toBe("READY")
+      if (step === "rename") {
+        // 이름 변경 직후 멈춘 시험판에서 디스크 알림까지 확인한 뒤 재검증 전에 끝낸다.
+        const watcher = watch(objects)
+        try {
+          const changed = once(watcher, "change", { signal: AbortSignal.timeout(3000) })
+          send("GO")
+          expect(await read()).toBe("RENAMED")
+          expect(await changed).toEqual(["rename", digest])
+          stop()
+        } finally {
+          watcher.close()
+        }
+        return
       }
-      return
-    }
-    if (step === "PUBLISHED") {
-      send("GO")
-      expect(await read()).toBe(`PUBLISHED ${first.id}`)
-    }
-    stop()
-    if (exit === "EOF") expect(await read()).toBe("ERROR io")
-  }, exit)
+      if (step === "PUBLISHED") {
+        send("GO")
+        expect(await read()).toBe(`PUBLISHED ${first.id}`)
+      }
+      stop()
+      if (exit === "EOF") expect(await read()).toBe("ERROR io")
+    },
+    exit,
+    step === "rename" ? afterRename : helper,
+  )
   const remaining = renamed ? [] : [basename(first.file)]
   expect(readdirSync(staging)).toEqual(remaining)
   expect(readdirSync(objects)).toEqual(renamed ? [digest] : [])

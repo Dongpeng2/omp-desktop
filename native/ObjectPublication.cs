@@ -115,6 +115,9 @@ static partial class Mutation
                     guard();
                     Require(CheckObject(file, source, size, expected) == sourceId, "conflict");
                     bool moved = TryRename(file, Leaf);
+#if FAULT_AFTER_RENAME
+                    if (moved) Go("RENAMED");
+#endif
                     using (var existing = moved ? null : new FileStream(
                         Open(Leaf, 0x120089, 1, 1, 0x40, waitForPublisher: true), FileAccess.Read))
                     {

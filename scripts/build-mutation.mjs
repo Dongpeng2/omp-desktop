@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url"
 
 const windows = process.env.SystemRoot
 const output = process.argv[2]
+const fault = process.argv[3] === "--fault-rename"
+if (process.argv.length > 3 && (!fault || process.argv.length !== 4))
+  throw new Error("Unknown build option")
 if (!windows || !output || process.platform !== "win32" || process.arch !== "x64")
   throw new Error("Windows x64 and a new output directory are required")
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "../native")
@@ -24,6 +27,7 @@ try {
       "/platform:x64",
       "/optimize+",
       "/warnaserror+",
+      ...(fault ? ["/define:FAULT_AFTER_RENAME"] : []),
       "/reference:System.dll",
       "/reference:System.Core.dll",
       "/reference:System.Numerics.dll",
