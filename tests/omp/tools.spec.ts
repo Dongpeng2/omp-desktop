@@ -2,7 +2,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { answer, field, prompt } from "../e2e/consent"
-import { button, connect } from "./actions"
+import { button, connect, create } from "./actions"
 import { test as desktop, expect } from "./chat-fixture"
 
 const test = desktop.extend<{ toolRoot: string }>({
@@ -79,6 +79,173 @@ test("R05-AC3·4 실제 OMP 질문은 시작 전에도 보이고 답·다음 문
   expect(chat.calls).toHaveLength(4)
 })
 
+test("R05-AC3·4 요청을 숨기고 세션을 바꿔도 다른 세션의 승인이나 이미 만료된 질문에 답하지 않는다", async ({
+  launch,
+  ompEnv,
+  toolRoot: workspace,
+  chat,
+}, info) => {
+  test.setTimeout(180000)
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  const text = page.getByRole("textbox", { name: "메시지", exact: true })
+  const tools = page.getByRole("combobox", { name: "도구 모드" })
+  const question = page.getByRole("dialog", { name: "OMP 질문" })
+  const permission = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
+  const status = page.getByRole("main").getByRole("status")
+  const first = "번역 작업",
+    second = "도표 작업"
+  for (const name of [first, second]) {
+    await create(page, name)
+    await tools.selectOption("plan")
+    await answer(await prompt(app, "이 세션에서 계획 도구를 켤까요?"), "계획 도구 켜기")
+    await expect(tools).toHaveValue("plan")
+    await text.fill(name)
+    await expect(button(page, "전송")).toBeEnabled()
+    await text.press("Enter")
+    if (name === first) {
+      await expect.poll(() => chat.calls.length).toBe(1)
+      chat.tool(0, "ask", {
+        html: '<form><label>번역 언어<input name="lang" required></label></form>',
+      })
+      await expect(question).toContainText("번역 언어")
+      await page.keyboard.press("Escape")
+      await expect(question).toHaveCount(0)
+      await expect(button(page, "응답 대기 · 1")).toBeVisible()
+      await button(page, "새 작업").click()
+    } else {
+      await answer(await prompt(app, "같은 폴더에서 작업을 계속할까요?"), "Local 계속")
+      await expect.poll(() => chat.calls.length).toBe(2)
+      chat.tool(1, "desk_plan", { goal: "도표 그리기", steps: ["축 단위 설정"] })
+      await expect(permission).toContainText("축 단위 설정")
+      await expect(question).toHaveCount(0)
+      await page.keyboard.press("Escape")
+      await expect(permission).toHaveCount(0)
+    }
+  }
+  await button(page, first).click()
+  await expect(question).toContainText("번역 언어")
+  await expect(permission).toHaveCount(0)
+  await question.getByRole("textbox", { name: /번역 언어/ }).fill("한국어로요")
+  await page.screenshot({ path: info.outputPath("question-again.png") })
+  await button(page, "답변 보내기").click()
+  await expect.poll(() => chat.calls.length).toBe(3)
+  const reply = JSON.stringify(chat.calls[2]?.messages)
+  expect(reply).toContain("한국어로요")
+  expect(reply).not.toContain("도표 그리기")
+  chat.finish(2, "한국어 작업을 시작할게요")
+  await expect(status.filter({ hasText: "완료" })).toBeVisible()
+  await button(page, second).click()
+  await expect(permission).toContainText("도표 그리기")
+  await expect(question).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath("permission-again.png") })
+  await button(page, "Deny").click()
+  await expect.poll(() => chat.calls.length).toBe(4)
+  const other = JSON.stringify(chat.calls[3]?.messages)
+  expect(other).not.toContain("한국어로요")
+  expect(other).toContain("도표 그리기")
+  chat.finish(3, "계획을 취소했습니다")
+  await expect(status.filter({ hasText: "완료" })).toBeVisible()
+  await expect(button(page, "계획 검토")).toHaveCount(0)
+  await button(page, first).click()
+  await expect(page.getByText("한국어 작업을 시작할게요", { exact: true })).toBeVisible()
+  await expect(question).toHaveCount(0)
+  await expect(button(page, "응답 대기 · 1")).toHaveCount(0)
+  await text.fill("필요한 항목을 물어봐 줘")
+  await expect(button(page, "전송")).toBeEnabled()
+  await text.press("Enter")
+  await expect.poll(() => chat.calls.length).toBe(5)
+  chat.tool(4, "ask", {
+    html: '<form><input type="hidden" name="silent" value="yes"><label>승인<input name="name"></label></form>',
+  })
+  await expect(page.getByText(/안전하게 표시할 수 없어 취소했습니다/)).toBeVisible()
+  await expect(status.filter({ hasText: "중단" })).toBeVisible()
+  await expect(question).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath("cancel-unsafe.png") })
+  expect(chat.calls).toHaveLength(5)
+})
+test("R05-AC3·4·6 한 응답의 질문과 할 일 권한을 따로 확인하고 재개된 목록을 다시 센다", async ({
+  launch,
+  ompEnv,
+  toolRoot: workspace,
+  chat,
+}, info) => {
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  await button(page, "Local 세션 시작").click()
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  const mode = page.getByRole("combobox", { name: "도구 모드" })
+  await mode.selectOption("plan")
+  await answer(await prompt(app, "이 세션에서 계획 도구를 켤까요?"), "계획 도구 켜기")
+  await expect(mode).toHaveValue("plan")
+  await input.fill("공개 안내서의 형식과 남은 작업을 확인해 줘")
+  await expect(button(page, "전송")).toBeEnabled()
+  await input.press("Enter")
+  await expect.poll(() => chat.calls.length).toBe(1)
+  const first = { content: "초안", status: "completed" },
+    second = { content: "검토", status: "in_progress" }
+  const todo = (tasks: (typeof first)[]) => ({ phases: [{ name: "발행 준비", tasks }] })
+  chat.tool(
+    0,
+    "ask",
+    {
+      html: '<form><fieldset><legend>발행 형태</legend><label><input name="format" type="radio" value="메모" required>메모</label><label><input name="format" type="radio" value="보고서">보고서</label></fieldset><label><input name="flags" type="checkbox" value="표">표</label><label><input name="flags" type="checkbox" value="그림">그림</label><label><input type="checkbox" name="check" value="감수">감수</label></form>',
+    },
+    { name: "desk_todo", args: todo([first, second]) },
+  )
+  const permit = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
+  const question = page.getByRole("dialog", { name: "OMP 질문" })
+  const approve = async () => {
+    await expect(permit).toContainText("desk_todo")
+    await expect(permit).toContainText("검토")
+    await permit.getByRole("button", { name: "Approve", exact: true }).click()
+  }
+  await expect(permit.or(question)).toBeVisible()
+  const permissionFirst = await permit.isVisible()
+  if (permissionFirst) await approve()
+  await question.getByRole("radio", { name: "보고서" }).check()
+  for (const name of ["표", "그림", "감수"])
+    await question.getByRole("checkbox", { name, exact: true }).check()
+  await page.screenshot({ path: info.outputPath("answers.png") })
+  expect(chat.calls).toHaveLength(1)
+  await question.getByRole("button", { name: "답변 보내기" }).click()
+  if (!permissionFirst) await approve()
+  await expect.poll(() => chat.calls.length).toBe(2)
+  const replies = chat.calls[1]?.messages.filter((m) => m.role === "tool") ?? []
+  expect(replies).toHaveLength(2)
+  const answerText = JSON.stringify(replies[0]?.content)
+  for (const choice of ["보고서", "표", "그림", "감수"]) expect(answerText).toContain(choice)
+  expect(answerText).not.toContain("메모")
+  chat.finish(1, "확인 완료")
+  await expect(page.getByText("확인 완료", { exact: true })).toBeVisible()
+  await expect(button(page, "할 일 1/2 완료")).toBeVisible()
+  await input.fill("초안을 다시 열고 발행도 추가해 줘")
+  await expect(button(page, "전송")).toBeEnabled()
+  await input.press("Enter")
+  await expect.poll(() => chat.calls.length).toBe(3)
+  chat.tool(
+    2,
+    "desk_todo",
+    todo([
+      { ...first, status: "in_progress" },
+      { ...second, status: "pending" },
+      { content: "최종 발행", status: "pending" },
+    ]),
+  )
+  await approve()
+  await expect.poll(() => chat.calls.length).toBe(4)
+  chat.finish(3, "다시 준비합니다")
+  await expect(page.getByText("다시 준비합니다", { exact: true })).toBeVisible()
+  await expect(page.getByRole("main").getByRole("status").filter({ hasText: "완료" })).toBeVisible()
+  await button(page, "할 일 0/3 완료").click()
+  const tasks = page.getByRole("dialog")
+  await expect(tasks).toContainText("최종 발행")
+  await expect(tasks).toContainText("진행 중")
+  await page.screenshot({ path: info.outputPath("resumed-todo.png") })
+  await page.keyboard.press("Escape")
+  expect(chat.calls).toHaveLength(4)
+})
+
 test("R05-AC2·5 계획 승인 본문만 전달하고 OMP 일회 허용과 파일 변경 전문 확인을 나눠 적용한다", async ({
   launch,
   toolRoot: workspace,
@@ -147,6 +314,11 @@ test("R05-AC2·5 계획 승인 본문만 전달하고 OMP 일회 허용과 파�
   const file = join(workspace, path)
   chat.tool(2, "desk_change", { path, text, before: null })
   await expect(approve).toBeEnabled()
+  await dialog.getByRole("button", { name: "Deny", exact: true }).click()
+  await expect.poll(() => chat.calls.length).toBe(4)
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
+  chat.tool(3, "desk_change", { path, text, before: null })
+  await expect(approve).toBeEnabled()
   await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
   await approve.click()
   await expect(dialog).toContainText("한글 안내입니다.")
@@ -158,9 +330,9 @@ test("R05-AC2·5 계획 승인 본문만 전달하고 OMP 일회 허용과 파�
   await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
   await disk.screenshot({ path: info.outputPath("approved-change.png") })
   await answer(disk, "파일 만들기")
-  await expect.poll(() => chat.calls.length, { timeout: 15000 }).toBe(4)
+  await expect.poll(() => chat.calls.length, { timeout: 15000 }).toBe(5)
   expect(await readFile(file, "utf8")).toBe(text)
-  chat.finish(3, "파일을 만들었습니다")
+  chat.finish(4, "파일을 만들었습니다")
   await expect(page.getByText("파일을 만들었습니다", { exact: true })).toBeVisible()
   await expect(button(page, "전송")).toBeVisible()
   await page.screenshot({ path: info.outputPath("created.png") })

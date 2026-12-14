@@ -12,6 +12,17 @@ export function button(page: Page, name: string) {
   return page.getByRole("button", { name, exact: true })
 }
 
+export async function create(page: Page, name: string) {
+  await button(page, "Local 세션 시작").click()
+  await expect(page.getByRole("main")).toContainText("vllm/alpha")
+  await button(page, "새 세션 메뉴").click()
+  await page.getByRole("menuitem", { name: "이름 변경", exact: true }).click()
+  const field = page.getByRole("textbox", { name: "세션 이름" })
+  await field.fill(name)
+  await field.press("Enter")
+  await expect(button(page, name)).toHaveAttribute("aria-current", "true")
+}
+
 export async function connect(app: ElectronApplication, folder: string) {
   const page = await app.firstWindow()
   await chooseFolder(app, folder)
