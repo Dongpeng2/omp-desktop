@@ -41,13 +41,13 @@ export async function transfer(
     )
   if (!changes.length) return { ...current, changes, applied: false }
   const ko = korean(current.settings)
-  await confirm(
-    win,
-    ko,
-    ko ? "모든 프로젝트에 적용할까요?" : "Apply to all projects?",
-    settingChanges(current.settings, next.data, ko),
-    ko ? "가져오기" : "Import",
-  )
+  await confirm(win, ko, {
+    title: ko
+      ? "Desktop 설정을 모든 프로젝트에 적용할까요?"
+      : "Apply Desktop settings to all projects?",
+    fields: settingChanges(current.settings, next.data, ko),
+    action: ko ? "가져오기" : "Import",
+  })
   if (readJson(path) !== text) throw new DesktopError("conflict")
   const { schemaVersion: _, ...patch } = next.data
   const code = preferences.update(revision, patch)

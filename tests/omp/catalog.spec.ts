@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { readFile, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { button, connect, dialogs } from "./actions"
+import { answer, prompt } from "../e2e/consent"
+import { button, chooseFolder, connect } from "./actions"
 import { expect, test } from "./environment"
 
 test("R11-AC1 로그인 후보와 실제 사용 가능한 로컬 모델을 분리해 조회한다", async ({
@@ -31,10 +32,10 @@ test("R11-AC1 기본 모델이 없어도 관리 전용으로 열고 설정과 �
   await writeFile(config, original)
   await unlink(join(agent, "models.yml"))
   const app = await launch("ko", { ...ompEnv, OPENAI_BASE_URL: "http://127.0.0.1:1/v1" })
-  await dialogs(app, workspace)
   const page = await app.firstWindow()
   await button(page, "OMP 준비").click()
   await button(page, "연결 확인").click()
+  await answer(await prompt(app), "연결")
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText("관리 전용 · 기본 모델을 확인할 수 없습니다.", {
     timeout: 12000,
@@ -44,7 +45,9 @@ test("R11-AC1 기본 모델이 없어도 관리 전용으로 열고 설정과 �
   await expect(dialog).toContainText("사용 가능한 모델 후보가 없습니다.")
   await expect(dialog).toContainText("openai-codex")
   await page.keyboard.press("Escape")
+  await chooseFolder(app, workspace)
   await button(page, "폴더 열기").click()
+  await answer(await prompt(app), "폴더 신뢰")
   await expect(button(page, "Local 세션 시작")).toBeDisabled()
   expect(JSON.parse(await readFile(config, "utf8"))).toEqual(JSON.parse(original))
 })

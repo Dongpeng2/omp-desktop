@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { answer, field, prompt } from "./consent"
 import { expect, test } from "./desktop"
 
 test("R15-AC2 설정 내보내기와 변경 확인·거절·승인·손상 거부", async ({ home, launch }) => {
@@ -27,39 +28,26 @@ test("R15-AC2 설정 내보내기와 변경 확인·거절·승인·손상 거�
     "updateChannel",
   ])
   await theme.selectOption("light")
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async (_window, options?: Electron.MessageBoxOptions) => {
-      if (options) Reflect.set(globalThis, "comparison", options.detail)
-      return { response: 0, checkboxChecked: false }
-    }
-  })
   const restore = page.getByRole("button", { name: "설정 가져오기" })
-  await restore.click()
+  async function compare() {
+    await restore.click()
+    const panel = await prompt(app, "Desktop 설정을 모든 프로젝트에 적용할까요?")
+    await expect(panel.locator("dl > div")).toHaveCount(1)
+    await expect(field(panel, "테마")).toHaveText("라이트 → 다크")
+    return panel
+  }
+
+  await answer(await compare(), "가져오기", false)
   await expect(page.getByRole("status")).toContainText("취소")
-  expect(await app.evaluate(() => Reflect.get(globalThis, "comparison"))).toBe(
-    "테마: 라이트 → 다크",
-  )
   await expect(theme).toHaveValue("light")
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = () => {
-      const { promise, resolve } = Promise.withResolvers<Electron.MessageBoxReturnValue>()
-      Reflect.set(globalThis, "approveImport", () =>
-        resolve({ response: 1, checkboxChecked: false }),
-      )
-      return promise
-    }
-  })
-  await restore.click()
-  await expect.poll(() => app.evaluate(() => Reflect.has(globalThis, "approveImport"))).toBe(true)
+  const pending = await compare()
   await writeFile(file, JSON.stringify({ ...backup, locale: "en" }))
-  await app.evaluate(() => Reflect.get(globalThis, "approveImport")())
+  await answer(pending, "가져오기")
   await expect(page.getByRole("alert")).toBeVisible()
+  await expect(page.getByRole("alert")).toContainText("파일 변경")
   await expect(theme).toHaveValue("light")
   await writeFile(file, JSON.stringify(backup))
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
-  })
-  await restore.click()
+  await answer(await compare(), "가져오기")
   await expect(theme).toHaveValue("dark")
   for (const bad of [
     "{",
@@ -112,59 +100,76 @@ for (const lang of ["ko", "en"]) {
     const page = await app.firstWindow()
     await app.evaluate(({ dialog }, filePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
-      dialog.showMessageBox = async (_window, options?: Electron.MessageBoxOptions) => {
-        if (options) Reflect.set(globalThis, "comparison", options.detail)
-        return { response: 0, checkboxChecked: false }
-      }
     }, file)
     await page.getByRole("button", { name: ko ? "설정" : "Settings", exact: true }).click()
     await page.getByRole("button", { name: ko ? "설정 가져오기" : "Import settings" }).click()
-    const expected = ko
-      ? `언어: 자동 → English
-테마: 시스템 → 라이트
-왼쪽 패널: 열림 → 닫힘
-오른쪽 패널: 닫힘 → 열림
-터미널: 닫힘 → 열림
-왼쪽 패널 너비: 272 → 360
-오른쪽 패널 너비: 446 → 580
-터미널 높이: 240 → 260
-오른쪽 패널 탭: 변경 사항 → 에이전트
-창 X: 미지정 → 0
-창 Y: 미지정 → -60
-창 너비: 미지정 → 1440
-창 높이: 미지정 → 900
-명령 팔레트 단축키: Ctrl+K → Ctrl+P
-설정 단축키: Ctrl+, → Ctrl+Shift+,
-왼쪽 패널 단축키: Ctrl+B → Ctrl+Alt+B
-오른쪽 패널 단축키: Ctrl+Shift+B → Ctrl+Shift+Alt+B
-터미널 단축키: Ctrl+\` → Ctrl+Shift+\`
-데스크톱 알림: 켜짐 → 꺼짐
-알림 소리: 꺼짐 → 켜짐
-업데이트 채널: 안정판 → 베타`
-      : `Language: Automatic → 한국어
-Theme: System → Light
-Left panel: Open → Closed
-Right panel: Closed → Open
-Terminal: Closed → Open
-Left panel width: 272 → 360
-Right panel width: 446 → 580
-Terminal height: 240 → 260
-Right panel tab: Changes → Agents
-Window X: Not set → 0
-Window Y: Not set → -60
-Window width: Not set → 1440
-Window height: Not set → 900
-Command palette shortcut: Ctrl+K → Ctrl+P
-Settings shortcut: Ctrl+, → Ctrl+Shift+,
-Left panel shortcut: Ctrl+B → Ctrl+Alt+B
-Right panel shortcut: Ctrl+Shift+B → Ctrl+Shift+Alt+B
-Terminal shortcut: Ctrl+\` → Ctrl+Shift+\`
-Desktop notifications: On → Off
-Notification sound: Off → On
-Update channel: Stable → Beta`
-    await expect
-      .poll(() => app.evaluate(() => Reflect.get(globalThis, "comparison")))
-      .toBe(expected)
+    const panel = await prompt(
+      app,
+      ko ? "Desktop 설정을 모든 프로젝트에 적용할까요?" : "Apply Desktop settings to all projects?",
+    )
+    const expected: [string, string][] = ko
+      ? [
+          ["언어", "자동 → English"],
+          ["테마", "시스템 → 라이트"],
+          ["왼쪽 패널", "열림 → 닫힘"],
+          ["오른쪽 패널", "닫힘 → 열림"],
+          ["터미널", "닫힘 → 열림"],
+          ["왼쪽 패널 너비", "272 → 360"],
+          ["오른쪽 패널 너비", "446 → 580"],
+          ["터미널 높이", "240 → 260"],
+          ["오른쪽 패널 탭", "변경 사항 → 에이전트"],
+          ["창 X", "미지정 → 0"],
+          ["창 Y", "미지정 → -60"],
+          ["창 너비", "미지정 → 1440"],
+          ["창 높이", "미지정 → 900"],
+          ["명령 팔레트 단축키", "Ctrl+K → Ctrl+P"],
+          ["설정 단축키", "Ctrl+, → Ctrl+Shift+,"],
+          ["왼쪽 패널 단축키", "Ctrl+B → Ctrl+Alt+B"],
+          ["오른쪽 패널 단축키", "Ctrl+Shift+B → Ctrl+Shift+Alt+B"],
+          ["터미널 단축키", "Ctrl+` → Ctrl+Shift+`"],
+          ["데스크톱 알림", "켜짐 → 꺼짐"],
+          ["알림 소리", "꺼짐 → 켜짐"],
+          ["업데이트 채널", "안정판 → 베타"],
+        ]
+      : [
+          ["Language", "Automatic → 한국어"],
+          ["Theme", "System → Light"],
+          ["Left panel", "Open → Closed"],
+          ["Right panel", "Closed → Open"],
+          ["Terminal", "Closed → Open"],
+          ["Left panel width", "272 → 360"],
+          ["Right panel width", "446 → 580"],
+          ["Terminal height", "240 → 260"],
+          ["Right panel tab", "Changes → Agents"],
+          ["Window X", "Not set → 0"],
+          ["Window Y", "Not set → -60"],
+          ["Window width", "Not set → 1440"],
+          ["Window height", "Not set → 900"],
+          ["Command palette shortcut", "Ctrl+K → Ctrl+P"],
+          ["Settings shortcut", "Ctrl+, → Ctrl+Shift+,"],
+          ["Left panel shortcut", "Ctrl+B → Ctrl+Alt+B"],
+          ["Right panel shortcut", "Ctrl+Shift+B → Ctrl+Shift+Alt+B"],
+          ["Terminal shortcut", "Ctrl+` → Ctrl+Shift+`"],
+          ["Desktop notifications", "On → Off"],
+          ["Notification sound", "Off → On"],
+          ["Update channel", "Stable → Beta"],
+        ]
+    expect(await panel.locator("dl > div > dt").allTextContents()).toEqual(
+      expected.map(([label]) => label),
+    )
+    for (const [label, value] of expected) {
+      expect(await field(panel, label).textContent()).toBe(value)
+    }
+    const allow = panel.getByRole("button", { name: ko ? "가져오기" : "Import", exact: true })
+    await expect(panel.getByRole("status")).toContainText(ko ? "끝까지" : "Scroll")
+    await expect(allow).toBeDisabled()
+    await panel.locator("main").focus()
+    await panel.keyboard.press("End")
+    await expect(field(panel, ko ? "업데이트 채널" : "Update channel")).toBeInViewport()
+    await expect(allow).toBeEnabled()
+    await answer(panel, ko ? "가져오기" : "Import", false)
+    await expect(page.getByRole("status")).toHaveText(ko ? "취소했습니다." : "Cancelled.")
+    await expect(page.getByRole("combobox", { name: ko ? "테마" : "Theme" })).toHaveValue("system")
   })
 }
 

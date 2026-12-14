@@ -1,12 +1,13 @@
+import type { ConsentField } from "../shared/consent"
 import type { Action, Settings } from "../shared/settings"
 
 type Value = string | number | undefined
 
 export function settingChanges(current: Settings, next: Settings, ko: boolean) {
-  const rows: string[] = []
+  const rows: ConsentField[] = []
   const unset = ko ? "미지정" : "Not set"
   function row(label: string, before: Value, after: Value) {
-    if (before !== after) rows.push(`${label}: ${before ?? unset} → ${after ?? unset}`)
+    if (before !== after) rows.push({ label, value: `${before ?? unset} → ${after ?? unset}` })
   }
 
   const language = { auto: ko ? "자동" : "Automatic", ko: "한국어", en: "English" }
@@ -69,5 +70,5 @@ export function settingChanges(current: Settings, next: Settings, ko: boolean) {
     channel[current.updateChannel],
     channel[next.updateChannel],
   )
-  return rows.join("\n")
+  return rows
 }

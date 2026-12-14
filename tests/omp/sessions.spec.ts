@@ -6,8 +6,8 @@ import { readdir, readFile, rename } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
 import { Rpc } from "../../src/main/omp/rpc"
-import { promptPath } from "../../src/main/prompt-path"
-import { button, connect, dialogs } from "./actions"
+import { answer, field, prompt } from "../e2e/consent"
+import { button, connect } from "./actions"
 import { expect, expectedRuntime, test } from "./environment"
 
 test("R03-AC1·5·6·7·9 실제 빈 원본 생성, 이름·고정, 재개·복원과 색인만 삭제", async ({
@@ -30,6 +30,24 @@ test("R03-AC1·5·6·7·9 실제 빈 원본 생성, 이름·고정, 재개·복�
   await choose("새 세션", "이름 변경")
   const name = page.getByRole("textbox", { name: /이름/ })
   await name.fill("한글 작업")
+  const owner = await app.browserWindow(page)
+  const client = await page.context().newCDPSession(page)
+  try {
+    // Playwright는 기본값으로 최소화한 창까지 포커스 상태로 에뮬레이션한다.
+    await client.send("Emulation.setFocusEmulationEnabled", { enabled: false })
+    await owner.evaluate((win) => win.minimize())
+    await expect.poll(() => owner.evaluate((win) => win.isMinimized())).toBe(true)
+    await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false)
+    await owner.evaluate((win) => {
+      win.restore()
+      win.focus()
+    })
+    await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+    await expect(name).toHaveValue("한글 작업")
+  } finally {
+    await client.detach()
+    await owner.dispose()
+  }
   await name.press("Enter")
   await expect(nav()).toContainText("한글 작업")
   await choose("한글 작업", "고정")
@@ -42,7 +60,6 @@ test("R03-AC1·5·6·7·9 실제 빈 원본 생성, 이름·고정, 재개·복�
   await page.screenshot({ path: info.outputPath("session.png") })
   app = await launch("ko", ompEnv)
   page = await app.firstWindow()
-  await dialogs(app, workspace)
   await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
   await expect(nav().getByRole("list", { name: "고정" })).toContainText("한글 작업")
   await nav().getByText("한글 작업", { exact: true }).click()
@@ -68,26 +85,21 @@ test("R03-AC1·5·6·7·9 실제 빈 원본 생성, 이름·고정, 재개·복�
     if (!reply.ok || !reply.data[0]) throw Error("Missing entry in Trash")
     return reply.data[0].sessionId
   })
-  const shown = promptPath(workspace)
-  expect(shown.replaceAll("\n", "")).toBe(workspace)
-  await dialogs(app, workspace, false)
-  await choose("한글 작업", "영구 삭제")
-  await expect
-    .poll(() => app.evaluate(() => Reflect.get(globalThis, "confirmation")))
-    .toContain("색인")
-  const detail = await app.evaluate(() => String(Reflect.get(globalThis, "confirmation")))
-  expect(detail.split("\n\n")).toEqual([
-    "세션 이름: 한글 작업",
-    `작업 경로:\n${shown}`,
-    `세션 ID: ${sessionId}`,
-    expect.stringContaining("Desktop 색인에서만"),
-  ])
-  for (const kept of ["OMP 원본", "프로젝트 파일", "Worktree", "체크포인트"]) {
-    expect(detail).toContain(kept)
+  async function purge(accept: boolean) {
+    await choose("한글 작업", "영구 삭제")
+    const panel = await prompt(app, "휴지통에서 이 항목을 영구 삭제할까요?")
+    await expect(panel.locator("dl dt")).toHaveText(["세션 이름", "작업 경로", "세션 ID"])
+    expect(await field(panel, "세션 이름").textContent()).toBe("한글 작업")
+    expect(await field(panel, "작업 경로").textContent()).toBe(workspace)
+    expect(await field(panel, "세션 ID").textContent()).toBe(sessionId)
+    await expect(panel.locator("main p")).toHaveText(
+      "Desktop 색인에서만 제거하며 되돌릴 수 없습니다. OMP 원본과 프로젝트 파일, Worktree, 체크포인트는 유지합니다.",
+    )
+    await answer(panel, "영구 삭제", accept)
   }
+  await purge(false)
   await expect(nav()).toContainText("한글 작업")
-  await dialogs(app, workspace)
-  await choose("한글 작업", "영구 삭제")
+  await purge(true)
   await expect(nav()).not.toContainText("한글 작업")
   for (const { f, data } of originals) expect(await readFile(join(agent, f), "utf8")).toBe(data)
 })
@@ -181,7 +193,7 @@ async function verifyOccupiedSession(
   await expect(editor).toHaveValue(tooLong)
   await expect(editor).toBeFocused()
   await expect(editor).toHaveAccessibleDescription(/짧게/)
-  await expect(main.getByRole("heading")).toHaveText("새 세션")
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText("새 세션")
   await button(page, "새 작업").click()
   await expect(editor).not.toBeVisible()
   await expect(page.getByRole("alert")).not.toBeVisible()
@@ -191,7 +203,7 @@ async function verifyOccupiedSession(
   if (!second) throw Error("No second session")
   expect(second.sessionId).not.toBe(first.sessionId)
   await renameFirst("두 번째")
-  await expect(main.getByRole("heading")).toHaveText("두 번째")
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText("두 번째")
   await expect(button(page, "새 세션 메뉴")).toHaveCount(1)
   const current = await page.evaluate(async ({ projectId, workspaceId, sessionId }) => {
     return await window.desktop.session.draft({
@@ -235,7 +247,7 @@ async function verifyOccupiedSession(
       })
     await nav.getByRole("button", { name: "새 세션", exact: true }).click()
     await expect(page.getByRole("alert")).toContainText("점유")
-    await expect(main.getByRole("heading")).toHaveText("두 번째")
+    await expect(main.getByRole("heading", { level: 1 })).toHaveText("두 번째")
   } finally {
     await other.close()
   }
@@ -243,12 +255,12 @@ async function verifyOccupiedSession(
   await rename(path, `${path}.moved`)
   await nav.getByRole("button", { name: "새 세션", exact: true }).click()
   await expect(page.getByRole("alert")).toContainText("찾을 수 없")
-  await expect(main.getByRole("heading")).toHaveText("두 번째")
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText("두 번째")
   await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" })
   expect(await readFile(`${path}.moved`)).toEqual(before)
   await rename(`${path}.moved`, path)
   await nav.getByRole("button", { name: "새 세션", exact: true }).click()
-  await expect(main.getByRole("heading")).toHaveText("새 세션")
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText("새 세션")
   await expect.poll(async () => (await list())[0]?.sessionId).toBe(first.sessionId)
   const restored = await page.evaluate(async ({ projectId, workspaceId, sessionId }) => {
     return await window.desktop.session.open({ projectId, workspaceId, sessionId })

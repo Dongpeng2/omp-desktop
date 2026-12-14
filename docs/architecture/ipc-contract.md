@@ -17,8 +17,8 @@
 | `app` (R01, R14–R15) | `snapshot()` / `preferences(revision, patch)` → `{revision, settings, readOnly}`. `layout`은 `settings`에 속하며 `readOnly`는 설정 원본의 보호 상태다. 프로젝트·세션은 각 목록에서 조회한다. `close(tray\|quit\|cancel)` → `{state}`. `settingsTransfer(import\|export, revision)` → `{revision, settings, readOnly, changes, applied}`. `diagnostics(view\|copy\|save, reportId?)` → `{reportId, report, saved}`. 복사·저장에는 main이 발급한 미리보기 ID가 필요하다. 경로는 main의 선택 창으로 정한다. |
 | `runtime` (R02) | `inspect()` / `select(candidateId?)` / `install(releaseId)` → `{state, candidates, current?}`. 검증한 선택에 출처·버전·프로토콜을 포함한다. `check(managed\|update)` → `{releaseId, version, notes, target, path, size}`. 설치 전 대상·승인·유휴 상태를 검사한다. |
 | `runtime` 관리 조회 (R11) | `catalog()` → `{providers, models}`. 서명 설치본 선택과 프로필 검증 뒤 별도 중립 프로세스로 조회한다. `management`는 조회만 가능한 상태이며 `ready`가 아니다. `current.management`에서 후보 없음(`noModels`)과 기존 기동 실패(`startupFailed`)를 구분한다. 인증 유무·로그인 제공 여부와 모델 후보는 [개별로 표시](../specs/omp-management.md)한다. |
-| `runtime` Desktop 갱신 (R17) | `check(desktop)` → `{releaseId, version, notes}`. 설정한 Stable/Beta 채널을 쓴다. `install(releaseId)` → `{state:deferred\|started}`. |
-| `runtime` 업데이트 인증 (R17) | `updateAccounts()` / `updateLogin()` → `{accounts}`. `selectUpdateAccount(accountId)` → `{readable}`. main이 보유한 고정된 배포 원격에 한해 접근을 검증한다. 프로젝트 계정 바인딩이나 임의 URL을 사용하지 않는다. |
+| `desktopUpdate` (R17) | `state()` / `check()` → 현재 채널과 확인 상태·새 버전·제안 ID·변경 내역. `update(releaseId)` → 해당 제품의 확인·검증·보류·적용 상태. Desktop 전용 SemVer와 별도 세대·제안을 사용한다. |
+| `desktopUpdate` 인증 (R17) | `accounts()` / `login()` → `{accounts}`. `select(accountId)` → 접근 판정. 사용자가 승인한 계정과 고정된 배포 원격의 실제 ID를 확인한다. 계정 선택은 내보내지 않는다. 프로젝트 계정 바인딩이나 임의 URL을 사용하지 않는다. |
 | `project` (R02–R03) | `pick()` → `{candidateId, displayPath}`. `list()` / `select(P)` / `trust(candidateId, decision)` / `revoke(P, revision)` / `permission(P, mode, revision)` → `{projects, selectedProjectId?, selectedSessionId?, storageReadOnly}`. |
 | `session` 작업 위치 (R03) | `status(W)` → `{git, pending, worktrees}`. `worktree(P, branch\|intentId)` → `{projectId, workspaceId, displayPath, kind}`. 생성과 미등록 Worktree 재연결 모두 main이 대상과 위험을 확인한다. 경로는 인수로 받지 않는다. |
 | `session` (R03–R04, R14) | `list(P?, query, active\|archived\|deleted)` → 세션 요약 배열. `create(W)` / `open(S)` → `{session, workspace, generation, model?, thinking?, draft, history}`. `edit(S, revision, rename\|pin\|archive\|delete\|restore\|purge, title?\|pinned?)` → `{session?, opened?}`. `purge`는 [색인 영구 삭제](data-model.md)만 별도 확인한다. `history(S, generation, cursor?)` → `{messages, nextCursor?, totalMessages}`. `draft(S, revision, body)` → `{body, revision}`. `onDisconnect`는 `{S, generation}`을 전달하고 해제 함수를 반환한다. |
@@ -40,7 +40,11 @@
 
 **복원 승인**: main은 실행·작업 위치·편집 버전·원본 및 인덱스·소유 창에 고정한 미리보기를 발급한다. 파일과 자식 블록을 함께 선택할 수 없다. 요청 첫 대기 전에 메모리에서 한 번만 회수하고, 확인 뒤 잠금 안에서 현재본·권한·유휴를 재검증한다. 복원 자체를 되돌리는 경우에도 새 미리보기를 쓴다.
 
-**별도 확인이 필요한 작업**: 설치·갱신, 신뢰, 영구 삭제, 등록 명령 실행, 되돌리기·복원, 계정 연결과 외부 전송 등은 main이 소유 창에 `dialog.showMessageBox` 등 네이티브 확인을 직접 표시한다. main이 조회한 실제 대상·작업 내용·버전과 해당되는 계정·원격을 표시하고 취소를 기본값으로 둔다. 확인 직후에도 같은 소유권·신뢰·대상·버전·유휴 조건을 다시 검사한다. 취소·불일치·창 소멸 시 실행하지 않는다. 화면의 미리보기는 확인을 대신하지 않으며 응답은 다른 작업에 재사용하지 않는다.
+**별도 확인이 필요한 작업**: 설치·갱신, 신뢰, 영구 삭제, 등록 명령 실행, 되돌리기·복원, 계정 연결과 외부 전송 등은 main이 직접 소유하는 모달 `BrowserWindow`에서 확인한다. 실제 대상·작업 내용·버전과 해당되는 계정·원격을 main이 구성하고 취소를 기본값으로 둔다. Windows 탐색기는 경로 선택에만 쓴다. 일반 화면·OS 메시지창으로 승인을 대체하지 않는다. 확인 직후에도 같은 소유권·신뢰·대상·버전·유휴 조건을 다시 검사한다.
+
+- 소유자마다 한 요청만 연다. 사용자 값을 넣지 않는 고정 문서와 전용 sandbox preload, 별도 비영속 세션을 쓴다. 일반 앱 API와 브리지·임의 스크립트·HTML 입력·웹뷰·권한·네트워크·탐색·다운로드·새 창을 허용하지 않는다. 표시 자료는 텍스트로만 보낸다. 자식의 전용 IPC에서 실제 창과 생존한 부모 문서, 최상위 frame·URL·요청 단계·main이 발급한 일회 ID를 검증한다.
+- 자식이 보이고 포커스를 유지한 750ms 이후에만 승인할 수 있다. main과 preload 모두 검사하고 이탈하면 초기화한다. 거절 후 750ms 내에 새 확인창으로 바꾸지 않는다. 넘치는 본문은 끝을 한 번 표시한 뒤에 승인할 수 있다. 활성화 뒤 해당 버튼에서 시작한 실제 누름과 클릭 또는 반복되지 않은 Enter·Space만 승인으로 인정한다. 취소·불일치·시간 초과·로딩 실패·부모나 자식의 종료·재탐색·충돌 시 실행 없이 정리한다. 응답은 재사용하지 않는다.
+- [공용 업데이트](../specs/operations.md#r17-windows-배포와-승인-기반-업데이트)는 main의 시계와 진입 버튼만 공유한다. 백그라운드 확인은 `runtime.check`·설치 잠금·기존 제안을 소비하지 않는다. 대상별 선택·세대가 그대로인 최신 결과만 표시한다. 계정 또는 `Preferences`의 실제 채널 변경은 가져오기를 포함해 Desktop 제안과 승인을 폐기하고 진행 중인 다운로드를 취소한다. 선택 채널·릴리스 채널과 계정·대상 조합을 서명 목록 검증 및 적용 직전까지 대조한다.
 
 **설치·설정·진단의 확인 수명**: `runtime.inspect()`의 후보 ID 또는 네이티브 선택 창을 사용한다. `runtime.check`의 관리형 설치와 현재본 갱신은 대상을 구분한다. main이 `releaseId`를 버전·경로·해시·기존 설치본의 정체에 묶어 한 번만 사용한다. `app.settingsTransfer`는 설정 버전을 받고 가져올 항목을 main의 확인 창에서 대조한 뒤 원본과 선택한 파일을 다시 확인한다. `diagnostics`의 보고서는 창별 최신 한 건만 유효하고 이전 ID는 `stale`이다. `project.list()`와 `project.select(P)`는 선택한 프로젝트와 `storageReadOnly`를 함께 알려 DB 보호 상태를 설정 파일 보호 상태와 구분한다. 목록에서 이미 철회한 대상을 선택해도 다시 신뢰하기 전에는 실행하지 않는다.
 

@@ -4,6 +4,14 @@ import { defineConfig } from "electron-vite"
 
 export default defineConfig({
   main: {},
-  preload: { build: { externalizeDeps: false } },
+  preload: {
+    build: {
+      externalizeDeps: false,
+      rollupOptions: {
+        input: { index: "src/preload/index.ts", consent: "src/preload/consent.ts" },
+        output: { entryFileNames: "[name].js" },
+      },
+    },
+  },
   renderer: { plugins: [react(), tailwindcss()] },
 })

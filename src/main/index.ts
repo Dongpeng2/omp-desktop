@@ -4,7 +4,7 @@ import { app, BrowserWindow, Menu, nativeTheme, screen, session } from "electron
 import { appApi } from "../shared/ipc"
 import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
-import { korean } from "./dialogs"
+import { bindDialogs, korean } from "./dialogs"
 import { bindWindow, DesktopError } from "./ipc"
 import { Preferences } from "./preferences"
 import { bindProjects } from "./project-actions"
@@ -50,6 +50,7 @@ function createWindow() {
       webviewTag: false,
     },
   })
+  bindDialogs(win, () => preferences.current.settings.theme)
   const local = pathToFileURL(join(__dirname, "../renderer/index.html")).href
   const url = import.meta.env.DEV ? new URL(process.env.ELECTRON_RENDERER_URL ?? local).href : local
   function updateFrame() {
