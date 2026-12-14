@@ -16,7 +16,7 @@ const second = {
   id: "F2",
   html: '<form><label>분류<input name="tag" required></label></form>',
 }
-function setup() {
+function setup(mode: "always-ask" | "yolo" = "always-ask") {
   const notify = vi.fn(async (_frame: Frame) => {})
   const hostResult = vi.fn(async (_id: string, _result: string, _failed: boolean) => {})
   const execute = vi.fn(async (_host: Host, _effect: Effect) => "complete")
@@ -26,7 +26,7 @@ function setup() {
   )
   let stale = false
   const run = new ToolRun(
-    "always-ask",
+    mode,
     "implement",
     { notify, hostResult },
     {
@@ -111,6 +111,107 @@ const invoke = {
   toolName: "desk_change",
   arguments: change.args,
 }
+
+const redacted = { ...change, args: { path: ".env", text: "private", before: null } }
+const rejectedHost = { ...invoke, arguments: { before: null, text: "private", path: ".env" } }
+const refuse = {
+  type: "tool_execution_end",
+  toolName: change.toolName,
+  toolCallId: change.toolCallId,
+  result: { content: [{ type: "text", text: "denied" }], details: {}, isError: true },
+  isError: true,
+}
+
+test("R05-AC2 보호 대상의 허용은 묻지 않고 실제 오류는 남겨 다음 질문을 이어간다", () => {
+  const { run, notify, execute, review, hostResult } = setup()
+  run.event(redacted)
+  run.event({
+    ...permission,
+    title: `Allow tool: desk_change\nArguments:\n${JSON.stringify(redacted.args, null, 2)}`,
+  })
+  expect(notify).toHaveBeenCalledExactlyOnceWith({
+    type: "extension_ui_response",
+    id: "U",
+    cancelled: true,
+  })
+  run.event(refuse)
+  expect(run.view().requests).toEqual([])
+  expect(run.view().calls).toMatchObject([
+    { name: "desk_change", problem: "denied", status: "failed" },
+  ])
+  expect(JSON.stringify(run.view())).not.toMatch(/\.env|private/)
+  run.event(first)
+  expect(run.waiting).toBe("question")
+  expect(execute).not.toHaveBeenCalled()
+  expect(review).not.toHaveBeenCalled()
+  expect(hostResult).not.toHaveBeenCalled()
+})
+
+test.each(["SH", "HS", "취소", "철회"])(
+  "R05-AC4 차단한 호스트는 실행하지 않고 유효한 요청에만 실패 한 번을 보낸다: %s",
+  async (order) => {
+    const { run, execute, hostResult, review } = setup("yolo")
+    for (const frame of order === "HS" ? [rejectedHost, redacted] : [redacted, rejectedHost])
+      run.event(frame)
+    if (order === "취소") run.event({ type: "host_tool_cancel", id: "cancel", targetId: "H" })
+    if (order === "철회") run.revoke()
+    await run.drain()
+    if (order === "취소" || order === "철회") expect(hostResult).not.toHaveBeenCalled()
+    else
+      expect(hostResult).toHaveBeenCalledExactlyOnceWith("H", "Action not confirmed: denied", true)
+    expect(execute).not.toHaveBeenCalled()
+    expect(review).not.toHaveBeenCalled()
+    expect(JSON.stringify(run.view())).not.toMatch(/\.env|private/)
+    if (order !== "철회") {
+      run.event(refuse)
+      expect(run.view().calls[0]?.status).toBe("failed")
+      expect(() => run.event(rejectedHost)).toThrow()
+    }
+  },
+)
+
+test("R05-AC2 차단 요청에도 성공·중복·바뀐 인자·승인 없는 실행은 인정하지 않는다", () => {
+  const { run } = setup("yolo")
+  run.event(redacted)
+  expect(() =>
+    run.event({ ...refuse, isError: false, result: { ...refuse.result, isError: undefined } }),
+  ).toThrow(DesktopError)
+  for (const extra of [
+    invoke,
+    { ...rejectedHost, arguments: { ...rejectedHost.arguments, text: "private!" } },
+    { ...rejectedHost, toolName: "desk_read", arguments: { path: ".env" } },
+  ]) {
+    const { run } = setup("yolo")
+    run.event(redacted)
+    expect(() => run.event(extra)).toThrow(DesktopError)
+  }
+  const duplicate = setup("yolo").run
+  duplicate.event(rejectedHost)
+  expect(() => duplicate.event({ ...rejectedHost, id: "H2" })).toThrow(DesktopError)
+  const asking = setup().run
+  asking.event(redacted)
+  expect(() => asking.event(rejectedHost)).toThrow(DesktopError)
+})
+
+test("R05-AC4 생략한 부분만 다른 보호 요청과 일반 요청의 승인 제목을 추정하지 않는다", () => {
+  const { run, notify } = setup()
+  const prefix = "a".repeat(2200)
+  const safe = { ...change.args, text: `${prefix} label=1234` }
+  const unsafe = { ...change.args, text: `${prefix} token=1234` }
+  run.event({ ...change, args: safe })
+  run.event({ ...change, toolCallId: "other", args: unsafe })
+  const full = JSON.stringify(safe, null, 2)
+  run.event({
+    ...permission,
+    title: `Allow tool: desk_change\nArguments:\n${full.slice(0, 2000)}[…${full.length - 2000}ch elided…]`,
+  })
+  expect(run.view().requests).toEqual([])
+  expect(notify).toHaveBeenCalledExactlyOnceWith({
+    type: "extension_ui_response",
+    id: "U",
+    cancelled: true,
+  })
+})
 
 test.each(["allow", "deny", "withdraw", "close"])(
   "R05-AC2 OMP에서 허용해도 파일 권한과 취소 결과는 별개다: %s",

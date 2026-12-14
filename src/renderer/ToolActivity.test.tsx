@@ -44,6 +44,24 @@ const read: ToolCall = {
 }
 const onForget = async () => {}
 
+test("R05-AC1·2 보호한 파일을 현재 세션이라고 표시하지 않고 상세에도 보호 사유를 남긴다", async () => {
+  const user = userEvent.setup()
+  const call: ToolCall = {
+    id: "blocked",
+    name: "desk_change",
+    started: 1000,
+    ended: 1350,
+    status: "failed",
+    problem: "denied",
+  }
+  render(<ToolActivity ko tools={{ ...tools, calls: [call] }} onForget={onForget} />)
+  await user.click(screen.getByRole("button", { name: /desk_change.*보호된 파일.*도구 실패/ }))
+  const dialog = screen.getByRole("dialog")
+  expect(dialog.textContent).toContain("보호된 파일")
+  expect(dialog.textContent).not.toContain("현재 세션")
+  expect(dialog.textContent).toContain("거절")
+})
+
 test("R05-AC1 완료 요약을 열어야 입력과 결과를 원문 그대로 확인한다", async () => {
   const user = userEvent.setup()
   render(<ToolActivity ko tools={{ ...tools, calls: [read] }} onForget={onForget} />)

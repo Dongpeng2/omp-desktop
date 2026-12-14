@@ -5,7 +5,7 @@ import type { ToolAnswer, ToolCall, ToolRequest } from "../../shared/tools"
 import { DesktopError } from "../ipc"
 import { type Frame, type Rpc, RpcError } from "../omp/rpc"
 import { ToolEvidence } from "./evidence"
-import type { Host } from "./grants"
+import { type Host, Refused } from "./grants"
 import { Interactions } from "./interactions"
 import type { ToolMode } from "./registry"
 
@@ -153,8 +153,18 @@ export class ToolRun {
     if (this.remaining < 0) throw new DesktopError("unsupported")
     return text
   }
-  private start(frame: Frame) {
+  private start(frame: Frame, withheld = false) {
     const name = frame.toolName as ToolCall["name"]
+    if (withheld) {
+      this.calls.set(String(frame.toolCallId), {
+        id: randomUUID(),
+        name,
+        started: Date.now(),
+        status: "failed",
+        problem: "denied",
+      })
+      return
+    }
     // Interactions가 시작 이름과 인자를 검사했다. 질문 원문은 기록에 넣지 않는다.
     const args = frame.args as Record<string, unknown>
     const input = name === "ask" ? undefined : this.bounded(JSON.stringify(args, null, 2))
@@ -191,26 +201,41 @@ export class ToolRun {
     )
       return
     let host: Host | undefined
+    let withheld: Refused | undefined
     try {
       host = this.holds.receive(frame)
     } catch (error) {
-      if (!interactive(frame) || frame.method === "cancel" || reason(error) === "stale") throw error
-      this.problem = reason(error)
-      this.sync()
-      void this.rpc
-        .notify({ type: "extension_ui_response", id: frame.id, cancelled: true })
-        .catch(() => this.owner.fail())
-      this.owner.update()
-      return
+      if (error instanceof Refused) withheld = error
+      else {
+        if (!interactive(frame) || frame.method === "cancel" || reason(error) === "stale")
+          throw error
+        this.problem = reason(error)
+        this.sync()
+        void this.rpc
+          .notify({ type: "extension_ui_response", id: frame.id, cancelled: true })
+          .catch(() => this.owner.fail())
+        this.owner.update()
+        return
+      }
     }
     this.evidence.event(frame)
-    if (frame.type === "tool_execution_start") this.start(frame)
+    if (frame.type === "tool_execution_start") this.start(frame, !!withheld)
     if (frame.type === "tool_execution_end") this.end(frame)
     if (frame.type === "host_tool_cancel")
       for (const [id, item] of this.tickets)
         if (item.source === frame.targetId) this.revokeTicket(id)
     this.sync()
-    if (host) {
+    if (withheld?.hostId) {
+      const refusal = withheld,
+        id = withheld.hostId
+      this.tail = this.tail
+        .then(async () => {
+          if (!this.holds.pendingRefusal(refusal)) return
+          this.owner.check()
+          await this.rpc.hostResult(id, "Action not confirmed: denied", true)
+        })
+        .catch(() => this.owner.fail())
+    } else if (host) {
       const pair = host
       this.tail = this.tail.then(() => this.perform(pair)).catch(() => this.owner.fail())
     }

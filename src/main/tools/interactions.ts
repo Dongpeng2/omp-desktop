@@ -5,10 +5,9 @@ import type { ApprovalMode } from "../../shared/runtime"
 import { DesktopError } from "../ipc"
 import type { Frame } from "../omp/rpc"
 import type { Started } from "./approval"
-import { shareable } from "./disclosure"
-import { Grants, type Host } from "./grants"
+import { Grants, type Host, type Refused } from "./grants"
 import { Prompts } from "./prompts"
-import { hostInput, type ToolMode } from "./registry"
+import type { ToolMode } from "./registry"
 
 export type Interaction =
   | { kind: "question"; id: string; question: Question }
@@ -46,15 +45,6 @@ const ended = z.strictObject({
   result: z.unknown().optional(),
   isError: z.boolean().optional(),
 })
-
-// Grants가 모든 도구의 스키마와 모드를 검사한다. 파일 인자는 보관 전에 공개 가능해야 한다.
-function disclose(toolName: unknown, args: unknown) {
-  if (toolName !== "desk_read" && toolName !== "desk_change") return
-  const input = hostInput.safeParse({ toolName, args }).data
-  if (!input) throw new DesktopError("invalid")
-  if (input.toolName === "desk_read") shareable(input.args.path, "")
-  if (input.toolName === "desk_change") shareable(input.args.path, input.args.text ?? "")
-}
 
 export class Interactions {
   private grants: Grants | undefined
@@ -98,11 +88,15 @@ export class Interactions {
     throw new DesktopError("stale")
   }
 
-  private hosted(toolCallId: string, toolName: string, args: unknown) {
+  private hosted(toolCallId: string, toolName: string) {
     const current = this.names.get(toolCallId)
-    if (current === "ask" || current === null) throw new DesktopError("stale")
+    if (current === "ask" || current === null || (current && current !== toolName))
+      throw new DesktopError("stale")
     if (!current) this.capacity(this.names.size)
-    disclose(toolName, args)
+    this.names.set(toolCallId, toolName)
+  }
+  pendingRefusal(refusal: Refused) {
+    return this.grants?.pendingRefusal(refusal)
   }
 
   receive(frame: Frame): Host | undefined {
@@ -120,10 +114,8 @@ export class Interactions {
         this.names.set(toolCallId, toolName)
         return undefined
       }
-      this.hosted(toolCallId, toolName, args)
-      const host = this.grants.start({ toolCallId, toolName, args })
-      this.names.set(toolCallId, toolName)
-      return host
+      this.hosted(toolCallId, toolName)
+      return this.grants.start({ toolCallId, toolName, args })
     }
     if (frame.type === "tool_execution_end") {
       const parsed = ended.safeParse(frame)
@@ -138,7 +130,7 @@ export class Interactions {
           break
         }
       } else {
-        this.grants.end(toolCallId)
+        this.grants.end(toolCallId, parsed.data.isError)
         for (const item of this.open.values()) {
           if (item.kind === "permission" && item.call.toolCallId === toolCallId)
             this.open.delete(item.id)
@@ -169,10 +161,8 @@ export class Interactions {
       this.requests.set(id, "host")
       const toolCallId = identifier.safeParse(frame.toolCallId).data
       if (!toolCallId || typeof frame.toolName !== "string") throw new DesktopError("invalid")
-      this.hosted(toolCallId, frame.toolName, frame.arguments)
-      const host = this.grants.host(frame)
-      this.names.set(toolCallId, frame.toolName)
-      return host
+      this.hosted(toolCallId, frame.toolName)
+      return this.grants.host(frame)
     }
     this.requests.set(id, "ui")
     if (frame.type !== "extension_ui_request") throw new DesktopError("unsupported")

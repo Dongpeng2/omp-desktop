@@ -24,7 +24,7 @@ function format(value: unknown, pad = ""): string {
   return array ? `[${body}]` : `{${body}}`
 }
 
-function preview(args: Started["args"]) {
+export function preview(args: Started["args"]) {
   const body = format(args)
   // 헤더를 제외한 UTF-16 코드 단위로 자르므로 서로게이트 쌍도 나뉠 수 있다.
   const limit = 2000

@@ -1,5 +1,6 @@
 import { assert, expect, test } from "vitest"
 import { DesktopError } from "../ipc"
+import { Refused } from "./grants"
 import { Interactions } from "./interactions"
 
 const form = {
@@ -147,10 +148,8 @@ test("R05-AC2 시작과 선행 호스트 모두 민감 경로·내용을 승인 
     ["desk_change", { path: ".env", text: null, before: "0".repeat(64) }],
   ] as const) {
     const run = new Interactions("yolo", "implement")
-    expect(() => run.receive({ ...start, toolName, args })).toThrow(new DesktopError("denied"))
-    expect(() => run.receive({ ...host, toolName, arguments: args })).toThrow(
-      new DesktopError("denied"),
-    )
+    expect(() => run.receive({ ...start, toolName, args })).toThrow(new Refused("C"))
+    expect(() => run.receive({ ...host, toolName, arguments: args })).toThrow(new Refused("C", "H"))
     expect(() =>
       run.receive({
         ...select,

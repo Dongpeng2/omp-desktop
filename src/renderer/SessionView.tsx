@@ -382,7 +382,7 @@ export function SessionView({
           <Timeline ko={ko} sessionId={session.sessionId} messages={turns} stream={stream} />
         </Suspense>
       ) : (
-        <div className="grid place-content-center justify-items-center gap-2 text-(--muted)">
+        <div className="grid min-h-0 overflow-auto place-content-center-safe justify-items-center gap-2 text-(--muted)">
           <MessagesSquare />
           {reading && !live
             ? loading

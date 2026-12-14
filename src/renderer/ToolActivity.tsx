@@ -77,6 +77,13 @@ function problemText(code: ErrorCode, ko: boolean) {
   }
 }
 
+function targetName(call: ToolCall, ko: boolean) {
+  if (call.target) return call.target
+  if (call.name === "desk_change" || call.name === "desk_read")
+    return ko ? "보호된 파일" : "Protected file"
+  return ko ? "현재 세션" : "Current session"
+}
+
 type SummaryProps = { call: ToolCall; ko: boolean; now: number }
 function CallSummary({ call, ko, now }: SummaryProps) {
   const duration =
@@ -99,7 +106,7 @@ function CallSummary({ call, ko, now }: SummaryProps) {
   return (
     <>
       <span>{call.name}</span>
-      <bdi className="truncate">{call.target ?? (ko ? "현재 세션" : "Current session")}</bdi>
+      <bdi className="truncate">{targetName(call, ko)}</bdi>
       {applied && (
         <span>
           {applied.before === null
@@ -130,8 +137,18 @@ function CallSummary({ call, ko, now }: SummaryProps) {
 function CallDetails({ call, ko }: { call: ToolCall; ko: boolean }) {
   return (
     <div className="call-details">
-      <bdi>{call.target ?? (ko ? "현재 세션" : "Current session")}</bdi>
-      {call.problem && <p className="call-problem">{problemText(call.problem, ko)}</p>}
+      <bdi>{targetName(call, ko)}</bdi>
+      {call.problem && (
+        <p className="call-problem">
+          {call.problem === "denied" &&
+          !call.target &&
+          (call.name === "desk_change" || call.name === "desk_read")
+            ? ko
+              ? "파일을 보호하기 위해 요청을 거절했습니다."
+              : "Request denied to protect this file."
+            : problemText(call.problem, ko)}
+        </p>
+      )}
       {call.applied && (
         <section>
           <h2>{ko ? "적용한 변경" : "Applied change"}</h2>

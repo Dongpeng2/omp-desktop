@@ -1,12 +1,18 @@
-.call-summary {
+button.call-summary {
+  position: relative;
   width: 100%;
+  padding-inline: 6px 26px;
   flex-wrap: wrap;
   gap: 4px 8px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.call-summary > svg {
+  position: absolute;
+  inset-inline-end: 4px;
+}
 .call-summary bdi {
-  flex: 1 1 64px;
+  flex: 1 1 40px;
 }
 .todo-phase [data-state="in_progress"],
 .call-summary [data-state="running"],
@@ -42,7 +48,6 @@
   transform: rotate(90deg);
 }
 .activity-scroll .call-summary {
-  padding-inline: 4px;
   min-height: 36px;
 }
 .todo-phase + .todo-phase {
