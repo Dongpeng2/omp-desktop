@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process"
+import { ChildProcess, execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
+import * as diagnosticsChannel from "node:diagnostics_channel"
 import {
   existsSync,
   mkdirSync,
@@ -14,9 +15,14 @@ import {
   writeFileSync,
 } from "node:fs"
 import { dirname, join } from "node:path"
-import { expect, onTestFinished, test } from "vitest"
+import { expect, onTestFinished, test, vi } from "vitest"
 import { candidate } from "./candidate"
 import { gitCommand } from "./command"
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const childProcess = await importOriginal<typeof import("node:child_process")>()
+  return { ...childProcess, spawn: vi.fn(childProcess.spawn) }
+})
 
 function fixture(format: "sha1" | "sha256" = "sha1") {
   const base = realpathSync.native(mkdtempSync(join(process.cwd(), ".candidate-")))
@@ -54,6 +60,44 @@ function fixture(format: "sha1" | "sha256" = "sha1") {
   }
 }
 
+test("R09-AC1 후보를 만드는 세 명령은 취소 시 따로 남는 Git 래퍼를 사용하지 않는다", async () => {
+  const { options } = fixture()
+  const processes: string[] = []
+  const observer = (value: unknown) => {
+    if (
+      value &&
+      typeof value === "object" &&
+      "process" in value &&
+      value.process instanceof ChildProcess
+    ) {
+      const child = value.process
+      child.once("spawn", () => processes.push(child.spawnfile))
+    }
+  }
+  const channel = diagnosticsChannel.channel("child_process")
+  channel.subscribe(observer)
+  try {
+    const selected = await candidate({
+      ...options,
+      original: undefined,
+      path: "한글",
+      desired: { mode: "100644", bytes: Buffer.from("파일 본문") },
+    })
+    expect(selected.bytes.subarray(0, 4).toString()).toBe("DIRC")
+    expect(processes).toEqual(Array(3).fill(String.raw`C:\Program Files\Git\mingw64\bin\git.exe`))
+    expect(spawn).toHaveBeenCalledTimes(3)
+    for (const [, , options] of vi.mocked(spawn).mock.calls) {
+      expect(options).toMatchObject({
+        detached: true,
+        shell: false,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+    }
+  } finally {
+    channel.unsubscribe(observer)
+  }
+})
 test("R09-AC1 최초 인덱스에 빈 파일을 정확한 이름으로 추가하고 임시 저장소를 지운다", async () => {
   const { list, options } = fixture()
   const path = "-한글 [a].txt"

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   type BigIntStats,
@@ -6,14 +7,15 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { DesktopError } from "../ipc"
-import { directory, file, read, verifyCandidate } from "../protection/git-index"
+import { directory, file, read, stamp, verifyCandidate } from "../protection/git-index"
 import { validateName } from "../protection/objects"
-import { gitCommand, run } from "./command"
+import { gitCommand } from "./command"
 import { type Launcher, scratch } from "./compare"
 import { decodeIndex } from "./flags"
 import { parseChanges } from "./selection"
@@ -31,6 +33,71 @@ type Request = {
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new DesktopError("unsupported")
+}
+
+// Git for Windows 2.55.0.windows.3. cmd의 래퍼만 종료하면 실제 Git이 잠금을 계속 쓸 수 있다.
+const directGit = String.raw`C:\Program Files\Git\mingw64\bin\git.exe`
+const expectedGit = "1a0043555d254618f2d56c936c3d9a1fbfb878bc878416a133c346bc7835eda9"
+
+function verifyGit(previous: string | undefined) {
+  const stat = lstatSync(directGit, { bigint: true })
+  check(
+    process.arch === "x64" &&
+      stat.isFile() &&
+      stat.ino &&
+      stat.size === 4383048n &&
+      realpathSync.native(directGit) === directGit,
+  )
+  const version = stamp(stat)
+  if (previous) check(version === previous)
+  else check(createHash("sha256").update(read(directGit, stat)).digest("hex") === expectedGit)
+  return version
+}
+
+async function run(
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeout: number,
+  input?: Buffer | string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
+  const child = spawn(directGit, args, {
+    cwd,
+    env,
+    shell: false,
+    windowsHide: true,
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+  // 취소·시간 초과·오류로 종료를 요청해도 close 전에는 임시 자료를 정리하지 않는다.
+  const { promise: closed, resolve } = Promise.withResolvers<number | null>()
+  child.once("close", resolve)
+  let failed = false
+  function stop() {
+    if (failed) return
+    failed = true
+    child.kill()
+  }
+  const chunks: Buffer[] = []
+  let size = 0
+  child.on("error", stop)
+  child.stdout?.on("error", stop).on("data", (chunk: Buffer) => {
+    size += chunk.length
+    if (size > 1024) stop()
+    else chunks.push(chunk)
+  })
+  child.stderr?.on("error", stop).on("data", stop)
+  const timer = setTimeout(stop, timeout)
+  signal?.addEventListener("abort", stop, { once: true })
+  child.stdin?.on("error", stop).end(input)
+  if (signal?.aborted) stop()
+  const code = await closed
+  clearTimeout(timer)
+  signal?.removeEventListener("abort", stop)
+  check(!failed && !signal?.aborted && code === 0)
+  return chunks.length > 1 ? Buffer.concat(chunks, size) : (chunks[0] ?? Buffer.alloc(0))
 }
 
 function bounded(path: string, max: number) {
@@ -120,10 +187,11 @@ async function generate({
       check(bounded(head, 128).equals(expectedHead))
     }
   }
+  let checkedBinary: string | undefined
   async function git(command: string[], outputs: string[], input?: Buffer | string) {
     const requested = launch(cwd)
     const trusted = gitCommand(cwd)
-    const { executable, args, options } = trusted
+    const { args, options } = trusted
     const { timeout } = requested.options
     check(timeout && Number.isSafeInteger(timeout) && timeout > 0 && timeout <= options.timeout)
     options.timeout = timeout
@@ -150,12 +218,9 @@ async function generate({
       check(digest && createHash("sha256").update(copy).digest().equals(digest))
     }
     for (const path of outputs) allowed.add(path).add(`${path}.lock`)
-    const output = await run(
-      { executable, args, options: { ...options, env, maxBuffer: 1024 } },
-      command,
-      input,
-      signal,
-    )
+    args.push(...command)
+    checkedBinary = verifyGit(checkedBinary)
+    const output = await run(args, cwd, env, timeout, input, signal)
     for (const path of outputs) allowed.delete(`${path}.lock`)
     pristine()
     return output
