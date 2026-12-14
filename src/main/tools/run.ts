@@ -23,6 +23,7 @@ type Owner = {
   check(): void
   update(): void
   fail(): void
+  reviewFile: (request: FileRequest, remember: boolean, signal: AbortSignal) => Promise<void>
   execute(host: Host, effect: Effect): Promise<string>
 }
 
@@ -31,6 +32,7 @@ type Ticket = {
   request: ToolRequest
   call?: ToolCall
   finish?: (answer: boolean | null) => void
+  controller?: AbortController
 }
 function reason(error: unknown): ErrorCode {
   return error instanceof DesktopError || error instanceof RpcError ? error.code : "io"
@@ -72,6 +74,7 @@ export class ToolRun {
     const item = this.tickets.get(id)
     if (!item) return
     this.tickets.delete(id)
+    item.controller?.abort()
     item.finish?.(null)
     if (item.call?.status === "waiting") item.call.status = "running"
   }
@@ -107,10 +110,28 @@ export class ToolRun {
       const remember = item.request.kind === "read" && value === "Remember"
       if (!remember && value !== null && value !== "Approve" && value !== "Deny")
         throw new DesktopError("invalid")
+      if (item.controller) throw new DesktopError("busy")
+      let allow = value === "Approve" || remember
+      if (allow) {
+        const request = item.request
+        if (request.kind !== "write" && request.kind !== "read") throw new DesktopError("invalid")
+        const controller = new AbortController()
+        item.controller = controller
+        try {
+          await this.owner.reviewFile(request, remember, controller.signal)
+        } catch (error) {
+          if (reason(error) !== "cancelled") throw error
+          allow = false
+        } finally {
+          item.controller = undefined
+        }
+        if (this.tickets.get(id) !== item || controller.signal.aborted)
+          throw new DesktopError("stale")
+        this.owner.check()
+      }
       this.tickets.delete(id)
       if (item.call) item.call.status = "running"
-      if (value === "Approve" || remember) item.finish(remember)
-      else item.finish(null)
+      item.finish(allow ? remember : null)
     } else {
       const response = this.holds.answer(item.source, value)
       this.revokeTicket(id)

@@ -1,4 +1,6 @@
 import { expect, test, vi } from "vitest"
+import type { ToolRequest } from "../../shared/tools"
+import { DesktopError } from "../ipc"
 import type { Frame } from "../omp/rpc"
 import type { Host } from "./grants"
 import { type Effect, ToolRun } from "./run"
@@ -19,6 +21,9 @@ function setup() {
   const hostResult = vi.fn(async (_id: string, _result: string, _failed: boolean) => {})
   const execute = vi.fn(async (_host: Host, _effect: Effect) => "complete")
   const fail = vi.fn()
+  const review = vi.fn(
+    async (_request: ToolRequest, _remember: boolean, _signal: AbortSignal) => {},
+  )
   let stale = false
   const run = new ToolRun(
     "always-ask",
@@ -26,6 +31,7 @@ function setup() {
     { notify, hostResult },
     {
       execute,
+      reviewFile: review,
       update: () => {},
       fail,
       check() {
@@ -38,6 +44,7 @@ function setup() {
     notify,
     execute,
     hostResult,
+    review,
     fail,
     expire() {
       stale = true
@@ -146,5 +153,50 @@ test.each(["allow", "deny", "withdraw", "close"])(
     else expect(hostResult).not.toHaveBeenCalled()
     expect(run.view().requests).toEqual([])
     await expect(run.answer(review.id, "Approve")).rejects.toThrow("stale")
+  },
+)
+
+test.each(["withdraw", "decline", "allow"])(
+  "R05-AC2 렌더러의 긍정 응답만으로 쓰지 않으며 별도 확인 중 취소를 따른다: %s",
+  async (choice) => {
+    const { run, execute, review, hostResult } = setup()
+    const approval = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<void>()
+    review.mockReturnValueOnce(approval.promise)
+    let applied = false
+    execute.mockImplementation(async (_, effect) => {
+      const result = effect.confirm({ kind: "write", path: "a.txt", before: null, after: "new" })
+      pending.resolve()
+      await result
+      effect.check()
+      applied = true
+      return "success"
+    })
+    run.event(change)
+    run.event(permission)
+    const access = run.view().requests[0]
+    if (!access) throw Error("missing permission")
+    await run.answer(access.id, "Approve")
+    run.event(invoke)
+    await pending.promise
+    const ticket = run.view().requests[0]
+    if (!ticket) throw Error("missing file")
+    const answering = run.answer(ticket.id, "Approve")
+    const signal = review.mock.calls[0]?.[2]
+    expect(signal?.aborted).toBe(false)
+    await expect(run.answer(ticket.id, "Approve")).rejects.toThrow("busy")
+    expect(applied).toBe(false)
+    if (choice === "withdraw") {
+      run.event({ type: "host_tool_cancel", id: "gone", targetId: "H" })
+      expect(signal?.aborted).toBe(true)
+    }
+    if (choice === "decline") approval.reject(new DesktopError("cancelled"))
+    else approval.resolve()
+    if (choice === "withdraw") await expect(answering).rejects.toThrow("stale")
+    else await answering
+    await run.drain()
+    expect(applied).toBe(choice === "allow")
+    if (choice === "withdraw") expect(hostResult).not.toHaveBeenCalled()
+    if (choice === "decline") expect(hostResult).toHaveBeenCalledWith("H", expect.any(String), true)
   },
 )
