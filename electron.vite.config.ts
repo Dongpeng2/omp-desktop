@@ -7,22 +7,22 @@ import react from "@vitejs/plugin-react"
 import { defineConfig } from "electron-vite"
 import type { UserConfig } from "vite"
 
-function terminalJob(): UserConfig {
-  const temp = mkdtempSync(join(tmpdir(), "omp-terminal-"))
+function mutation(): UserConfig {
+  const temp = mkdtempSync(join(tmpdir(), "omp-mutation-"))
   try {
     const dir = join(temp, "helper")
-    const sha256 = execFileSync(process.execPath, ["scripts/build-terminal-job.mjs", dir], {
+    const sha256 = execFileSync(process.execPath, ["scripts/build-mutation.mjs", dir], {
       encoding: "utf8",
       windowsHide: true,
     })
-    const source = readFileSync(join(dir, "terminal-job.exe"))
+    const source = readFileSync(join(dir, "mutation.exe"))
     return {
-      define: { __TERMINAL_JOB_SHA256__: JSON.stringify(sha256) },
+      define: { __MUTATION_SHA256__: JSON.stringify(sha256) },
       plugins: [
         {
-          name: "terminal-job",
+          name: "mutation",
           buildStart() {
-            this.emitFile({ type: "asset", fileName: "terminal/terminal-job.exe", source })
+            this.emitFile({ type: "asset", fileName: "protection/mutation.exe", source })
           },
         },
       ],
@@ -33,16 +33,7 @@ function terminalJob(): UserConfig {
 }
 
 export default defineConfig({
-  main: {
-    ...terminalJob(),
-    build: {
-      externalizeDeps: false,
-      rollupOptions: {
-        input: { index: "src/main/index.ts", pty: "src/main/terminal/pty.ts" },
-        output: { entryFileNames: "[name].js" },
-      },
-    },
-  },
+  main: { ...mutation(), build: { externalizeDeps: false } },
   preload: {
     build: {
       externalizeDeps: false,

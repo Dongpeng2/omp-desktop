@@ -27,11 +27,12 @@ for (const crash of [true, false]) {
       await button(page, "전송").click()
       await expect.poll(() => chat.calls.length).toBe(1)
       await expect(input).toHaveValue("")
-      const closed = app.waitForEvent("close")
       if (crash) {
         // Windows Playwright can spawn through cmd.exe; kill the isolated Electron main, not its shell.
         const pid = await app.evaluate(() => process.pid)
+        const closed = app.waitForEvent("close")
         expect(process.kill(pid, "SIGKILL")).toBe(true)
+        await closed
       } else {
         chat.chunk(0, "취소 전 델타")
         const log = page.getByRole("region", { name: "대화 이력" })
@@ -50,9 +51,8 @@ for (const crash of [true, false]) {
         await expect(confirmation.getByRole("alertdialog")).toContainText(workspace)
         await expect(confirmation.getByRole("alertdialog")).not.toContainText(/원문|질문|초안/)
         await confirmation.screenshot({ path: info.outputPath("exit-decision.png") })
-        await answer(confirmation, "중단 후 종료")
+        await Promise.all([app.waitForEvent("close"), answer(confirmation, "중단 후 종료")])
       }
-      await closed
       await expect.poll(() => chat.closed(0)).toBe(true)
       const reopened = await launch("ko", ompEnv)
       const next = await reopened.firstWindow()

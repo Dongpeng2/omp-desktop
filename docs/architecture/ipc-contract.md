@@ -35,11 +35,14 @@
 | `git` (R09) | `status(W)` / `diff(W, path?, staged?)` → `{revision, entries}`. `apply(W, revision, stage\|unstage\|revert, hunkIds)` / `commit(W, revision, message)` / `branch(W, revision, create\|switch\|merge, ref)` / `worktree(W, revision, add\|remove, targetId)` → `{revision, state}`. `review(S, revision, hunkIds)` → `{runId}`. |
 | `git` 작업 위치·충돌 (R09) | `worktrees(P)` → `{items, revision}`. `openWorktree(P, targetId)` → `{workspaceId}`는 실제 경로와 신뢰 확인 후 연결한다. `resolve(W, revision, fileId, baseHash, resolution)` / `finishMerge(W, revision, continue\|abort)` → `{revision, state}`. Pull은 병합 방식으로 수행하고 충돌 시 같은 경로를 사용한다. 외부 변경이 있으면 재검사 없이 취소·덮어쓰기하지 않는다. |
 | `github` (R09) | `accounts(P)` / `login(P)` → `{accounts}`. `bind(P, accountId, remoteId)` → `{bindingId}`. `publish(W, revision, bindingId, pull\|push\|pr, branch, prFields?)` → `{state, url?}`.  [계정 검증](data-model.md)은 main에서 실행 직전에 한다. |
-| `checkpoint` (R10) | `list(S)` → `{items}`. `compare(S, checkpointId)` → `{revision, changes, conflicts}`. `restore(S, checkpointId, revision, changeIds)` → `{applied, skipped, conflicts}`. |
+| `checkpoint` (R10) | 현재 세대 S의 `list(S)` → `{items, interruptions}`. `preview(S, sourceId)` → `{previewId, undo, indexChanged, changes, conflicts}`. `restore(S, previewId, changeIds)` → `{applied, skipped, conflicts}`. 해당 미리보기에서 발급한 파일 또는 블록 ID만 사용한다. `acknowledge(S, id)`는 마지막으로 확인한 중단 상태를 대상별로 대조해 별도 확인 후 처리한다. |
+| 작업 위치의 미결 변경 (R08·R10·R14) | 신뢰하고 선택한 작업 위치와 main이 발급한 세대로 중단한 파일 작업을 확인한다. 세션 ID를 요청에서 받지 않는다. 같은 프로젝트·루트와 원래 소유 정보를 다시 검증한다. 마지막 화면과 실제 상태가 같을 때만 해당 중단 건을 확인하며 이 경로로 다른 대화의 체크포인트 조회·적용 권한을 주지 않는다. |
 | `ompSettings` (R06, R11–R12) | `list(scope, kind, query?)` → `{items, revision}`. `change(scope, kind, revision, action, input)` → `{revision, effective, restartRequired}`. `scope`는 global 또는 P. `kind`별로 provider(인증·해제·편집), model·role·agent(편집), skill(설치·갱신·편집·활성화·삭제), mcp(등록·편집·인증·활성화·연결 검사·로그·삭제), rules(편집·초기화)만 해당 입력 스키마로 허용한다. 실행·AI 작성은 해당 S의 `chat` 경로를 쓴다. |
 | `preview` (R13) | `open(S, origin)` → `{viewId}`. `navigate(S, viewId, relativeUrl)` / `control(S, viewId, start\|stop)` / `close(S, viewId)` → `{state}`. `capture(S, viewId)` / `pickElement(S, viewId)` → `{attachmentId, summary}`. 공유는 별도 전송이다. |
 
 파일 경로는 작업 루트 기준으로만 받는다. main이 실제 상위 디렉터리와 최종 대상을 확인해 절대 경로·상위 이탈·장치 경로·대체 스트림·심볼릭 링크와 정션을 통한 이탈을 차단한다. 외부 드롭 파일은 main에서 선택 범위를 확인한 읽기 전용 첨부로만 쓴다. 변경·실행·외부 전송에 필요한 사용자 확인은 정확한 대상과 버전에 묶고 renderer의 `approved` 같은 자기 선언을 신뢰하지 않는다. 인증 입력은 해당 인증 경로로만 일회 전달하고 상태·이벤트에 되돌려 보내지 않는다.
+
+**복원 승인**: main은 실행·작업 위치·편집 버전·원본 및 인덱스·소유 창에 고정한 미리보기를 발급한다. 파일과 자식 블록을 함께 선택할 수 없다. 요청 첫 대기 전에 메모리에서 한 번만 회수하고, 확인 뒤 잠금 안에서 현재본·권한·유휴를 재검증한다. 복원 자체를 되돌리는 경우에도 새 미리보기를 쓴다.
 
 **별도 확인이 필요한 작업**: 설치·갱신, 신뢰, 영구 삭제, 등록 명령 실행, 되돌리기·복원, 계정 연결과 외부 전송 등은 main이 직접 소유하는 모달 `BrowserWindow`에서 확인한다. 실제 대상·작업 내용·버전과 해당되는 계정·원격을 main이 구성하고 취소를 기본값으로 둔다. Windows 탐색기는 경로 선택에만 쓴다. 일반 화면·OS 메시지창으로 승인을 대체하지 않는다. 확인 직후에도 같은 소유권·신뢰·대상·버전·유휴 조건을 다시 검사한다.
 

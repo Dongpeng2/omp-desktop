@@ -139,11 +139,45 @@ test.each([
   expectProtected(dir)
 })
 
+test("R10-AC4 v3 작업의 새 보호 기록이 중단 뒤 다시 열리고 원본과 구분된다", () => {
+  const dir = directory()
+  using prior = openDatabase(dir)
+  prior.exec(`${project}
+    INSERT INTO runs(id,sessionId,state,startedAt) VALUES ('r','s','interrupted',1);
+    INSERT INTO checkpoints(id,runId,state,createdAt,sourceRef) VALUES ('c','r','ready',2,'snapshot');
+    DROP TABLE IF EXISTS mutations;
+    DROP TABLE IF EXISTS requests;
+    PRAGMA user_version=3;
+  `)
+  prior.close()
+  using next = openDatabase(dir)
+  expect(readdirSync(dir).some((name) => name.startsWith("desktop-v3-"))).toBe(true)
+  const record = next.prepare(`INSERT INTO mutations(
+    id,sessionId,workspaceId,kind,checkpointId,runId,generation,toolCallId,ordinal,relativePath,
+    rootIdentity,parentIdentity,indexRef,preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
+    VALUES (?, 's','w','ai-write','c','r','g','call',0,'한글.txt','4:1','4:1','index','old','new','{}','stage','held','detached',3)`)
+  record.run("id")
+  expect(() => record.run("duplicate")).toThrow()
+  next.close()
+  using reopened = openDatabase(dir)
+  expect(
+    reopened
+      .prepare(`SELECT m.state, c.sourceRef, m.relativePath, m.preRef, m.expectedRef
+      FROM mutations m JOIN checkpoints c ON c.id=m.checkpointId WHERE m.sessionId='s'`)
+      .get(),
+  ).toEqual({
+    state: "detached",
+    sourceRef: "snapshot",
+    relativePath: "한글.txt",
+    preRef: "old",
+    expectedRef: "new",
+  })
+})
 test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기존 세션을 함께 찾는다", () => {
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
-    DROP TABLE IF EXISTS terminalLeases;
+    DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     PRAGMA user_version=2;
@@ -190,7 +224,7 @@ test("R04-AC6 v3의 기존 초안과 전송 도중 끊긴 입력을 별도로 �
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
-    DROP TABLE IF EXISTS terminalLeases;
+    DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     PRAGMA user_version=3;
     INSERT INTO recovery(sessionId,kind,itemKey,revision,body,updatedAt)
@@ -215,7 +249,7 @@ function versionOne(dir: string) {
   using db = openDatabase(dir)
   db.exec(`${project}
     UPDATE appState SET selectedSessionId='s', cleanExit=0;
-    DROP TABLE IF EXISTS terminalLeases;
+    DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     ALTER TABLE appState DROP COLUMN runtimeIdentity;

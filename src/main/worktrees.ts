@@ -15,10 +15,10 @@ const run = promisify(execFile)
 const windows = process.platform === "win32"
 const executable = windows ? "C:\\Program Files\\Git\\cmd\\git.exe" : "/usr/bin/git"
 
-async function git(cwd: string, ...args: string[]) {
-  const { stdout } = await run(
+export function gitCommand(cwd: string) {
+  return {
     executable,
-    [
+    args: [
       "--no-optional-locks",
       "--no-lazy-fetch",
       "-c",
@@ -31,12 +31,11 @@ async function git(cwd: string, ...args: string[]) {
       "status.submoduleSummary=false",
       "-c",
       "credential.helper=",
-      ...args,
     ],
-    {
+    options: {
       cwd,
-      shell: false,
-      windowsHide: true,
+      shell: false as const,
+      windowsHide: true as const,
       timeout: 30_000,
       maxBuffer: 16 * 1024 * 1024,
       env: {
@@ -51,6 +50,15 @@ async function git(cwd: string, ...args: string[]) {
         LC_ALL: "C",
       },
     },
+  }
+}
+
+async function git(cwd: string, ...args: string[]) {
+  const command = gitCommand(cwd)
+  const { stdout } = await run(
+    command.executable,
+    [...command.args, ...args],
+    command.options,
   ).catch((error: NodeJS.ErrnoException) => {
     throw new DesktopError(error.code === "ENOENT" ? "unsupported" : "io")
   })

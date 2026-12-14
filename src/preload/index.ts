@@ -3,6 +3,7 @@ import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { appApi, type Operation } from "../shared/ipc"
+import { checkpointApi } from "../shared/recovery"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
 import { type TerminalEvent, terminalApi, terminalChannel, terminalEvent } from "../shared/terminal"
@@ -93,6 +94,14 @@ const desktop = {
     check: method(runtimeApi.check),
     install: method(runtimeApi.install),
     catalog: () => call(catalogApi, {}),
+  },
+  checkpoint: {
+    pending: method(checkpointApi.pending),
+    resolve: method(checkpointApi.resolve),
+    list: method(checkpointApi.list),
+    preview: method(checkpointApi.preview),
+    restore: method(checkpointApi.restore),
+    acknowledge: method(checkpointApi.acknowledge),
   },
   session: {
     list: method(sessionApi.list),
