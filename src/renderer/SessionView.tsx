@@ -20,6 +20,7 @@ import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
 import { Composer } from "./Composer"
 import { sessionTitle } from "./SessionList"
+import { type Meter, useMeter } from "./Usage"
 import { useChat } from "./useChat"
 import { explanations, type SessionControls } from "./useSessions"
 import "./project.css"
@@ -231,6 +232,7 @@ export function SessionView({
   mode,
   onPermission,
   connected,
+  onMeter,
   flush,
 }: {
   ko: boolean
@@ -238,10 +240,14 @@ export function SessionView({
   mode: ApprovalMode
   onPermission: (mode: ApprovalMode) => void
   connected: boolean
+  onMeter?: (meter: Meter | undefined) => void
   flush: RefObject<((final?: boolean) => Promise<unknown>) | null>
 }) {
   const { session, workspace, history, generation } = active
-  const { controls, draft, problem } = useChat(active, mode, connected)
+  const [messages, setMessages] = useState(history.messages)
+  const { controls, draft, problem } = useChat(active, mode, connected, (rows) =>
+    setMessages((previous) => previous.concat(rows)),
+  )
   const issue = draft.error ? { action: "draft" as const, code: draft.error } : problem
   const stage =
     issue &&
@@ -255,6 +261,14 @@ export function SessionView({
       discard: ko ? "폐기 미확인" : "Discard unconfirmed",
     }[issue.action]
   const { options, chat } = controls
+  useMeter(
+    active,
+    connected && !!options && !chat.warning,
+    options?.model,
+    options?.thinking,
+    chat.phase,
+    onMeter,
+  )
   const model = options ? undefined : active.model
   const thinking = options ? undefined : active.thinking
   useLayoutEffect(() => {
@@ -263,7 +277,6 @@ export function SessionView({
       flush.current = null
     }
   }, [flush, draft.flush, draft.handoff])
-  const [messages, setMessages] = useState(history.messages)
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
   const [reading, setReading] = useState(false)

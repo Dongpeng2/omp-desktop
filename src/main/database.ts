@@ -194,33 +194,57 @@ const migrations = [
     FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id)
   ) STRICT;
   CREATE UNIQUE INDEX requestRevision ON requests(sessionId, revision) WHERE reason IS NOT 'rejected';`,
-
-  `ALTER TABLE notifications RENAME TO oldNotifications;
-  CREATE TABLE notifications (
-    id TEXT PRIMARY KEY CHECK (octet_length(id)=36 AND id GLOB '${uuidV4}'),
-    sessionId TEXT NOT NULL REFERENCES sessions(id) CHECK (trim(sessionId)<>'' AND instr(sessionId,char(0))=0),
-    runId TEXT NOT NULL CHECK (trim(runId)<>'' AND instr(runId,char(0))=0),
-    kind TEXT NOT NULL,
-    targetKey TEXT UNIQUE CHECK (octet_length(targetKey)=36 AND targetKey GLOB '${uuidV4}'),
-    createdAt INTEGER NOT NULL CHECK (createdAt BETWEEN 0 AND 8640000000000000),
-    readAt INTEGER CHECK (readAt BETWEEN createdAt AND 8640000000000000),
-    CHECK ((kind IN ('approval', 'question') AND targetKey IS NOT NULL)
-        OR (kind IN ('completed', 'error') AND targetKey IS NULL)),
-    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id)
+  `CREATE TABLE mutations (
+    id TEXT PRIMARY KEY,
+    sessionId TEXT REFERENCES sessions(id),
+    workspaceId TEXT NOT NULL REFERENCES workspaces(id),
+    kind TEXT NOT NULL CHECK(kind IN ('ai-write','editor-save','restore','restore-undo')),
+    checkpointId TEXT REFERENCES checkpoints(id),
+    runId TEXT,
+    generation TEXT NOT NULL,
+    toolCallId TEXT,
+    sourceId TEXT,
+    restoreId TEXT REFERENCES restores(id),
+    ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+    relativePath TEXT NOT NULL,
+    rootIdentity TEXT NOT NULL,
+    parentIdentity TEXT NOT NULL,
+    indexRef TEXT NOT NULL,
+    preRef TEXT NOT NULL,
+    expectedRef TEXT NOT NULL,
+    observedRef TEXT,
+    intent TEXT NOT NULL CHECK(json_valid(intent)),
+    stagedName TEXT NOT NULL,
+    detachedName TEXT NOT NULL,
+    stagedIdentity TEXT,
+    state TEXT NOT NULL CHECK(state IN ('pending','ready','prepared','detached','published','completed','cancelled','conflict')),
+    createdAt INTEGER NOT NULL,
+    FOREIGN KEY (sessionId,runId) REFERENCES runs(sessionId,id),
+    CHECK((sessionId IS NULL) = (kind = 'editor-save')),
+    CHECK(kind != 'ai-write' OR (runId IS NOT NULL AND checkpointId IS NOT NULL AND toolCallId IS NOT NULL)),
+    CHECK(kind NOT IN ('restore','restore-undo') OR (restoreId IS NOT NULL AND sourceId IS NOT NULL)),
+    UNIQUE (runId,toolCallId,relativePath),
+    UNIQUE (restoreId,ordinal)
   ) STRICT;
-  CREATE UNIQUE INDEX notificationEvent ON notifications(kind, runId, COALESCE(targetKey,''));
-  CREATE UNIQUE INDEX notificationOutcome ON notifications(runId) WHERE targetKey IS NULL;
-  INSERT INTO notifications(id, sessionId, runId, kind, targetKey, createdAt, readAt)
-    SELECT id, sessionId, runId, kind, targetKey, createdAt, readAt FROM oldNotifications;
-  DROP TABLE oldNotifications;
+  CREATE INDEX mutationHistory ON mutations(workspaceId,relativePath,createdAt);
+  CREATE UNIQUE INDEX pendingMutation ON mutations(rootIdentity,relativePath)
+    WHERE state NOT IN ('completed','cancelled');`,
 
-  CREATE TRIGGER notificationHistory BEFORE UPDATE ON notifications
-  WHEN OLD.id IS NOT NEW.id OR OLD.sessionId IS NOT NEW.sessionId OR OLD.runId IS NOT NEW.runId
-    OR OLD.kind IS NOT NEW.kind OR OLD.targetKey IS NOT NEW.targetKey OR OLD.createdAt IS NOT NEW.createdAt
-    OR (OLD.readAt IS NOT NULL AND OLD.readAt IS NOT NEW.readAt)
-  BEGIN
-    SELECT RAISE(ABORT, 'Notification history is immutable');
-  END;`,
+  `ALTER TABLE usage ADD COLUMN api TEXT;
+   ALTER TABLE usage ADD COLUMN cacheRead INTEGER;
+   ALTER TABLE usage ADD COLUMN cacheWrite INTEGER;
+   ALTER TABLE usage ADD COLUMN outcome TEXT CHECK (outcome IN ('completed', 'aborted', 'error', 'unknown'));
+   ALTER TABLE usage ADD COLUMN costReason TEXT;
+   ALTER TABLE usage ADD COLUMN rowHash TEXT CHECK (rowHash IS NULL OR (
+     length(rowHash)=64 AND rowHash NOT GLOB '*[^0-9a-f]*' AND outcome IS NOT NULL
+     AND costReason IS CASE WHEN cost IS NULL THEN 'unavailable' WHEN currency IS NULL THEN 'currency' END
+   ));
+   CREATE TABLE usageCursor (
+     sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
+     offset INTEGER NOT NULL CHECK (offset BETWEEN 1 AND 9007199254740991),
+     hash TEXT NOT NULL CHECK (length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
+     readAt INTEGER NOT NULL CHECK (readAt BETWEEN 0 AND 8640000000000000)
+   ) STRICT;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

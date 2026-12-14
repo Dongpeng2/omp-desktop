@@ -121,7 +121,8 @@ export function Composer({
   const active = running || phase === "starting" || phase === "stopping" || queue.length > 0
   const stop = ko ? "중단" : "Stop"
   const warning = chat.warning ?? (!connected ? "disconnected" : undefined)
-  const review = !!warning || !options?.models.length || phase === "unknown"
+  const checking = pending && !options && !warning && phase === "idle"
+  const review = !checking && (!!warning || !options?.models.length || phase === "unknown")
   const blocked = pending || readOnly || review
   const locked = blocked || active
   const canRecover = connected && !pending && !readOnly && !active
@@ -404,11 +405,15 @@ export function Composer({
       </div>
       <div className="actions hint composer-hint" id={hint}>
         <span role="status" data-state={phase}>
-          {pending && phase !== "starting" && phase !== "stopping"
+          {checking
             ? ko
-              ? "처리 중"
-              : "Working"
-            : status}
+              ? "연결과 모델 확인 중…"
+              : "Checking connection and model…"
+            : pending && (phase === "idle" || phase === "running")
+              ? ko
+                ? "처리 중"
+                : "Working"
+              : status}
         </span>
         <span>
           {ko

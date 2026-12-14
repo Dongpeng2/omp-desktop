@@ -1,0 +1,100 @@
+.statusbar .usage-status {
+  margin-left: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  font-variant-numeric: tabular-nums;
+}
+.usage-status span:last-child {
+  display: none;
+}
+@media (max-width: 900px) {
+  .usage-status span:first-of-type {
+    display: none;
+  }
+  .usage-status span:last-child {
+    display: inline;
+  }
+}
+.usage[open] {
+  width: min(740px, 94vw);
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+}
+.usage header {
+  padding: 8px 12px 8px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.usage h2 {
+  margin-right: auto;
+  font-weight: 600;
+}
+.usage-content {
+  overflow: auto;
+  padding: 16px 20px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-variant-numeric: tabular-nums;
+}
+.usage h3 {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.usage h3:not(:first-child) {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.usage p + p {
+  margin-top: 4px;
+}
+.usage-tabs {
+  gap: 4px;
+  font-size: var(--meta);
+  margin-bottom: 6px;
+}
+.usage-tabs button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selected);
+}
+.usage table {
+  width: 100%;
+  table-layout: fixed;
+  text-align: right;
+  font-size: var(--meta);
+  margin-bottom: 10px;
+}
+.usage th,
+.usage td {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 400;
+}
+.usage th:first-child {
+  width: 26%;
+  text-align: start;
+  padding-left: 0;
+}
+.usage th:nth-child(4) {
+  width: 19%;
+}
+.usage thead {
+  color: var(--muted);
+}
+.usage tbody tr:first-child > * {
+  font-weight: 600;
+}
+.usage summary {
+  cursor: pointer;
+  padding-block: 6px;
+  color: var(--warning);
+}
+@media (max-width: 740px) {
+  .usage-content {
+    padding: 12px;
+  }
+  .usage header {
+    padding-left: 12px;
+  }
+}
