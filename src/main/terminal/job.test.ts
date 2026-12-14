@@ -283,6 +283,11 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
            });
          }
          static int Main(string[] args) {
+           // .NET Framework의 ProcessManager가 켜는 SeDebugPrivilege를 시험 부모와 대기자에서만 끈다.
+           try { Process.LeaveDebugMode(); }
+           catch (System.ComponentModel.Win32Exception e) {
+             if (e.NativeErrorCode != 1300) throw; // ERROR_NOT_ALL_ASSIGNED: 권한 자체가 없음
+           }
            Process self = Process.GetCurrentProcess();
            if (args.Length == 1) {
              string sid = WindowsIdentity.GetCurrent().User.Value;

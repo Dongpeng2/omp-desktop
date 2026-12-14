@@ -1,35 +1,32 @@
 import { execFileSync } from "node:child_process"
+import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 // The private GUI-subsystem probe never opens a window or reads the document.
-const probe = `
-#include <windows.h>
-#include <stdio.h>
-#include <wchar.h>
-int wmain(int argc, wchar_t **argv) {
-  wchar_t cwd[32768];
-  if (!GetCurrentDirectoryW(32768, cwd)) return 1;
-  FILE *out = _wfopen(L"REPORT", L"wb");
-  if (!out) return 1;
-  for (int i = 0; i < argc; ++i) fwrite(argv[i], sizeof(wchar_t), wcslen(argv[i])+1, out);
-  fwrite(cwd, sizeof(wchar_t), wcslen(cwd)+1, out);
-  const wchar_t *keys[] = {L"PATH", L"SystemRoot", L"APPDATA", L"OMP_TEST_CANARY", L"NODE_OPTIONS", L"NODE_V8_COVERAGE"};
-  for (size_t i = 0; i < sizeof(keys)/sizeof(*keys); ++i) {
-    wchar_t *s = _wgetenv(keys[i]);
-    if (!s) s = L"";
-    fwrite(s, sizeof(wchar_t), wcslen(s)+1, out);
+const probe = String.raw`
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+class Editor {
+  static void Main() {
+    var fields = new List<string>(Environment.GetCommandLineArgs()) { Environment.CurrentDirectory };
+    foreach (string key in new[] { "PATH", "SystemRoot", "APPDATA", "OMP_TEST_CANARY", "NODE_OPTIONS", "NODE_V8_COVERAGE" })
+      fields.Add(Environment.GetEnvironmentVariable(key));
+    File.WriteAllBytes(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "argv.bin"),
+      Encoding.Unicode.GetBytes(string.Join("\0", fields) + "\0"));
   }
-  return fclose(out);
 }`
 
 export function editorProbe(dir: string) {
   const exe = join(dir, "Local Editor.exe")
   const report = join(dir, "argv.bin")
-  execFileSync("gcc", ["-municode", "-mwindows", "-x", "c", "-", "-o", exe], {
-    cwd: dir,
-    input: probe.replace('"REPORT"', () => JSON.stringify(report)),
-    windowsHide: true,
-    timeout: 5000,
-  })
+  const SystemRoot = String(process.env.SystemRoot)
+  writeFileSync(join(dir, "Editor.cs"), probe)
+  execFileSync(
+    join(SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+    ["/nologo", "/noconfig", "/target:winexe", "/platform:x64", `/out:${exe}`, "Editor.cs"],
+    { cwd: dir, env: { SystemRoot, TEMP: dir, TMP: dir }, windowsHide: true, timeout: 10_000 },
+  )
   return { exe, report }
 }

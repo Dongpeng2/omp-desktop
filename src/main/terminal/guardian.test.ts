@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { linkSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { linkSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest"
@@ -13,7 +13,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
   let env: NodeJS.ProcessEnv
 
   beforeAll(() => {
-    root = mkdtempSync(join(tmpdir(), "탭 소유-"))
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), "탭 소유-")))
     env = { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root }
     const output = join(root, "native")
     helper = {
