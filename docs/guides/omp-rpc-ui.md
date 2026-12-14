@@ -57,6 +57,11 @@
 - **T11·T06 설정**: 인증 없는 격리 환경에서 `get_login_providers`로 104개 ID를 받았고 실제 사용 가능한 로컬 모델 목록은 별도였다. `omp config path`는 에이전트 디렉터리다. 그 아래 `models.yml` 변경 후 재시작하고 `get_available_models`와 실제 요청으로 추가·수정·삭제를 확인했다. `omp config set modelRoles` 후 `get_model_picker` 및 각 `--model @역할`의 실제 요청에서 다섯 매핑을 확인했다. 동명의 전역·프로젝트 `agents/*.md`는 프로젝트가 우선하며 잘못된 프로젝트 정의는 전역으로 대체됐다. 전체 `get_state`·설정에는 경로·주소 등이 있으므로 그대로 내보내지 않는다. [모델](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/models.md)
 - **T12 확장**: `omp skill list --json`과 `get_available_commands`를 대조했다. 프로젝트 Skill을 삭제한 직후 이전 명령은 전역 동명 Skill로 실행됐고, 둘 다 없으면 일반 프롬프트로 전달됐다. 범위·실경로·내용을 다시 확인한다. 루프백 MCP 등록 후 `/mcp test`는 새 주소에 연결됐으나, 비활성화·`/mcp reload` 후에도 기존 세션은 이전 도구를 호출했다. 재시작 후에야 제거됐다. `.omp/AGENTS.md`가 루트 `AGENTS.md`보다 우선했고 `/init`은 생성 지시일 뿐 기존 내용 보존을 보장하지 않았다. [RPC 처리](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/modes/rpc/rpc-mode.ts) · [Skills](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/skills.md) · [MCP](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/mcp-config.md)
 
+### 공식 확장으로 확인한 대안
+
+- **Plan·Todo**: `--extension`의 `registerCommand`, `setActiveTools`, `tool_call`, 계획 제안 도구로 별도 OMP 모드를 시험했다. 생성·수정 후 16단계 전체와 식별자·버전·해시를 대조했다. 거절·취소·이전 응답은 전환하지 않았고 최신 승인 뒤만 도구가 복귀했다. 기준본 미확보 시 쓰기가 차단됐고, 확보한 뒤에도 별도의 일회 승인과 다음 호출의 재승인을 확인했다. `abort`만으로는 대기 승인이 만료되지 않았다. `new_session` 후 확장 내부 상태도 남으므로 전환 시 초기화가 필요하다. 호스트 직접 명령은 우회할 수 있어 앱의 허용 목록이 필수다. `set_todos` 후 추가·재개·완료·포기를 실제 이벤트와 대조했다. 내장 Plan 전환이나 Desktop 인수의 근거는 아니다.
+- **미리보기**: 기본 브라우저의 `app`은 CDP 탐색 주소를 요구했고 `target` 선택은 접근 제한이 아니었다. 격리한 두 `WebContentsView`에서 [공식 도구 확장](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/extensions.md)이 요청한 조작을 허용된 뷰의 디버거에만 전달했다. A만 이동·클릭·한글 입력이 반영되고 B는 불변이었다. 허용 전·해제 뒤·전환 뒤 요청, 대상 변조와 응답 재사용은 거부됐다. OMP 내장 브라우저를 같은 뷰에 연결한 시험은 아니다.
+
 ## 미검증 범위
 
 - `get_login_providers` 조회는 성공했지만 실제 로그인·로그아웃, 기존 계정·세션 이전은 시험하지 않았다.

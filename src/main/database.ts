@@ -1,0 +1,296 @@
+import {
+  closeSync,
+  copyFileSync,
+  linkSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+} from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { isDeepStrictEqual } from "node:util"
+
+const migrations = [
+  `CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    rootKey TEXT NOT NULL,
+    displayPath TEXT NOT NULL,
+    name TEXT NOT NULL,
+    trustedIdentity TEXT,
+    approvalMode TEXT NOT NULL DEFAULT 'always-ask'
+      CHECK (approvalMode IN ('always-ask', 'always-ask-cached', 'write', 'yolo')),
+    sortOrder INTEGER NOT NULL,
+    retiredAt INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX activeProject ON projects(rootKey) WHERE retiredAt IS NULL;
+
+  CREATE TABLE workspaces (
+    id TEXT PRIMARY KEY,
+    projectId TEXT NOT NULL REFERENCES projects(id),
+    kind TEXT NOT NULL CHECK (kind IN ('local', 'worktree')),
+    rootKey TEXT NOT NULL,
+    displayPath TEXT NOT NULL,
+    repoKey TEXT,
+    identity TEXT NOT NULL,
+    retiredAt INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX activeWorkspace ON workspaces(rootKey) WHERE retiredAt IS NULL;
+  CREATE UNIQUE INDEX activeLocal ON workspaces(projectId) WHERE kind='local' AND retiredAt IS NULL;
+
+  CREATE TABLE terminalShortcuts (
+    id TEXT PRIMARY KEY,
+    workspaceId TEXT NOT NULL REFERENCES workspaces(id),
+    title TEXT NOT NULL,
+    command TEXT NOT NULL,
+    revision INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    workspaceId TEXT NOT NULL REFERENCES workspaces(id)
+  ) STRICT;
+  CREATE INDEX workspaceSessions ON sessions(workspaceId);
+
+  CREATE TABLE sessionIndex (
+    sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
+    storeKey TEXT NOT NULL,
+    ompSessionId TEXT NOT NULL,
+    title TEXT NOT NULL,
+    pinned INTEGER NOT NULL CHECK (pinned IN (0, 1)),
+    sortOrder INTEGER NOT NULL,
+    archivedAt INTEGER,
+    deletedAt INTEGER,
+    lastOpenedAt INTEGER NOT NULL,
+    UNIQUE (storeKey, ompSessionId)
+  ) STRICT;
+  CREATE INDEX recentSessions ON sessionIndex(deletedAt, archivedAt, lastOpenedAt DESC);
+
+  CREATE TABLE githubBindings (
+    projectId TEXT NOT NULL REFERENCES projects(id),
+    host TEXT NOT NULL,
+    accountKey TEXT NOT NULL,
+    login TEXT NOT NULL,
+    remoteName TEXT NOT NULL,
+    repositoryKey TEXT NOT NULL,
+    PRIMARY KEY (projectId, remoteName)
+  ) STRICT;
+
+  CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    sessionId TEXT NOT NULL REFERENCES sessions(id),
+    state TEXT NOT NULL,
+    startedAt INTEGER NOT NULL,
+    endedAt INTEGER,
+    stopReason TEXT,
+    UNIQUE (sessionId, id)
+  ) STRICT;
+
+  CREATE TABLE recovery (
+    sessionId TEXT NOT NULL REFERENCES sessions(id),
+    kind TEXT NOT NULL CHECK (kind IN ('composer', 'editor')),
+    itemKey TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    baseHash TEXT,
+    body TEXT NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    PRIMARY KEY (sessionId, kind, itemKey)
+  ) STRICT;
+
+  CREATE TABLE checkpoints (
+    id TEXT PRIMARY KEY,
+    runId TEXT NOT NULL REFERENCES runs(id),
+    state TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    sourceRef TEXT
+  ) STRICT;
+
+  CREATE TABLE changes (
+    checkpointId TEXT NOT NULL REFERENCES checkpoints(id),
+    relativePath TEXT NOT NULL,
+    beforeRef TEXT NOT NULL,
+    afterRef TEXT,
+    indexBefore TEXT NOT NULL,
+    indexAfter TEXT,
+    attribution TEXT NOT NULL,
+    PRIMARY KEY (checkpointId, relativePath)
+  ) STRICT;
+
+  CREATE TABLE restores (
+    id TEXT PRIMARY KEY,
+    checkpointId TEXT NOT NULL REFERENCES checkpoints(id),
+    state TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE restoreItems (
+    restoreId TEXT NOT NULL REFERENCES restores(id),
+    relativePath TEXT NOT NULL,
+    preRef TEXT NOT NULL,
+    preHash TEXT NOT NULL,
+    expectedHash TEXT NOT NULL,
+    state TEXT NOT NULL,
+    PRIMARY KEY (restoreId, relativePath)
+  ) STRICT;
+
+  CREATE TABLE usage (
+    sessionId TEXT NOT NULL REFERENCES sessions(id),
+    sourceKey TEXT NOT NULL,
+    provider TEXT,
+    model TEXT,
+    measuredAt INTEGER NOT NULL,
+    inputTokens INTEGER,
+    outputTokens INTEGER,
+    cost REAL,
+    currency TEXT,
+    PRIMARY KEY (sessionId, sourceKey)
+  ) STRICT;
+
+  CREATE TABLE notifications (
+    id TEXT PRIMARY KEY,
+    sessionId TEXT NOT NULL REFERENCES sessions(id),
+    runId TEXT,
+    kind TEXT NOT NULL,
+    targetKey TEXT,
+    createdAt INTEGER NOT NULL,
+    readAt INTEGER,
+    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id)
+  ) STRICT;
+
+  CREATE TABLE appState (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    cleanExit INTEGER NOT NULL CHECK (cleanExit IN (0, 1)),
+    selectedSessionId TEXT REFERENCES sessions(id),
+    openItems TEXT NOT NULL CHECK (json_valid(openItems))
+  ) STRICT;
+  INSERT INTO appState(id, cleanExit, openItems) VALUES(1, 1, '[]');`,
+
+  `ALTER TABLE projects ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0);
+   ALTER TABLE sessionIndex ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0);
+   ALTER TABLE appState ADD COLUMN selectedProjectId TEXT REFERENCES projects(id);
+   ALTER TABLE appState ADD COLUMN runtimePath TEXT;
+   ALTER TABLE appState ADD COLUMN runtimeIdentity TEXT;`,
+]
+
+export function transaction<T>(db: DatabaseSync, body: () => T): T {
+  db.exec("BEGIN IMMEDIATE")
+  try {
+    const result = body()
+    db.exec("COMMIT")
+    return result
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK")
+    throw error
+  }
+}
+
+function checkData(db: DatabaseSync) {
+  if (
+    db.prepare("PRAGMA integrity_check(1)").get()?.integrity_check !== "ok" ||
+    db.prepare("PRAGMA foreign_key_check").get() ||
+    !db.prepare("SELECT 1 FROM appState WHERE id=1").get()
+  ) {
+    throw new Error("Invalid database contents")
+  }
+}
+
+function validate(db: DatabaseSync) {
+  const version = db.prepare("PRAGMA user_version").get()?.user_version
+  if (typeof version !== "number" || version < 1 || version > migrations.length) {
+    throw new Error("Unsupported database version")
+  }
+
+  // 무결성 검사만으로는 사라진 제약이나 추가된 트리거를 판별할 수 없다.
+  using model = new DatabaseSync(":memory:")
+  for (const step of migrations.slice(0, version)) model.exec(step)
+  const schema = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
+  if (!isDeepStrictEqual(db.prepare(schema).all(), model.prepare(schema).all())) {
+    throw new Error("Unknown database schema")
+  }
+  checkData(db)
+  return version
+}
+
+function migrate(db: DatabaseSync, version: number) {
+  for (const step of migrations.slice(version)) db.exec(step)
+  checkData(db)
+  db.exec(`PRAGMA user_version=${migrations.length}`)
+}
+
+function backup(userData: string, file: string, version: number) {
+  // 쓰기 연결이 BEGIN IMMEDIATE로 다른 쓰기를 막은 동안 별도 읽기 연결로 보존한다.
+  using source = new DatabaseSync(file, { readOnly: true })
+  const dir = mkdtempSync(join(userData, `desktop-v${version}-`))
+  const target = join(dir, "desktop.sqlite")
+  try {
+    source.prepare("VACUUM INTO ?").run(target)
+    using copy = new DatabaseSync(target, { readOnly: true })
+    if (validate(copy) !== version) throw new Error("Database backup mismatch")
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true })
+    throw error
+  }
+}
+
+function createDatabase(userData: string, file: string) {
+  const stage = mkdtempSync(join(userData, "desktop-new-"))
+  const candidate = join(stage, "desktop.sqlite")
+  try {
+    using db = new DatabaseSync(candidate)
+    transaction(db, () => migrate(db, 0))
+    db.close()
+    // 완성된 파일만 게시하고, 그 사이 생긴 원본은 절대 교체하지 않는다.
+    linkSync(candidate, file)
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
+}
+
+export function openDatabase(userData: string): DatabaseSync {
+  const file = join(userData, "desktop.sqlite")
+  const current = lstatSync(file, { throwIfNoEntry: false })
+  const journal = lstatSync(`${file}-journal`, { throwIfNoEntry: false })
+  const wal = lstatSync(`${file}-wal`, { throwIfNoEntry: false })
+  const shared = lstatSync(`${file}-shm`, { throwIfNoEntry: false })
+  if ([current, journal, wal, shared].some((entry) => entry && !entry.isFile())) {
+    throw new Error("Invalid database file")
+  }
+
+  if (!current) {
+    if (journal || wal || shared) throw new Error("Missing database with pending recovery")
+    createDatabase(userData, file)
+  } else if (wal || shared) {
+    // 쓰기 연결은 닫기만 해도 WAL을 원본에 반영하므로 먼저 읽기 전용으로 검사한다.
+    using reader = new DatabaseSync(file, { readOnly: true })
+    validate(reader)
+  } else if (journal) {
+    // 중단된 트랜잭션은 읽기 전용으로 복구할 수 없으므로 사본에서 먼저 확인한다.
+    const stage = mkdtempSync(join(userData, "desktop-recovery-"))
+    const copy = join(stage, "desktop.sqlite")
+    try {
+      copyFileSync(file, copy)
+      copyFileSync(`${file}-journal`, `${copy}-journal`)
+      using recovered = new DatabaseSync(copy)
+      validate(recovered)
+    } finally {
+      rmSync(stage, { recursive: true, force: true })
+    }
+  }
+
+  // SQLite는 쓰기 권한이 없어도 읽기 전용으로 열고 BEGIN IMMEDIATE에 성공할 수 있다.
+  closeSync(openSync(file, "r+"))
+  const db = new DatabaseSync(file, { enableForeignKeyConstraints: true })
+  try {
+    db.exec("PRAGMA trusted_schema=OFF")
+    transaction(db, () => {
+      const version = validate(db)
+      if (version < migrations.length) {
+        backup(userData, file, version)
+        migrate(db, version)
+      }
+    })
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}

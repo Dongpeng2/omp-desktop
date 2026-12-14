@@ -21,6 +21,8 @@ R01–R03, R07–R10, R14–R15, R17의 저장 기준이다. 앱 데이터는 Wi
 | `notifications` | `id, sessionId, runId?, kind, targetKey?, createdAt, readAt?` — 내용을 복제하지 않고 상태와 이동 대상을 보관한다. 만료된 승인 요청은 실행할 수 없다. |
 | `appState` | 단일 행 `cleanExit, selectedSessionId?, openItems` — 열어 둔 탭·파일 식별자만 저장한다. PID나 활성 권한을 복원하지 않는다. |
 
+Windows 저장 세부 사항: `projects`, `sessionIndex`는 각각 변경 검사용 `revision`을 가진다. `workspaces.displayPath`는 해당 작업 위치의 실제 경로다. `appState`는 `id=1`인 단일 행이며 프로젝트만 선택한 경우를 위한 `selectedProjectId?`와 마지막으로 연결을 확인한 `runtimePath?`, `runtimeIdentity?`를 포함한다. 설치본 식별 정보는 재검증 대조용이지 실행 권한이 아니다. 설정 백업·진단으로 내보내지 않는다.
+
 세션 색인은 앱에서 생성·열기에 성공한 항목만 대상으로 한다. 이름 변경은 OMP 결과와 대조한다. 보관·삭제는 목록 상태 변경이며 삭제 표시 후에도 원본이 있으면 복원할 수 있다. 원본이 없으면 연결 실패를 표시한다. **영구 삭제는 실행 중인 작업과 미저장 자료를 먼저 처리하고 별도 확인 후 `sessionIndex` 행만 제거**한다. 검색·복원·알림 이동에서 제외하고 OMP 원본·작업 폴더·체크포인트는 연쇄 삭제하지 않는다.
 
 ## JSON과 민감 정보 (R01, R15, R17)

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { type BrowserWindow, ipcMain } from "electron"
-import type { ErrorCode, Operation } from "../shared/ipc"
+import { type ErrorCode, errorCode, type Operation } from "../shared/ipc"
 
 export class DesktopError extends Error {
   constructor(readonly code: ErrorCode) {
@@ -8,7 +8,15 @@ export class DesktopError extends Error {
   }
 }
 
-export function bindWindow(win: BrowserWindow, url: string) {
+export function bindWindow(
+  win: BrowserWindow,
+  url: string,
+  record: (code: ErrorCode, channel: string) => void,
+) {
+  const channels: string[] = []
+  win.once("closed", () => {
+    for (const channel of channels) ipcMain.removeHandler(channel)
+  })
   return function handle<I, O>(op: Operation<I, O>, run: (input: I) => O | Promise<O>) {
     ipcMain.handle(op.channel, async (event, input: unknown) => {
       const request = op.request.safeParse(input)
@@ -27,7 +35,11 @@ export function bindWindow(win: BrowserWindow, url: string) {
         const data = await run(request.data.input)
         return op.response.parse({ requestId, ok: true, data })
       } catch (error) {
-        const code = error instanceof DesktopError ? error.code : "io"
+        const code =
+          error instanceof Error && "code" in error
+            ? (errorCode.safeParse(error.code).data ?? "io")
+            : "io"
+        if (code !== "cancelled") record(code, op.channel)
         return {
           requestId,
           ok: false,
@@ -39,6 +51,6 @@ export function bindWindow(win: BrowserWindow, url: string) {
         }
       }
     })
-    win.once("closed", () => ipcMain.removeHandler(op.channel))
+    channels.push(op.channel)
   }
 }

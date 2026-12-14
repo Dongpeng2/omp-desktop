@@ -259,6 +259,13 @@ dialog {
   box-shadow: 0 20px 80px #0003;
   overflow: auto;
 }
+.settings {
+  width: min(660px, 94vw);
+}
+.settings button[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--accent);
+}
 dialog::backdrop {
   background: #0005;
 }

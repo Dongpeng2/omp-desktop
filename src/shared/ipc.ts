@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { settingsSchema } from "./settings"
 
-const errorCode = z.enum([
+export const errorCode = z.enum([
   "invalid",
   "denied",
   "notFound",
@@ -49,6 +49,11 @@ export function operation<I, O>(
 const revision = z.int().nonnegative()
 const preferences = z.strictObject({ revision, settings: settingsSchema, readOnly: z.boolean() })
 export const appApi = {
+  settingsTransfer: operation(
+    "app:settingsTransfer",
+    z.strictObject({ action: z.enum(["import", "export"]), revision }),
+    preferences.extend({ applied: z.boolean(), changes: z.array(settingsSchema.keyof()) }),
+  ),
   snapshot: operation("app:snapshot", z.strictObject({}), preferences),
   preferences: operation(
     "app:preferences",
