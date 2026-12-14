@@ -3,6 +3,7 @@ import { lstatSync } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { basename, dirname, join, parse, resolve } from "node:path"
 import { z } from "zod"
+import { DesktopError } from "../ipc"
 import { inspectRoot, within } from "../paths"
 import { maxReassembledFrameBytes } from "./frames"
 import { type Rpc, RpcError } from "./rpc"
@@ -59,11 +60,13 @@ export function parseRow(data: Uint8Array | string): unknown {
 }
 
 // 현재 형식은 고정 길이 256바이트의 제목 슬롯과 v3 헤더로 시작한다.
-async function readTitle(handle: FileHandle, id: string, cwd: string) {
+async function readTitle(handle: FileHandle, id: string, cwd: string, guard?: () => void) {
   let prefix = Buffer.allocUnsafe(16384)
   let offset = 0
   for (;;) {
-    const { bytesRead } = await handle.read(prefix, offset, prefix.length - offset)
+    guard?.()
+    const { bytesRead } = await handle.read(prefix, offset, prefix.length - offset, offset)
+    guard?.()
     check(bytesRead)
     const end = offset + bytesRead
     const lf = prefix.subarray(0, end).indexOf(10, Math.max(256, offset))
@@ -110,6 +113,7 @@ async function readLines(
   handle: FileHandle,
   size: number,
   visit: (bytes: Buffer, at: number) => void,
+  guard?: () => void,
 ) {
   let buffer = Buffer.allocUnsafe(Math.min(64 * 1024, size))
   let used = 0
@@ -121,7 +125,9 @@ async function readLines(
       buffer.copy(larger)
       buffer = larger
     }
+    guard?.()
     const { bytesRead } = await handle.read(buffer, used, buffer.length - used, position)
+    guard?.()
     check(bytesRead && position + bytesRead <= size)
     const data = buffer.subarray(0, used + bytesRead)
     let start = 0
@@ -162,6 +168,11 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 type Entry = (row: Record<string, unknown>, appended: boolean, linear: boolean) => void
+// 제목을 제외한 헤더와 각 엔트리. bytes는 다음 읽기에서 재사용한다.
+type Raw = {
+  check: () => void
+  visit: (bytes: Buffer, at: number, row?: Record<string, unknown>) => void
+}
 
 // 같은 파일 핸들에서 원본과 이전 경계까지의 해시를 함께 확인한다.
 export async function journal(
@@ -170,6 +181,7 @@ export async function journal(
   storeKey: string,
   offset?: number,
   visit?: Entry,
+  raw?: Raw,
 ) {
   if (size > maxReassembledFrameBytes) throw new RpcError("unsupported")
   const hash = createHash("sha256").update(storeKey).update("\0")
@@ -178,13 +190,15 @@ export async function journal(
   const entries = new Set<string>()
   let line = 0,
     last: string | null = null
-  await readLines(handle, Number(size), (bytes, at) => {
+  const inspect = (bytes: Buffer, at: number) => {
+    raw?.check()
     if (at < length) {
       check(at + bytes.length <= length)
       hash.update(bytes)
     }
     if (++line <= 2) {
       check(at < length)
+      if (line === 2) raw?.visit(bytes, at)
       return
     }
     const row = parseRow(bytes)
@@ -211,9 +225,11 @@ export async function journal(
         throw new RpcError("unsupported")
     }
     visit?.(row, at >= length, row.parentId === last)
+    raw?.visit(bytes, at, row)
     entries.add(row.id)
     last = row.id
-  })
+  }
+  await readLines(handle, Number(size), inspect, raw?.check)
   check(line >= 2)
   return { offset: length, hash: hash.digest("hex") }
 }
@@ -227,6 +243,7 @@ async function original(
   parent: string,
   expected?: string,
   inspect?: Inspect,
+  guard?: () => void,
 ) {
   check(store(file, id) === parent)
   const before = metadata(file)
@@ -237,9 +254,12 @@ async function original(
   const folder = dirname(file)
   check(within(folder, basename(file)) === file)
   try {
+    guard?.()
     const handle = await open(file, "r")
     try {
+      guard?.()
       const stat = await handle.stat({ bigint: true })
+      guard?.()
       check(
         stat.isFile() &&
           stat.ino &&
@@ -247,8 +267,12 @@ async function original(
           before.dev === stat.dev &&
           before.ino === stat.ino,
       )
-      const title = await readTitle(handle, id, cwd)
-      if (inspect) await inspect(handle, stat.size)
+      const title = await readTitle(handle, id, cwd, guard)
+      guard?.()
+      if (inspect) {
+        await inspect(handle, stat.size)
+        guard?.()
+      }
       check(store(file, id) === parent)
       const actual = metadata(file)
       check(actual && actual.dev === stat.dev && actual.ino === stat.ino && actual.nlink === 1n)
@@ -258,20 +282,28 @@ async function original(
             actual.mtimeNs === stat.mtimeNs &&
             actual.ctimeNs === stat.ctimeNs,
         )
+      guard?.()
       return { storeKey, ompSessionId: id, title }
     } finally {
       await handle.close()
     }
   } catch (error) {
-    if (error instanceof RpcError) throw error
+    if (error instanceof RpcError || (guard && error instanceof DesktopError)) throw error
     throw new RpcError("io")
   }
 }
 
-export async function readOriginal(saved: Original, cwd: string, agent: string, inspect: Inspect) {
+export async function readOriginal(
+  saved: Original,
+  cwd: string,
+  agent: string,
+  inspect: Inspect,
+  guard?: () => void,
+) {
   const target = locator.safeParse(parseRow(saved.storeKey)).data
   check(target)
   requireLocation(target.file, agent)
+  guard?.()
   const actual = await original(
     target.file,
     saved.ompSessionId,
@@ -279,7 +311,9 @@ export async function readOriginal(saved: Original, cwd: string, agent: string, 
     target.parent,
     saved.storeKey,
     inspect,
+    guard,
   )
+  guard?.()
   check(actual.title === saved.title)
 }
 
