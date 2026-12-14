@@ -44,6 +44,19 @@ test("T10 private runner document-only diagnostic of native preconditions", asyn
           "if (!ok) throw new Failure(code + method + line);",
         ),
     )
+    const metadata = join(source, "Metadata.cs")
+    writeFileSync(
+      metadata,
+      readFileSync(metadata, "utf8")
+        .replace(
+          "InheritedAcl(byte[] bytes)",
+          "InheritedAcl(byte[] bytes, [System.Runtime.CompilerServices.CallerMemberName] string caller = null)",
+        )
+        .replace(
+          'foreach (GenericAce ace in acl) Require(ace.IsInherited, "unsupported");',
+          'Console.Error.Write(caller + ":" + (int)security.ControlFlags + ":");\n        foreach(GenericAce ace in acl) Console.Error.Write((int)ace.AceFlags+"."+ace.AceType+"."+((KnownAce)ace).SecurityIdentifier.IsWellKnown(WellKnownSidType.CreatorOwnerSid)+" ");\n        foreach (GenericAce ace in acl) Require(ace.IsInherited, "unsupported");',
+        ),
+    )
     const out = join(base, "helper"),
       data = join(base, "data"),
       staging = join(data, "checkpoint-staging"),
@@ -63,28 +76,12 @@ test("T10 private runner document-only diagnostic of native preconditions", asyn
       digest = hash("sha256", "x"),
       from = join(staging, `${digest}.${id}.tmp`)
     writeFileSync(from, "x", { flag: "wx" })
-    const ps = `$me=[Security.Principal.WindowsIdentity]::GetCurrent();foreach($target in @($env:ROOT,$env:DIR,$env:FILE)){$acl=Get-Acl -LiteralPath $target; $meOwner=$acl.GetOwner([Security.Principal.SecurityIdentifier]) -eq $me.Owner; $inherit=$acl.AreAccessRulesProtected; $flags=($acl.Access|ForEach-Object {($_.AccessControlType.ToString()+'-'+[int]$_.InheritanceFlags+'-'+[int]$_.PropagationFlags+'-'+$_.IsInherited+'-'+$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).IsWellKnown([Security.Principal.WellKnownSidType]::CreatorOwnerSid))}) -join ','; Write-Output ('Owner='+$meOwner+' Protected='+$inherit+' Permissions='+$flags)}`
-    const acls = execFileSync(
-      join(
-        process.env.SystemRoot as string,
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe",
-      ),
-      ["-NonInteractive", "-NoProfile", "-Command", ps],
-      {
-        windowsHide: true,
-        encoding: "utf8",
-        env: { ...process.env, ROOT: data, DIR: objects, FILE: from },
-      },
-    )
-    console.log("PROBE:policy", acls.replaceAll(/\r?\n/g, " / "))
     const child = spawn(join(out, "mutation.exe"), [], {
       windowsHide: true,
       env: { SystemRoot: process.env.SystemRoot },
       timeout: 5000,
     })
+    child.stderr.on("data", (bytes) => console.log("PROBE:acl", String(bytes)))
     const closed = once(child, "close")
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
     child.stdin.write(
