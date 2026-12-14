@@ -118,6 +118,13 @@ export class NotificationStore {
     }
   }
 
+  unread() {
+    const row = this.db
+      .prepare("SELECT count(*) AS unread FROM notifications WHERE readAt IS NULL")
+      .get()
+    return z.int().parse(row?.unread)
+  }
+
   inbox(cursor?: string, limit = 50) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new DesktopError("invalid")
     let boundary: [number, string] | [] = []
@@ -135,12 +142,9 @@ export class NotificationStore {
     const more = rows.length > limit
     if (more) rows.pop()
     const items = rows.map((row) => item.parse(row))
-    const count = this.db
-      .prepare("SELECT count(*) AS unread FROM notifications WHERE readAt IS NULL")
-      .get()
     return {
       items,
-      unread: z.int().parse(count?.unread),
+      unread: this.unread(),
       nextCursor: more ? items.at(-1)?.id : undefined,
     }
   }

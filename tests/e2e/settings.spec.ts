@@ -2,6 +2,43 @@ import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { expect, test } from "./desktop"
 
+test("R07-AC3 알림 검색과 소리 설정은 작은 창에서 키보드로 조작하고 다시 열어도 유지된다", async ({
+  launch,
+}, info) => {
+  const app = await launch("en", {}, 1.5)
+  const page = await app.firstWindow()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  const panel = page.getByRole("dialog", { name: "Settings" })
+  await expect(panel).toBeVisible()
+  await page.screenshot({ path: info.outputPath("general-notifications.png") })
+  const search = panel.getByRole("searchbox")
+  await search.fill("sound")
+  await search.press("Enter")
+  const desktop = panel.getByRole("checkbox", { name: "Desktop notifications" })
+  const sound = panel.getByRole("checkbox", { name: "Notification sound" })
+  await expect(desktop).toBeChecked()
+  await sound.focus()
+  await expect(sound).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press("Space")
+  await expect(sound).toBeChecked()
+  await desktop.focus()
+  await page.keyboard.press("Space")
+  await expect(sound).toBeDisabled()
+  await search.clear()
+  await panel.getByRole("combobox", { name: "Theme" }).selectOption("dark")
+  await panel.getByRole("combobox", { name: "Language" }).selectOption("ko")
+  const ko = page.getByRole("dialog", { name: "설정", exact: true })
+  await ko.getByRole("checkbox", { name: "데스크톱 알림" }).focus()
+  await page.screenshot({ path: info.outputPath("muted-notifications.png") })
+  await page.keyboard.press("Escape")
+  const restored = await (await launch("en", {}, 1.5)).firstWindow()
+  await restored.getByRole("button", { name: "설정", exact: true }).click()
+  await expect(restored.getByRole("checkbox", { name: "데스크톱 알림" })).not.toBeChecked()
+  await expect(restored.getByRole("checkbox", { name: "알림 소리" })).toBeDisabled()
+  await restored.getByRole("checkbox", { name: "데스크톱 알림" }).check()
+  await expect(restored.getByRole("checkbox", { name: "알림 소리" })).toBeChecked()
+})
 test("R01-AC5 설정을 검색하고 Enter로 연다", async ({ launch }) => {
   const page = await (await launch()).firstWindow()
   await page.getByRole("button", { name: "검색", exact: true }).click()

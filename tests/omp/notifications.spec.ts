@@ -15,6 +15,42 @@ test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에
   const bell = page.getByRole("button", { name: /^알림함/ })
   const inbox = page.getByRole("dialog", { name: "알림함", exact: true })
   const question = page.getByRole("dialog", { name: "OMP 질문" })
+  // 실제 Tray가 받은 문구와 메뉴 명령만 관측한다. 시험 PC의 Windows 알림은 사용하지 않는다.
+  const tray = await app.evaluateHandle(({ Tray }) => {
+    const setter = Tray.prototype.setToolTip
+    let target: Electron.Tray | undefined
+    let tip = ""
+    Tray.prototype.setToolTip = function (text: string) {
+      setter.call(this, text)
+      tip = text
+      target = this
+    }
+    return {
+      tip: () => tip,
+      restore: () => {
+        Tray.prototype.setToolTip = setter
+      },
+      open() {
+        if (!target) throw new Error("tray missing")
+        const popup = target.popUpContextMenu
+        try {
+          let inbox: Electron.MenuItem | undefined
+          target.popUpContextMenu = (menu) => {
+            inbox = menu?.items.find((item) => item.label.startsWith("알림함 열기"))
+          }
+          target.emit("right-click")
+          if (!inbox) throw new Error("missing inbox menu")
+          Reflect.apply(inbox.click, inbox, [])
+          return inbox.label
+        } finally {
+          target.popUpContextMenu = popup
+        }
+      },
+    }
+  })
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("checkbox", { name: "데스크톱 알림" }).uncheck()
+  await page.keyboard.press("Escape")
   await create(page, "번역 작업")
   await expect(bell).toHaveAccessibleName("알림함")
   await bell.click()
@@ -36,6 +72,24 @@ test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에
   await page.screenshot({ path: info.outputPath("inactive-session.png") })
   await expect(bell).toHaveAccessibleName("알림함 · 읽지 않음 1개", { timeout: 9000 })
   await expect(question).toHaveCount(0)
+  await expect.poll(() => tray.evaluate((t) => t.tip())).toBe("OMP Desktop · 읽지 않음 1개")
+  const toggle = async () => tray.evaluate((t) => t.open())
+  const win = await app.browserWindow(page)
+  await win.evaluate((w) => w.minimize())
+  await expect.poll(() => win.evaluate((w) => w.isMinimized())).toBe(true)
+  expect(await toggle()).toContain("1")
+  await expect(inbox).toBeVisible()
+  await expect(bell).toHaveAccessibleName("알림함 · 읽지 않음 1개")
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Control+Comma")
+  const settings = page.getByRole("dialog", { name: "설정", exact: true })
+  await expect(settings).toBeVisible()
+  await toggle()
+  await expect(settings).toBeVisible()
+  await expect(inbox).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await expect(input).toHaveValue(draft)
+  await win.dispose()
   await bell.click()
   const askRow = inbox.getByRole("button", { name: /질문.*번역 작업/ })
   await expect(askRow).toBeVisible()
@@ -48,6 +102,9 @@ test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에
   await button(page, "답변 보내기").click()
   await expect.poll(() => chat.calls.length).toBe(2)
   await expect(bell).toHaveAccessibleName("알림함")
+  await expect.poll(() => tray.evaluate((t) => t.tip())).toBe("OMP Desktop")
+  await tray.evaluate((t) => t.restore())
+  await tray.dispose()
   await button(page, "목차 편집").click()
   await expect(input).toHaveValue(draft)
   chat.finish(1, "해당 요청의 답변")

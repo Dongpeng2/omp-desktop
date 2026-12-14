@@ -84,6 +84,7 @@ const desktop = {
     open: method(notificationApi.open),
     seen: method(notificationApi.seen),
     onChanged: subscribe("notifications:changed", noticeId),
+    onOpen: subscribe("notifications:open-inbox", noticeId.nullable()),
   },
   usage: { live: method(usageApi.live), report: method(usageApi.report) },
   session: {

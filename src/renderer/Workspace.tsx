@@ -96,6 +96,7 @@ export function Workspace({
   const [lookupError, setLookupError] = useState<ErrorCode>()
   const openInbox = () => {
     inbox.go("start")
+    if (!inbox.cursor) inbox.refresh()
     setDisplay(undefined)
     setLookupError(undefined)
     setModal("inbox")
@@ -108,6 +109,20 @@ export function Workspace({
     })
     if (code) setLookupError(code)
   }
+  const activate = useEffectEvent((id: string | null) => {
+    if (
+      modal ||
+      sessions.pending ||
+      selection.storageReadOnly ||
+      document.hidden ||
+      !document.hasFocus() ||
+      document.querySelector("dialog[open]")
+    )
+      return
+    openInbox()
+    if (id) void followNotice(id)
+  })
+  useEffect(() => window.desktop.notifications.onOpen((id) => activate(id)), [])
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected

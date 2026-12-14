@@ -290,10 +290,7 @@ export class Sessions {
           this.win.webContents.send("chat:update", event)
       },
       displayed: () => this.current?.generation === key.generation,
-      notice: (id) => {
-        if (!this.win.isDestroyed() && !this.win.webContents.isDestroyed())
-          this.win.webContents.send("notifications:changed", id)
-      },
+      notice: (id) => this.changed(id, key),
     })
     link.listen(control)
     return control
@@ -568,6 +565,16 @@ export class Sessions {
     return { owner, choice, current }
   }
 
+  onNotifications?: (count: number, id: string, owner?: SessionKey) => void
+  get unread() {
+    return this.notifications.unread()
+  }
+  private changed(id: string, owner?: SessionKey) {
+    if (this.win.isDestroyed() || this.win.webContents.isDestroyed()) return
+    this.win.webContents.send("notifications:changed", id)
+    this.onNotifications?.(this.unread, id, owner)
+  }
+
   private async openNotice(id: string) {
     this.shown = undefined
     const item = this.notifications.detail(id)
@@ -622,7 +629,7 @@ export class Sessions {
     }
     this.notifications.acknowledge(id)
     this.shown = undefined
-    this.win.webContents.send("notifications:changed", id)
+    this.changed(id)
     return null
   }
 

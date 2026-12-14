@@ -202,20 +202,48 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   bindProjects(handle, win, db, projects, runtime, ko, sessions)
   bindReports(handle, win, diagnostics, runtime, ko)
   win.once("closed", () => db?.close())
+  let refreshNotifications: (() => void) | undefined
   handle(appApi.snapshot, () => preferences.current)
   handle(appApi.settingsTransfer, async ({ action, revision }) => {
     const result = await transfer(win, preferences, action, revision)
-    if (result.applied) updateFrame()
+    if (result.applied) {
+      updateFrame()
+      refreshNotifications?.()
+    }
     return result
   })
   handle(appApi.preferences, ({ revision, patch }) => {
     const code = preferences.update(revision, patch)
     if (code) throw new DesktopError(code)
     if (patch.theme) updateFrame()
+    if (patch.locale || patch.notifications) refreshNotifications?.()
     return preferences.current
   })
   if (!checking) {
-    const tray = background(win, ko, boot?.mainWindow)
+    const tray = background(
+      win,
+      ko,
+      boot?.mainWindow,
+      sessions
+        ? (id) => {
+            if (
+              approved ||
+              closing ||
+              reserved ||
+              freezing ||
+              win.webContents.isDestroyed() ||
+              win.webContents.mainFrame.url !== url
+            )
+              return
+            win.webContents.send("notifications:open-inbox", id)
+          }
+        : undefined,
+    )
+    if (sessions) {
+      tray.count(sessions.unread)
+      sessions.onNotifications = (count) => tray.count(count)
+      refreshNotifications = () => tray.count(sessions.unread)
+    }
     function warn(reason: QuitBlocked) {
       if (
         win.isDestroyed() ||
