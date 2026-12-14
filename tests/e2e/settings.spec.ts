@@ -1,0 +1,93 @@
+import { readFile, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { expect, test } from "./desktop"
+
+test("R01-AC5 설정을 검색하고 Enter로 연다", async ({ launch }) => {
+  const page = await (await launch()).firstWindow()
+  await page.getByRole("button", { name: "검색", exact: true }).click()
+  await page.getByRole("searchbox").fill("설정")
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("dialog", { name: "설정" })).toBeVisible()
+})
+
+test("R01-AC3 자동 언어는 한국어 외 영어로 표시하고 명시한 선택은 유지한다", async ({ launch }) => {
+  let page = await (await launch("fr")).firstWindow()
+  await expect(page.getByRole("navigation", { name: "Projects" })).toBeVisible()
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("combobox", { name: "Language" }).selectOption("ko")
+  await expect(page.getByRole("dialog", { name: "설정" })).toBeVisible()
+  page = await (await launch("en-US")).firstWindow()
+  await expect(page.getByRole("navigation", { name: "프로젝트" })).toBeVisible()
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await expect(page.getByRole("dialog", { name: "Settings" })).toContainText("Shortcuts")
+  page = await (await launch("ko")).firstWindow()
+  await expect(page.getByRole("navigation", { name: "Projects" })).toBeVisible()
+})
+
+test("R01-AC4 시스템 테마를 따라가되 명시한 선택은 재실행 후 우선한다", async ({
+  launch,
+}, info) => {
+  const app = await launch()
+  const page = await app.firstWindow()
+  const main = page.getByRole("main")
+  await app.evaluate(({ nativeTheme }) => {
+    nativeTheme.themeSource = "dark"
+  })
+  await expect(main).toHaveCSS("background-color", "rgb(27, 28, 31)")
+  await app.evaluate(({ nativeTheme }) => {
+    nativeTheme.themeSource = "light"
+  })
+  await expect(main).toHaveCSS("background-color", "rgb(255, 255, 255)")
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await expect(main).toHaveCSS("background-color", "rgb(27, 28, 31)")
+  await page.screenshot({ path: info.outputPath("dark.png") })
+  const next = await launch()
+  await next.evaluate(({ nativeTheme }) => {
+    nativeTheme.themeSource = "light"
+  })
+  const reopened = await next.firstWindow()
+  await expect(reopened.getByRole("main")).toHaveCSS("background-color", "rgb(27, 28, 31)")
+  await reopened.keyboard.press("Control+Comma")
+  await reopened.getByRole("combobox", { name: "테마" }).selectOption("light")
+  await next.evaluate(({ nativeTheme }) => {
+    nativeTheme.themeSource = "dark"
+  })
+  await expect(reopened.getByRole("main")).toHaveCSS("background-color", "rgb(255, 255, 255)")
+})
+
+test("R01-AC6 충돌한 명령을 알려 주고 재실행 후 새 조합만 실행한다", async ({ launch }) => {
+  const page = await (await launch()).firstWindow()
+  await page.getByRole("button", { name: "설정", exact: true }).click()
+  const hotkey = page.getByRole("textbox", { name: "명령 팔레트" })
+  await hotkey.press("Control+b")
+  await expect(page.getByRole("alert")).toContainText("왼쪽 패널")
+  await expect(hotkey).toHaveValue("Ctrl+K")
+  await hotkey.press("Control+Shift+p")
+  await expect(hotkey).toHaveValue("Ctrl+Shift+P")
+  const reopened = await (await launch()).firstWindow()
+  await expect(reopened.getByRole("button", { name: "검색", exact: true })).toContainText(
+    "Ctrl+Shift+P",
+  )
+  await reopened.keyboard.press("Control+k")
+  await expect(reopened.getByRole("dialog")).toBeHidden()
+  await reopened.keyboard.press("Control+Shift+p")
+  await expect(reopened.getByRole("searchbox")).toBeFocused()
+})
+
+test("R01-AC2 / R15-AC2 손상된 설정은 자동 저장·창 종료 시에도 보존한다", async ({
+  home,
+  launch,
+}) => {
+  const file = join(home, "settings.json")
+  const original = '{"schemaVersion":'
+  await writeFile(file, original)
+  const page = await (await launch()).firstWindow()
+  await expect(page.getByRole("alert")).toContainText("저장할 수 없습니다")
+  await page.keyboard.press("Control+b")
+  await expect(page.getByRole("navigation")).toBeHidden()
+  const next = await launch()
+  await expect((await next.firstWindow()).getByRole("alert")).toBeVisible()
+  expect(await readFile(file, "utf8")).toBe(original)
+})

@@ -1,0 +1,82 @@
+import { expect, test } from "./desktop"
+
+test("R01-AC5 명령 팔레트 취소는 실행 없이 이전 위치로 돌아간다", async ({ launch }) => {
+  const page = await (await launch()).firstWindow()
+  const search = page.getByRole("button", { name: "검색", exact: true })
+  await search.focus({ timeout: 3000 })
+  await page.keyboard.press("Control+k")
+  const dialog = page.getByRole("dialog", { name: "명령 팔레트" })
+  await expect(dialog.getByRole("searchbox")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(dialog).not.toBeVisible()
+  await expect(search).toBeFocused()
+})
+
+test("R01-AC1 빈 프로젝트의 초기 배치와 각 도구 패널을 열고 닫는다", async ({ launch }, info) => {
+  const page = await (await launch()).firstWindow()
+  await expect(page.getByRole("navigation", { name: "프로젝트" })).toBeVisible()
+  await expect(page.getByRole("main")).toContainText("폴더")
+  await expect(page.getByRole("contentinfo")).toContainText("OMP")
+  await expect(page.getByRole("tablist")).toBeHidden()
+  await expect(page.getByRole("region", { name: "터미널" })).toBeHidden()
+  await page.screenshot({ path: info.outputPath("start.png") })
+  await page.keyboard.press("Control+k")
+  await page.getByRole("searchbox").fill("오른쪽 패널")
+  await page.keyboard.press("Enter")
+  for (const name of ["변경 사항", "파일", "에이전트"]) {
+    const tab = page.getByRole("tab", { name })
+    await tab.click()
+    await expect(tab).toHaveAttribute("aria-selected", "true")
+    await expect(page.getByRole("tabpanel", { name })).toBeVisible()
+  }
+  await page.keyboard.press("Control+Backquote")
+  await expect(page.getByRole("region", { name: "터미널" })).toBeVisible()
+  await page.screenshot({ path: info.outputPath("panels.png") })
+  await page.keyboard.press("Control+Backquote")
+  await page.keyboard.press("Control+Shift+b")
+  await expect(page.getByRole("region", { name: "터미널" })).toBeHidden()
+  await expect(page.getByRole("tablist")).toBeHidden()
+})
+
+test("R01-AC2 좌우 너비와 접힘을 재실행해도 유지하고 좁은 창에서 다시 연다", async ({
+  launch,
+}, info) => {
+  const page = await (await launch()).firstWindow()
+  const left = page.getByRole("separator", { name: "왼쪽 패널 너비" })
+  await left.press("ArrowRight")
+  await expect(left).toHaveAttribute("aria-valuenow", "280")
+  await page.keyboard.press("Control+b")
+  await expect(left).toBeHidden()
+  await page.keyboard.press("Control+Shift+b")
+  const right = page.getByRole("separator", { name: "오른쪽 패널 너비" })
+  const box = await right.boundingBox()
+  if (!box) throw new Error("오른쪽 패널 경계를 찾을 수 없습니다.")
+  await page.mouse.move(box.x + 4, box.y + 24)
+  await page.mouse.down()
+  await page.mouse.move(box.x - 36, box.y + 24)
+  await page.mouse.up()
+  await expect(right).toHaveAttribute("aria-valuenow", "486")
+
+  const next = await launch()
+  const reopened = await next.firstWindow()
+  await expect(reopened.getByRole("tablist")).toBeVisible()
+  await expect(reopened.getByRole("navigation")).toBeHidden()
+  await expect(reopened.getByRole("separator", { name: "오른쪽 패널 너비" })).toHaveAttribute(
+    "aria-valuenow",
+    "486",
+  )
+  await reopened.keyboard.press("Control+b")
+  await expect(reopened.getByRole("separator", { name: "왼쪽 패널 너비" })).toHaveAttribute(
+    "aria-valuenow",
+    "280",
+  )
+  await next.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
+  await expect(reopened.getByRole("button", { name: "왼쪽 패널" })).toBeInViewport()
+  await expect(reopened.getByRole("button", { name: "오른쪽 패널" })).toBeInViewport()
+  await expect(reopened.getByRole("main")).toBeInViewport({ ratio: 0.95 })
+  await expect(reopened.getByRole("tab", { name: "에이전트" })).toBeInViewport({ ratio: 1 })
+  await reopened.screenshot({ path: info.outputPath("compact.png") })
+  await reopened.getByRole("button", { name: "오른쪽 패널" }).click()
+  await reopened.getByRole("button", { name: "왼쪽 패널" }).click()
+  await expect(reopened.getByRole("main")).toBeInViewport({ ratio: 0.95 })
+})

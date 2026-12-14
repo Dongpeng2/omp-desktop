@@ -44,9 +44,22 @@
 
 - 승인 검증은 제공자가 서로 다른 임시 파일에 `write`를 요청하게 하고 `select`의 옵션 중 거절과 1회 승인을 각각 돌려준다. 파일 생성 여부와 도구 결과를 함께 확인한다. 중단 검증은 첫 델타를 받은 뒤 제공자가 응답을 끝내기 전에 `abort`를 보낸다.
 
+## 기능별 추가 실측 — 19.6.0
+
+같은 Windows x64에서 임시 홈·AppData·작업·세션을 분리하고 허용한 환경 변수만 전달했다. 외부 계정 대신 루프백 제공자가 응답과 도구 호출을 제어했다. **아래는 프로토콜 동작이지 Desktop의 인수 결과가 아니다.**
+
+- **T02·T04 전송**: v1에서 1,048,576바이트를 넘긴 이력은 크기 오류였다. v2에서 한글 385,000자의 응답 중 3,360,841바이트 이벤트가 13개 `rpc_chunk`로 왔다. `chunkId,index,count,byteLength,data`의 일관성, 0부터 연속된 순서, 바이트 수와 Base64를 검사한다. 한 조각 최대 256KiB, 최대 256개·합계 64MiB다. 각 조각은 UTF-8 경계가 아니다. **바이트를 결합한 뒤** 엄격한 UTF-8과 JSON을 검증한다. 한글과 이미지 7개의 이력 재조립, 중복·누락·순서·ID·길이 오류의 실험용 디코더 거부를 확인했다. [프레임 규격](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/modes/rpc/rpc-frame.ts)
+- **T03 재개**: `open_session`은 없는 UUID에도 `resumed:false`로 **새 세션을 만든다**. 점유 파일을 강제로 열면 `session-persistence` 경고와 함께 다른 ID가 생겼고 점유 해제 후에도 ID 조회가 다른 파일로 연결됐다. `get_session_lease {sessionIds}`의 `held`(자기 포함)·`unknown`을 먼저 검사한다. 원본 파일로 `switch_session {sessionPath}`한 뒤 실제 ID와 파일을 모두 대조해야 한다. 강제 종료 후 부분 응답은 사라졌고 완료 응답과 사용자 입력만 복원됐다. `get_messages_page`는 오래된 순서, 최대 256개였다.
+- **T04 입력**: `set_thinking_level`로 미지원 수준을 보내도 다른 수준으로 성공한 사례가 있다. `get_state`와 재대조한다. `set_interrupt_mode {mode:"wait"}`에서 `queue_update`로 `steering,followUp,liveSteered`를 확인했다. `remove_queued_message {queue,message}`는 같은 문장의 첫 항목만 제거한다. 이미 소비됐으면 성공 응답 안의 `removed:false`다.
+- **T05 계획·권한**: RPC-UI의 `/plan`과 `/plan-review`는 모드 전환 없이 일반 프롬프트가 됐다. [ACP](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/modes/acp/acp-agent.ts)의 `session/set_mode`로는 Plan 전환·수정·승인이 됐지만 승인창은 앞 12줄만 보였고 계획 파일 변경 뒤 이전 승인도 수락했다. 별도로 허용한 셸 명령은 계획 승인 전에도 파일을 생성했다. `always-ask`에서 `tools.approval.write:allow`는 승인창을 생략했다. 도구별 예외·자식까지 독립적으로 통제해야 한다. `get_state.todoPhases`와 `tool_execution_end.result.details.phases`에서 추가·재개·완료·포기를 구분했다.
+- **T06 자식**: 동명 자식 둘을 실행하고 한 ID에만 `steer_subagent`를 보냈다. 다음 모델 입력과 `get_subagent_messages`에서 해당 자식에만 반영됐다. 다른 자식의 `cancel_subagent` 후 `aborted`와 `session_settled`를 관찰했다. 종료 후 같은 연결에서는 이력이 보이나 재시작 후에는 같은 이름으로 다시 조회할 수 없었다. 부모 `task` 승인만으로 자식 쓰기가 별도 승인 없이 진행된 사례도 있었다.
+- **T10 보호**: 부분 Stage·미추적 파일을 둔 임시 저장소에서 `checkpoint` → `write` → `rewind` 후 **작업 파일은 되돌아오지 않았다**. `changes.jsonl`은 외부 변경을 `gap`으로 기록했지만 누락 가능성이 있으며 [원본 보존](../architecture/data-model.md)을 대신하지 않는다. [변경 기록](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/commit/selective/journal.ts)
+- **T11·T06 설정**: 인증 없는 격리 환경에서 `get_login_providers`로 104개 ID를 받았고 실제 사용 가능한 로컬 모델 목록은 별도였다. `omp config path`는 에이전트 디렉터리다. 그 아래 `models.yml` 변경 후 재시작하고 `get_available_models`와 실제 요청으로 추가·수정·삭제를 확인했다. `omp config set modelRoles` 후 `get_model_picker` 및 각 `--model @역할`의 실제 요청에서 다섯 매핑을 확인했다. 동명의 전역·프로젝트 `agents/*.md`는 프로젝트가 우선하며 잘못된 프로젝트 정의는 전역으로 대체됐다. 전체 `get_state`·설정에는 경로·주소 등이 있으므로 그대로 내보내지 않는다. [모델](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/models.md)
+- **T12 확장**: `omp skill list --json`과 `get_available_commands`를 대조했다. 프로젝트 Skill을 삭제한 직후 이전 명령은 전역 동명 Skill로 실행됐고, 둘 다 없으면 일반 프롬프트로 전달됐다. 범위·실경로·내용을 다시 확인한다. 루프백 MCP 등록 후 `/mcp test`는 새 주소에 연결됐으나, 비활성화·`/mcp reload` 후에도 기존 세션은 이전 도구를 호출했다. 재시작 후에야 제거됐다. `.omp/AGENTS.md`가 루트 `AGENTS.md`보다 우선했고 `/init`은 생성 지시일 뿐 기존 내용 보존을 보장하지 않았다. [RPC 처리](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/modes/rpc/rpc-mode.ts) · [Skills](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/skills.md) · [MCP](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/mcp-config.md)
+
 ## 미검증 범위
 
 - `get_login_providers` 조회는 성공했지만 실제 로그인·로그아웃, 기존 계정·세션 이전은 시험하지 않았다.
-- 대형 `rpc_chunk` 재조립, 긴 대화 성능, 강제 종료 복구, 실제 MCP·Skills·확장, 음성, GUI 접근성은 미검증이다. Git 변경 검토와 파일 탐색기는 이 실험에서 지원 여부를 판정하지 않았다.
+- 추가 실측은 개별 프로토콜과 격리된 로컬 서버에 한정된다. Desktop의 대형 전송·긴 대화 성능·복구·MCP·Skills·GUI 접근성, 실제 외부 인증과 원격 패키지 관리는 별도 검증한다.
 
 공식 근거: [19.6.0 RPC 규격](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/rpc.md) · [명령 타입](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/modes/rpc/rpc-types.ts) · [승인 정책](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/approval-mode.md) · [모델 설정](https://github.com/can1357/oh-my-pi/blob/v19.6.0/docs/models.md)
