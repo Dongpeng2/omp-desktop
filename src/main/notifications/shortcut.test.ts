@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { beforeAll, describe, expect, test } from "vitest"
-import { installedTarget, registered } from "./shortcut"
+import { installedTarget, notificationRoute, registered } from "./shortcut"
 
 test("설치 루트와 버전이 모두 정규 형식이어야 한다", () => {
   const root = "C:\\Local\\Programs\\OMPDesktop\\versions"
@@ -81,6 +81,40 @@ describe.runIf(process.platform === "win32")("R07-AC3 · 설치 프로그램의 
     }
   })
 
+  test("일반 배포본에서만 알리며 바로가기와 실행 파일이 중간에 바뀌면 중단한다", () => {
+    let shortcut: Buffer | undefined = bytes
+    let launch = true
+    let reads = 0
+    const owner = {
+      local: dirname(dirname(dirname(versions))),
+      shortcut() {
+        reads++
+        return shortcut
+      },
+      installedLauncher(version: string) {
+        return launch && version === "1.0.0-beta.1"
+      },
+    }
+    const packaged = { scope: "OMPDesktop", testRoot: null }
+    const live = { mode: "live", target: "Installed" }
+    for (const mode of ["recovered", "check"])
+      expect(notificationRoute({ ...live, mode }, packaged, owner)).toBeUndefined()
+    expect(notificationRoute(live, { ...packaged, testRoot: "trial" }, owner)).toBeUndefined()
+    expect(notificationRoute(live, { ...packaged, scope: "test" }, owner)).toBeUndefined()
+    expect(notificationRoute({ ...live, target: "Portable" }, packaged, owner)).toBe("Portable")
+    const verify = notificationRoute(live, packaged, owner)
+    expect(reads).toBe(0)
+    if (typeof verify !== "function") throw new Error("installed check required")
+    expect(verify()).toBe(true)
+    launch = false
+    expect(verify()).toBe(false)
+    launch = true
+    shortcut = bytes.subarray(0, -1)
+    expect(verify()).toBe(false)
+    shortcut = undefined
+    expect(verify()).toBe(false)
+    expect(reads).toBe(4)
+  })
   test("처음 설치한 버전의 로컬 실행 파일을 정확히 읽는다", () => {
     expect(installedTarget(bytes, versions)).toBe(target)
   })

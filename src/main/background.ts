@@ -2,6 +2,7 @@ import { app, type BrowserWindow, Menu, nativeImage, nativeTheme, Tray } from "e
 import { DesktopError } from "./ipc"
 import light from "./mark.png?inline"
 import dark from "./mark-dark.png?inline"
+import { windowsNotices } from "./notifications/system"
 
 function mark() {
   const image = nativeImage.createFromDataURL(nativeTheme.shouldUseDarkColors ? dark : light)
@@ -13,6 +14,7 @@ export function background(
   korean: () => boolean,
   bind?: (handle: Buffer, attach: boolean) => boolean,
   openInbox?: (id: string | null) => void,
+  route?: Parameters<typeof windowsNotices>[0],
 ) {
   const handle = win.getNativeWindowHandle()
   if (bind && !bind(handle, true)) throw new DesktopError("io")
@@ -80,15 +82,18 @@ export function background(
   tray.on("right-click", () => tray.popUpContextMenu(menu(korean())))
   tray.on("click", reveal)
   nativeTheme.on("updated", icon)
+  const notices = route ? windowsNotices(route, tray, inbox) : undefined
   app.on("second-instance", reveal)
   win.once("closed", () => {
     nativeTheme.off("updated", icon)
     app.off("second-instance", reveal)
+    notices?.clear()
     tray.destroy()
   })
   return {
     reveal,
     count,
+    notices,
     inbox,
     hide() {
       hidden = ++generation

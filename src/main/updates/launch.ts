@@ -6,6 +6,7 @@ import { basename, join } from "node:path"
 import { promisify } from "node:util"
 import { app } from "electron"
 import { DesktopError } from "../ipc"
+import { type NoticeOwner, notificationRoute } from "../notifications/shortcut"
 import type { Distribution } from "./desktop"
 import { authorizeBoot, checkFree, type Delivery, type Owner } from "./startup"
 
@@ -58,7 +59,7 @@ export function launch() {
   const modulePath = join(process.resourcesPath, "owner.node")
   if (createHash("sha256").update(readFileSync(modulePath)).digest("hex") !== delivery.owner)
     throw new DesktopError("denied")
-  const owner: Owner & { mainWindow: (handle: Buffer, attach: boolean) => boolean } =
+  const owner: Owner & NoticeOwner & { mainWindow: (handle: Buffer, attach: boolean) => boolean } =
     createRequire(__filename)(modulePath)
   const profile = app.commandLine.getSwitchValue("user-data-dir")
   const boot = authorizeBoot({ owner, delivery, version: app.getVersion(), profile, line: line() })
@@ -128,6 +129,7 @@ export function launch() {
     ...boot,
     profile,
     mainWindow: owner.mainWindow,
+    notificationRoute: notificationRoute(boot, delivery, owner),
     distribution,
     ready: () => send(`READY ${token}`),
     finish: () => send(`${restart ? "RESTART" : "CLOSE"} ${token}`),

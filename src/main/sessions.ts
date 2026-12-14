@@ -565,6 +565,21 @@ export class Sessions {
     return { owner, choice, current }
   }
 
+  notificationSource(id: string, owner: SessionKey) {
+    const source = this.require(owner)
+    const item = this.notifications.detail(id)
+    if (
+      item.sessionId !== source.sessionId ||
+      item.availability !== "active" ||
+      item.readAt !== null ||
+      this.closing ||
+      this.blocked.has(source.projectId)
+    )
+      return
+    if (item.targetKey && !source.control.pending(item.runId, item.targetKey)) return
+    return { kind: item.kind, sessionId: item.sessionId, selected: source === this.current }
+  }
+
   onNotifications?: (count: number, id: string, owner?: SessionKey) => void
   get unread() {
     return this.notifications.unread()

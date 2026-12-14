@@ -1,4 +1,27 @@
+import { basename, dirname, join } from "node:path"
 import { updateSnapshot } from "../../shared/updates"
+
+export type NoticeOwner = {
+  local: string
+  shortcut: () => Buffer | undefined
+  installedLauncher: (version: string) => boolean
+}
+
+export function notificationRoute(
+  boot: { mode: string; target: string },
+  delivery: { scope: string; testRoot: string | null },
+  owner: NoticeOwner,
+) {
+  if (boot.mode !== "live" || delivery.scope !== "OMPDesktop" || delivery.testRoot !== null) return
+  if (boot.target === "Portable") return "Portable" as const
+  if (boot.target !== "Installed") return
+  const versions = join(owner.local, "Programs", "OMPDesktop", "versions")
+  return () => {
+    const bytes = owner.shortcut()
+    const target = bytes && installedTarget(bytes, versions)
+    return !!target && owner.installedLauncher(basename(dirname(target)))
+  }
+}
 
 export function registered(
   versions: string,
