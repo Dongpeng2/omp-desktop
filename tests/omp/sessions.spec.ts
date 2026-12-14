@@ -10,6 +10,74 @@ import { answer, field, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
 import { expect, expectedRuntime, test } from "./environment"
 
+test("R03-AC4·5 연결 직후 이름 변경과 이력 갱신 중 다른 세션 선택을 사용자 작업 충돌로 처리하지 않는다", async ({
+  launch,
+  workspace,
+  ompEnv,
+}) => {
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  const result = await page.evaluate(async () => {
+    const { chat, session, project } = window.desktop
+    const projects = await project.list()
+    const target = projects.ok && projects.data.projects[0]
+    if (!target) throw Error("No project")
+    const { projectId, workspaceId } = target
+    const where = { projectId, workspaceId }
+    const first = await session.create(where)
+    if (!first.ok) throw Error(first.error.code)
+    const key = { ...where, sessionId: first.data.session.sessionId }
+    const bound = { ...key, generation: first.data.generation }
+    const [view, rename] = await Promise.all([
+      chat.view(bound),
+      session.edit({
+        ...key,
+        revision: first.data.session.revision,
+        action: "rename",
+        title: "첫 번째",
+      }),
+    ])
+    const saved = await session.draft({ ...key, revision: 0, body: "열어 둔 초안" })
+    const second = await session.create(where)
+    if (!second.ok) throw Error(second.error.code)
+    const current = {
+      ...where,
+      sessionId: second.data.session.sessionId,
+      generation: second.data.generation,
+    }
+    const [history, opened, competing] = await Promise.all([
+      session.history(current),
+      session.open(key),
+      session.edit({
+        ...where,
+        sessionId: current.sessionId,
+        revision: second.data.session.revision,
+        action: "rename",
+        title: "겹친 요청",
+      }),
+    ])
+    const selected = await project.list()
+    await project.select({ projectId })
+    return {
+      saved,
+      view: view.ok,
+      rename,
+      history: history.ok,
+      opened,
+      competing,
+      same: selected.ok && selected.data.selectedSessionId === key.sessionId,
+    }
+  })
+  expect(result).toMatchObject({
+    saved: { ok: true },
+    view: true,
+    rename: { ok: true, data: { session: { title: "첫 번째" } } },
+    history: true,
+    opened: { ok: true, data: { draft: { body: "열어 둔 초안" }, session: { title: "첫 번째" } } },
+    same: true,
+  })
+  expect(result.competing).toMatchObject({ ok: false, error: { code: "busy" } })
+})
 test("R03-AC1·5·6·7·9 실제 빈 원본 생성, 이름·고정, 재개·복원과 색인만 삭제", async ({
   launch,
   workspace,

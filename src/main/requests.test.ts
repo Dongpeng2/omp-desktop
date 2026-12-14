@@ -8,6 +8,7 @@ import { openDatabase } from "./database"
 import { Projects } from "./projects"
 import { Requests } from "./requests"
 import { SessionIndex } from "./session-index"
+import { idle } from "./updates/startup"
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "desktop-requests-"))
@@ -34,6 +35,52 @@ function prompt() {
   return { id: randomUUID(), runId: randomUUID(), kind: "prompt" as const, anchor: "before" }
 }
 
+test("R04-AC6 R17-AC4 종료 기록의 결과 불명은 보존하고 마지막 미확인 입력을 해소한 뒤에만 업데이트한다", () => {
+  const { db, index, requests, s, session } = setup()
+  const second = session()
+  for (const scope of [s, second]) {
+    const input = { ...prompt(), ...index.saveDraft(scope, 0, "사용자가 보낸 내용") }
+    requests.prepare(scope, input)
+    requests.ack(scope, input.id)
+    requests.finish(scope, input.runId, "unknown", [])
+  }
+  expect(idle(db)).toBe(false)
+  const first = requests.held(s)[0]
+  const last = requests.held(second)[0]
+  if (!first || !last) throw Error("복구 입력 누락")
+  expect(requests.resolve(s, first.id, "take", 2).body).toBe(first.body)
+  expect(idle(db)).toBe(false)
+  requests.resolve(second, last.id, "discard", 2)
+  expect(idle(db)).toBe(true)
+  expect(db.prepare("SELECT state FROM runs").all()).toEqual([
+    { state: "unknown" },
+    { state: "unknown" },
+  ])
+  db.exec("UPDATE runs SET endedAt=NULL WHERE rowid=1")
+  expect(idle(db)).toBe(false)
+})
+
+test("R04-AC6·7 명시적으로 거절된 초안은 직접 다시 보낼 수 있고 미확인·접수·회수 항목은 중복되지 않는다", () => {
+  const { index, requests, s } = setup()
+  const draft = index.saveDraft(s, 0, "그대로 다시 시도")
+  const first = { ...prompt(), ...draft }
+  requests.prepare(s, first)
+  requests.hold(s, first.id, "rejected")
+  requests.finish(s, first.runId, "error", [])
+  expect(index.draft(s)).toEqual(draft)
+  expect(() => requests.prepare(s, { ...prompt(), ...draft, id: first.id })).toThrow("conflict")
+  const retry = { ...prompt(), ...draft }
+  requests.prepare(s, retry)
+  expect(requests.record(s, first.id)).toMatchObject({ reason: "rejected", ...draft })
+  const more = { ...retry, id: randomUUID(), kind: "followUp" as const }
+  expect(() => requests.prepare(s, more)).toThrow("conflict")
+  requests.hold(s, retry.id, "unknown")
+  expect(() => requests.prepare(s, more)).toThrow("conflict")
+  requests.hold(s, retry.id, "returned")
+  expect(() => requests.prepare(s, more)).toThrow("conflict")
+  requests.finish(s, retry.runId, "aborted", [])
+  expect(requests.held(s).map((v) => v.reason)).toEqual(["rejected", "returned"])
+})
 test("R04-AC6 R14 접수 전에 끊겨도 다시 연 DB에서 미종결 실행과 원래 입력·전송 기준을 찾는다", () => {
   const { dir, db, index, requests, s } = setup()
   const draft = index.saveDraft(s, 0, "첫 줄\n  둘째 줄 ")
