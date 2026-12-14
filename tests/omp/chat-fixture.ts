@@ -14,6 +14,8 @@ type Call = {
   tools?: unknown
 }
 
+type CompletionUsage = { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+
 function provider() {
   const prefix = `/${randomUUID()}/v1`
   const calls: Call[] = []
@@ -56,7 +58,7 @@ function provider() {
     if (!res || !call || res.destroyed || res.writableEnded) throw new Error("inactive request")
     return { res, call }
   }
-  function chunk(n: number, text: string, stop = false) {
+  function chunk(n: number, text: string, stop = false, usage?: CompletionUsage) {
     const { res, call } = active(n)
     const first = !res.headersSent
     if (first)
@@ -70,6 +72,7 @@ function provider() {
       object: "chat.completion.chunk",
       created: Math.floor(Date.now() / 1000),
       model: call.model,
+      usage,
       choices: [{ index: 0, delta, finish_reason: stop ? "stop" : null }],
     }
     res.write(`data: ${JSON.stringify(data)}\n\n`)
@@ -77,9 +80,9 @@ function provider() {
   return {
     calls,
     chunk,
-    finish(n: number, text?: string) {
+    finish(n: number, text?: string, usage?: CompletionUsage) {
       if (text) chunk(n, text)
-      chunk(n, "", true)
+      chunk(n, "", true, usage)
       active(n).res.end("data: [DONE]\n\n")
     },
     reject(n: number, status: number) {

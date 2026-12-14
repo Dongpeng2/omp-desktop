@@ -118,6 +118,12 @@ export class Chat {
     this.owner.check()
     this.link.chat.check()
   }
+  usageModels() {
+    this.check()
+    if (!this.selected) throw new DesktopError("busy")
+    return this.selected.models
+  }
+
   private guard() {
     this.owner.canSend()
     this.check()

@@ -11,6 +11,7 @@ import {
   sessionApi,
   type Workspace,
 } from "../shared/session"
+import { usageApi } from "../shared/usage"
 import { Chat } from "./chat"
 import { confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
@@ -23,6 +24,8 @@ import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
 import { idle } from "./updates/startup"
+import { live } from "./usage/live"
+import { report } from "./usage/report"
 import { Worktrees } from "./worktrees"
 
 type Location = Pick<Workspace, "projectId" | "workspaceId">
@@ -327,7 +330,46 @@ export class Sessions {
     return this.runtime.exclusive(run)
   }
 
+  private usageSession(key: SessionKey) {
+    const owner = this.require(key)
+    const current = () => {
+      if (
+        this.current !== owner ||
+        this.closing ||
+        this.blocked.has(key.projectId) ||
+        this.openSessions.get(key.sessionId) !== owner
+      )
+        throw new DesktopError("stale")
+    }
+    current()
+    const models = owner.control.usageModels()
+    return { owner, models, current }
+  }
+
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(usageApi.live, async (key) => {
+      const { owner, models, current } = this.usageSession(key)
+      const value = await live(owner.rpc, owner.original, current)
+      if (
+        models !== owner.control.usageModels() ||
+        !models.some((m) => m.provider === value.provider && m.id === value.model)
+      )
+        throw new DesktopError("conflict")
+      return value
+    })
+    handle(usageApi.report, (key) =>
+      this.observe(async () => {
+        const { owner, models, current } = this.usageSession(key)
+        const data = await report(
+          this.db,
+          owner.agent,
+          new Set(models.map((m) => m.provider)),
+          current,
+        )
+        if (owner.control.usageModels() !== models) throw new DesktopError("stale")
+        return data
+      }),
+    )
     handle(chatApi.view, (s) => {
       const { control } = this.require(s)
       return this.observe(() => control.view(), !control.busy)
