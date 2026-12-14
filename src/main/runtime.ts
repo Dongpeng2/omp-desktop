@@ -125,12 +125,6 @@ export class Runtime {
     this.changing = Promise.withResolvers<void>()
     try {
       return await run()
-    } catch (error) {
-      if (!this.selected && !(error instanceof DesktopError && error.code === "cancelled")) {
-        this.state =
-          error instanceof DesktopError && error.code === "unsupported" ? "incompatible" : "failed"
-      }
-      throw error
     } finally {
       this.changing.resolve()
       this.changing = undefined
@@ -237,7 +231,14 @@ export class Runtime {
   }
 
   private async activate(exe: Executable) {
-    const protocol = await this.verify(exe)
+    const protocol = await this.verify(exe).catch((error) => {
+      if (!this.selected)
+        this.state =
+          error instanceof Error && "code" in error && error.code === "unsupported"
+            ? "incompatible"
+            : "failed"
+      throw error
+    })
     this.checkPath(exe)
     if (!this.db) throw new DesktopError("io")
     this.db

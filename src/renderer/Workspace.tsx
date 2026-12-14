@@ -51,6 +51,13 @@ export function Workspace({
   }, [])
   const setup = ko ? "OMP 준비" : "Set up OMP"
   const diagnostics = ko ? "진단 센터" : "Diagnostics"
+  const storageWarning = selection.storageReadOnly && (
+    <p role="alert" className="max-w-prose break-keep text-sm text-(--warning)">
+      {ko
+        ? "프로젝트·세션 저장소(desktop.sqlite)를 열지 못해 원본을 보존하고 OMP 연결을 차단했습니다. 앱을 종료하고 데이터 폴더 전체를 별도 백업하세요. 쓰기 권한을 확인한 뒤 호환 버전으로 다시 열거나, 정상 백업을 별도 사본으로 복구하세요."
+        : "The project and session database (desktop.sqlite) could not be opened. The original is preserved and OMP connections are blocked. Quit, back up the entire data folder, and check write access. Reopen with a compatible version or restore a verified backup to a separate copy."}
+    </p>
+  )
   const open = ko ? "폴더 열기" : "Open folder"
   const runtimeLabel = runtime.current
     ? `OMP ${runtime.current.version} · RPC-UI v${runtime.current.protocol}`
@@ -258,13 +265,7 @@ export function Workspace({
                 {setup}
               </button>
             </div>
-            {selection.storageReadOnly && (
-              <p role="alert">
-                {ko
-                  ? "로컬 저장소를 열지 못했습니다. 원본을 보존했습니다. 백업과 쓰기 권한을 확인한 뒤 다시 시작하세요."
-                  : "Cannot open local storage. The original is preserved. Check your backup and write access, then restart."}
-              </p>
-            )}
+            {storageWarning}
             {projectState.error && (
               <p role="alert" className="text-(--error)">
                 {projectState.error}
@@ -333,7 +334,8 @@ export function Workspace({
               {diagnostics}
             </button>
           </div>
-          {modal === "runtime" && <RuntimeSetup ko={ko} status={runtime} onStatus={setRuntime} />}
+          {modal === "runtime" &&
+            (storageWarning || <RuntimeSetup ko={ko} status={runtime} onStatus={setRuntime} />)}
           {modal === "diagnostics" && <Report ko={ko} />}
           {modal === "settings" && (
             <>

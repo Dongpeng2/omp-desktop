@@ -84,6 +84,12 @@ test("R15-AC4·5 원본이 손상돼도 정제한 진단 미리보기와 복사�
   const file = join(home, "report.txt")
   const app = await launch()
   const page = await app.firstWindow()
+  await expect(page.getByRole("alert")).toContainText("desktop.sqlite")
+  await page.getByRole("button", { name: "OMP 준비" }).click()
+  const recovery = page.getByRole("dialog")
+  await expect(recovery.getByRole("alert")).toContainText("백업")
+  await expect(recovery.getByRole("button", { name: "관리형 설치 확인" })).toHaveCount(0)
+  await page.keyboard.press("Escape")
   await app.evaluate(({ dialog, clipboard }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     clipboard.writeText = async (text: string) => {

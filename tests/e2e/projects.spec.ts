@@ -29,6 +29,11 @@ test("R02-AC5 취소·승인·재시작·폴더 교체와 철회 시 신뢰 분�
   await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toHaveValue("always-ask")
   await expect(page.getByRole("navigation")).toContainText("trial-project")
   await page.screenshot({ path: info.outputPath("trusted.png") })
+  await page.getByRole("combobox", { name: "프로젝트 권한" }).selectOption("write")
+  await expect(page.getByRole("alert")).toContainText("연결")
+  await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toHaveValue("always-ask")
+  const report = await page.evaluate(() => window.desktop.app.diagnostics({ action: "view" }))
+  expect(report.ok && report.data.report).toContain("미설치")
   const first = await page.evaluate(async () => {
     const reply = await window.desktop.project.list()
     return reply.ok ? reply.data.selectedProjectId : undefined
