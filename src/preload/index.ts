@@ -8,6 +8,7 @@ import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
 import { type TerminalEvent, terminalApi, terminalChannel, terminalEvent } from "../shared/terminal"
 import { updateSnapshot, desktopUpdateApi as updates, updatesChanged } from "../shared/updates"
+import { usageApi } from "../shared/usage"
 
 async function call<I, O>(op: Operation<I, O>, input: I) {
   const requestId = crypto.randomUUID()
@@ -103,6 +104,7 @@ const desktop = {
     restore: method(checkpointApi.restore),
     acknowledge: method(checkpointApi.acknowledge),
   },
+  usage: { live: method(usageApi.live), report: method(usageApi.report) },
   session: {
     list: method(sessionApi.list),
     create: method(sessionApi.create),
