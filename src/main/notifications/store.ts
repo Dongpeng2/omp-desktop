@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import { z } from "zod"
+import { noticeId as id, noticeRow } from "../../shared/notifications"
 import { DesktopError } from "../ipc"
 
-const id = z.uuidv4().lowercase()
 const owner = { sessionId: id, runId: id }
 const endedAt = z.int().nonnegative()
 const resultAnchor = z
@@ -24,19 +24,11 @@ const event = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ ...owner, kind: z.literal("error"), endedAt }),
 ])
-const item = z.object({
-  ...owner,
-  id,
-  projectId: id,
-  workspaceId: id,
-  kind: z.enum(["approval", "question", "completed", "error"]),
-  createdAt: z.int(),
-  readAt: z.int().nullable(),
-  availability: z.enum(["active", "archived", "deleted", "missing", "retired", "untrusted"]),
-})
+const item = noticeRow.extend({ ...owner, projectId: id, workspaceId: id })
 const detail = item.extend({ targetKey: id.nullable() })
 const fields = `n.id, w.projectId, s.workspaceId, n.sessionId, n.runId, n.kind,
-  n.createdAt, n.readAt,
+  n.createdAt, n.readAt, p.name AS project,
+  CASE WHEN i.deletedAt IS NULL AND p.retiredAt IS NULL AND w.retiredAt IS NULL AND p.trustedIdentity = local.identity THEN i.title END AS title,
   CASE WHEN i.sessionId IS NULL THEN 'missing'
     WHEN i.deletedAt IS NOT NULL THEN 'deleted'
     WHEN i.archivedAt IS NOT NULL THEN 'archived'

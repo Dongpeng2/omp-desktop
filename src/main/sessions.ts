@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
 import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
+import { type NoticeDisplay, notificationApi } from "../shared/notifications"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
 import {
@@ -18,10 +19,12 @@ import { usageApi } from "../shared/usage"
 import { Chat } from "./chat"
 import { confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
+import { NotificationStore } from "./notifications/store"
 import { history } from "./omp/history"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Rpc, RpcError } from "./omp/rpc"
+import { readResult } from "./omp/transcript"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
 import { Objects } from "./protection/objects"
@@ -65,6 +68,14 @@ export class Sessions {
   private objects?: Objects
   private readonly openSessions = new Map<string, Active>()
   private readonly requests: Requests
+  private readonly notifications: NotificationStore
+  private shown?: {
+    id: string
+    receipt: string
+    generation?: string
+    availability: string
+    request: boolean
+  }
   private readonly blocked = new Set<string>()
   private readonly sending = new Set<string>()
   private closing = false
@@ -426,6 +437,7 @@ export class Sessions {
     win.once("closed", () => this.recovery.clear())
     this.index = new SessionIndex(db)
     this.requests = new Requests(db)
+    this.notifications = new NotificationStore(db)
     this.trees = new Worktrees(db, projects)
   }
 
@@ -556,7 +568,68 @@ export class Sessions {
     return { owner, choice, current }
   }
 
+  private async openNotice(id: string) {
+    this.shown = undefined
+    const item = this.notifications.detail(id)
+    const { availability, runId, targetKey, sessionId } = item
+    const receipt = randomUUID()
+    let opened: Snapshot | undefined
+    const show = (status: NoticeDisplay["status"], messages?: NoticeDisplay["messages"]) => {
+      const generation = opened?.generation
+      this.shown = { id, receipt, generation, availability, request: status === "request" }
+      const requestId = status === "request" ? (targetKey ?? undefined) : undefined
+      return { opened, display: { id, receipt, generation, status, requestId, messages } }
+    }
+    if (availability !== "active") return show(availability)
+    const pending = () =>
+      targetKey && this.openSessions.get(sessionId)?.control.pending(runId, targetKey)
+    if (targetKey && !pending()) return show("handled")
+    const scope = { projectId: item.projectId, workspaceId: item.workspaceId, sessionId }
+    opened = await this.open(scope, scope)
+    if (targetKey) return show(pending() ? "request" : "handled")
+    if (item.kind === "error") return show("error")
+    if (!item.anchor) return show("unconfirmed")
+    const current = this.require({ ...item, generation: opened.generation })
+    let messages: NoticeDisplay["messages"]
+    try {
+      messages = await readResult(
+        current.original,
+        current.workspace.displayPath,
+        current.agent,
+        item.anchor,
+      )
+    } catch (error) {
+      if (!(error instanceof RpcError || error instanceof DesktopError)) throw error
+      return show("unconfirmed")
+    }
+    if (current !== this.current || current !== this.require(current))
+      throw new DesktopError("stale")
+    return messages.length ? show("result", messages) : show("unconfirmed")
+  }
+
+  private markShown(id: string, receipt: string) {
+    const proof = this.shown
+    if (!proof || proof.id !== id || proof.receipt !== receipt) throw new DesktopError("stale")
+    const item = this.notifications.detail(id)
+    if (item.availability !== proof.availability) throw new DesktopError("stale")
+    if (proof.generation) {
+      const link = this.require({ ...item, generation: proof.generation })
+      if (
+        link !== this.current ||
+        (proof.request && (!item.targetKey || !link.control.pending(item.runId, item.targetKey)))
+      )
+        throw new DesktopError("stale")
+    }
+    this.notifications.acknowledge(id)
+    this.shown = undefined
+    this.win.webContents.send("notifications:changed", id)
+    return null
+  }
+
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(notificationApi.list, ({ cursor }) => this.notifications.inbox(cursor))
+    handle(notificationApi.open, ({ id }) => this.change(() => this.openNotice(id)))
+    handle(notificationApi.seen, ({ id, receipt }) => this.markShown(id, receipt))
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)

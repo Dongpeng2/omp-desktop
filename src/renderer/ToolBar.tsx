@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import type { NoticeDisplay } from "../shared/notifications"
 import type { ToolState } from "../shared/tools"
 import { PlanDialog } from "./PlanDialog"
 import { ToolActivity } from "./ToolActivity"
@@ -12,19 +13,28 @@ export function ToolBar({
   actions,
   ready,
   draftEmpty,
+  focusNotice,
+  clearNotice,
+  inboxOpen,
 }: {
   ko: boolean
   tools: ToolState
   actions: Actions
   ready: boolean
   draftEmpty: boolean
+  focusNotice?: NoticeDisplay
+  clearNotice?: () => void
+  inboxOpen?: boolean
 }) {
   const [hidden, setHidden] = useState<string>()
   const [editing, setEditing] = useState(false)
   const token = useRef<string | undefined>(undefined)
   const { plan, requests } = tools
-  const request = requests[0]
-  const visible = request && request.id !== hidden
+  const request = focusNotice ? requests.find((r) => r.id === focusNotice.requestId) : requests[0]
+  const visible = !inboxOpen && request && (!!focusNotice || request.id !== hidden)
+  useEffect(() => {
+    if (focusNotice && !request) clearNotice?.()
+  }, [focusNotice, request, clearNotice])
   const cancel = () => {
     if (token.current) actions.cancelReview(token.current)
     token.current = undefined
@@ -56,13 +66,17 @@ export function ToolBar({
           ko={ko}
           key={request.id}
           request={request}
+          notice={focusNotice}
           call={
             request.kind === "permission"
               ? tools.calls.find((c) => c.id === request.call)
               : undefined
           }
           onAnswer={(answer) => actions.answer(request.id, answer)}
-          onHide={() => setHidden(request.id)}
+          onHide={() => {
+            setHidden(request.id)
+            clearNotice?.()
+          }}
         />
       )}
       {editing && plan && !request && (

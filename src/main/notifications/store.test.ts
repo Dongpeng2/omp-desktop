@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { openDatabase, transaction } from "../database"
 import { Projects } from "../projects"
@@ -31,11 +31,11 @@ function setup() {
   }
   const store = new NotificationStore(db)
   const event = { ...start(), kind: "question" as const, targetKey: randomUUID() }
-  return { db, projectId, workspaceId, start, store, event }
+  return { db, projectId, workspaceId, start, store, event, project: basename(dir) }
 }
 
 test("R07-AC3 같은 질문을 한 번만 발행하고 알림함에는 출처와 종류만 남긴다", () => {
-  const { db, projectId, workspaceId, store, event } = setup()
+  const { db, projectId, workspaceId, store, event, project } = setup()
   const item = transaction(db, () => store.insert(event))
   expect(item).toEqual({
     id: expect.any(String),
@@ -47,6 +47,8 @@ test("R07-AC3 같은 질문을 한 번만 발행하고 알림함에는 출처와
     createdAt: expect.any(Number),
     readAt: null,
     availability: "active",
+    title: "동일한 제목",
+    project,
   })
   expect(transaction(db, () => store.insert(event))).toBeUndefined()
   expect(new NotificationStore(db).inbox()).toEqual({ items: [item], unread: 1 })
@@ -185,7 +187,10 @@ test("R07-AC4 신뢰·보관·삭제를 다시 확인하고 색인을 잃어도 
   expect(store.detail(saved.id).availability).toBe("deleted")
   index.edit({ ...scope, revision: 3, action: "purge" })
   expect(store.detail(saved.id)).toMatchObject({ ...scope, availability: "missing" })
-  expect(store.inbox()).toEqual({ items: [{ ...saved, availability: "missing" }], unread: 1 })
+  expect(store.inbox()).toEqual({
+    items: [{ ...saved, title: null, availability: "missing" }],
+    unread: 1,
+  })
 })
 
 test("R07-AC4 표시 확인 전에는 읽지 않고 시계가 되돌아가도 해당 알림만 한 번 읽는다", () => {

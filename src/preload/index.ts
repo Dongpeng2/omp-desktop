@@ -3,6 +3,7 @@ import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { appApi, type Operation, quitBlocked } from "../shared/ipc"
+import { noticeId, notificationApi } from "../shared/notifications"
 import { checkpointApi } from "../shared/recovery"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
@@ -77,6 +78,12 @@ const desktop = {
     preview: method(checkpointApi.preview),
     restore: method(checkpointApi.restore),
     acknowledge: method(checkpointApi.acknowledge),
+  },
+  notifications: {
+    list: method(notificationApi.list),
+    open: method(notificationApi.open),
+    seen: method(notificationApi.seen),
+    onChanged: subscribe("notifications:changed", noticeId),
   },
   usage: { live: method(usageApi.live), report: method(usageApi.report) },
   session: {

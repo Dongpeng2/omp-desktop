@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import { receipt } from "../shared/chat"
 import { type ErrorCode, errorCode } from "../shared/ipc"
+import type { NoticeDisplay } from "../shared/notifications"
 import type { Edit, Folder, Scope, Session, Snapshot, Workspace } from "../shared/session"
 import type { ToolState } from "../shared/tools"
 import type { ProjectControls } from "./ProjectControls"
@@ -242,6 +243,13 @@ export function useSessions(
     connected: active !== undefined && active.generation !== lost,
     create,
     worktree,
+    follow(id: string, receive: (target: NoticeDisplay) => void) {
+      return run(async () => {
+        const { opened, display } = await value(window.desktop.notifications.open({ id }))
+        receive(display)
+        return opened
+      }, true)
+    },
     tools(mode: ToolState["mode"] | null) {
       if (active)
         return run(() =>
