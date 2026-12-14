@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태: T01 셸·T02·T15 기반 PR 병합, T03·T11 조회 리뷰 중.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거로, 제품 인수 결과가 아니다.
+**현재 상태: T01 셸·T02·T15 기반과 T03·T11 조회 병합, Q19 UI 전수 검수 중.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거로, 제품 인수 결과가 아니다.
 
-**다음 행동**: [작업 추적표](development/task-tracker.md)에서 T03·T11의 리뷰와 CI 결과를 대조하고 T04와 T10으로 이어 간다. [최근 작업 기록](work-log/2026-12-14.md#t03t11-세션-통합-검증) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
+**다음 행동**: [작업 추적표](development/task-tracker.md)에서 Q19 설정·공통 조작·기존 화면의 전후 검수를 마치고 T04와 T10으로 이어 간다. [최근 작업 기록](work-log/2026-12-14.md#t03t11-기반-병합과-q19-검수-시작) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
@@ -11,7 +11,7 @@
 | 무엇을 만들고 무엇을 제외하나? | [PRD](product/PRD.md) · [요구사항과 합의 번호](product/requirements.md) |
 | 어느 작업부터 시작하나? | [전체 계획](development/implementation-plan.md) · [현재 상태](development/task-tracker.md) |
 | 사용자가 확인할 동작은 무엇인가? | [기능 명세와 수용 기준](specs/README.md) |
-| 어느 화면에 어떻게 표시하나? | [화면 및 Q19 시안](design/screen-specifications.md) · [디자인 시스템](design/design-system.md) |
+| 어느 화면에 어떻게 표시하나? | [화면 및 Q19 시안](design/screen-specifications.md) · [원칙](design/design-principles.md) · [디자인 시스템](design/design-system.md) · [패턴](design/ui-patterns.md) · [검수표](design/ui-checklist.md) |
 | 기술 선택과 책임은 무엇인가? | [ADR](adr/0001-electron-omp.md) · [기술 스택](architecture/tech-stack.md) · [구조](architecture/overview.md) |
 | 어떤 데이터를 보존하고 어디서 검증하나? | [데이터](architecture/data-model.md) · [IPC](architecture/ipc-contract.md) · [OMP 연동](architecture/omp-integration.md) |
 | 무엇으로 완료를 입증하나? | [테스트 전략](testing/test-strategy.md) · [인수 시나리오](testing/acceptance-tests.md) · [완료 판정](development/completion-criteria.md) |
