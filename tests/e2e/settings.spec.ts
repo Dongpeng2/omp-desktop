@@ -21,6 +21,16 @@ test("R01-AC5 설정을 검색해 작은 창에서 단축키를 찾아도 분류
   const dialog = page.getByRole("dialog", { name: "Settings" })
   const search = dialog.getByRole("searchbox", { name: "Search settings" })
   await expect(search).toBeFocused({ timeout: 2500 })
+  const close = dialog.getByRole("button", { name: "Close" })
+  const safe = await close.evaluate((button) => {
+    const overlay = (
+      navigator as Navigator & { windowControlsOverlay?: { getTitlebarAreaRect(): DOMRect } }
+    ).windowControlsOverlay?.getTitlebarAreaRect()
+    const rect = button.getBoundingClientRect()
+    if (!overlay?.height) throw Error("창 제어 영역이 확인되지 않았습니다.")
+    return rect.right <= overlay.right || rect.top >= overlay.bottom
+  })
+  expect(safe).toBe(true)
   await search.fill("nothing matches")
   await expect(dialog.getByText("No matching settings.")).toBeVisible()
   await search.fill("terminal")

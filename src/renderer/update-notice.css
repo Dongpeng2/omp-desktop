@@ -1,0 +1,46 @@
+.statusbar .update-notice {
+  anchor-name: --update-button;
+  --control-height: 26px;
+  border-radius: 50%;
+  background: var(--selected);
+  color: var(--accent);
+}
+.statusbar .update-notice:hover,
+.statusbar .update-notice:active {
+  background: var(--accent);
+  color: var(--bg);
+}
+.statusbar .update-notice:focus-visible {
+  outline-offset: 1px;
+}
+.update-choice {
+  position: fixed;
+  position-anchor: --update-button;
+  inset: auto auto anchor(top) anchor(left);
+  margin: 0 0 8px;
+  width: min(306px, 90vw);
+  max-height: 70vh;
+  overflow: auto;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--control);
+  border-radius: var(--row-radius);
+  color: var(--fg);
+}
+.update-choice button {
+  width: 100%;
+  padding: 8px 12px;
+  justify-content: space-between;
+  font-size: 14px;
+}
+.update-choice span span {
+  display: block;
+  color: var(--muted);
+  font-size: var(--meta);
+  font-variant-numeric: tabular-nums;
+}
+@media (forced-colors: active) {
+  .update-notice {
+    border: 1px solid ButtonText;
+  }
+}

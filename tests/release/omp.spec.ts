@@ -40,8 +40,11 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
     PI_NO_TITLE: ompEnv.PI_NO_TITLE ?? "1",
   })
   const page = await app.firstWindow()
+  const updates = page.getByRole("button", { name: "OMP 업데이트 사용 가능", exact: true })
+  await expect(updates).toHaveCount(0)
   const dialog = page.getByRole("dialog")
-  const click = (name: string) => dialog.getByRole("button", { name, exact: true }).click()
+  const content = dialog.getByRole("region", { name: "설정 내용" })
+  const click = (name: string) => content.getByRole("button", { name, exact: true }).click()
   const managed = join(home, "omp", version, "omp.exe")
   const review = async (action: "설치" | "업데이트") => {
     const replacing = action === "업데이트"
@@ -74,7 +77,10 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
   expect(await field(connect, "SHA-256").textContent()).toBe(original)
   await answer(connect, "연결")
   await expect(dialog).toContainText("RPC-UI v2")
-  await click("업데이트 확인")
+  await page.keyboard.press("Escape")
+  await expect(updates).toBeVisible({ timeout: 30_000 })
+  await page.screenshot({ path: info.outputPath("omp-notice.png") })
+  await updates.click()
   await expect(
     dialog.getByRole("heading", {
       name: `업데이트 대상: 기존 설치본 · OMP ${version}`,
@@ -123,6 +129,7 @@ test("R02-AC2·3 공식 관리형 설치·기존 경로 업데이트·설정과 
   expect(await field(update, "파일 크기").textContent()).toBe(size)
   await answer(update, "업데이트")
   await expect(dialog).toContainText(`현재 선택: 기존 설치본 · OMP ${version}`, { timeout: 90_000 })
+  await expect(updates).toHaveCount(0)
   await expect(dialog).toContainText("RPC-UI v2")
   expect(await digest(path)).toBe(target)
   const backups = (await readdir(dir)).filter((x) => x.endsWith(".bak.exe"))

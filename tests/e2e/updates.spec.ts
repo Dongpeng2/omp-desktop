@@ -1,0 +1,56 @@
+import { answer, prompt } from "./consent"
+import { expect, test } from "./desktop"
+
+test("R17-AC1·2 Desktop 채널을 설정하고 인증 입력을 취소하면 계정과 알림이 남지 않는다", async ({
+  launch,
+}, info) => {
+  const app = await launch("ko")
+  const page = await app.firstWindow()
+  await page.setViewportSize({ width: 640, height: 440 })
+  await page.getByRole("button", { name: "설정", exact: true }).click()
+  const panel = page.getByRole("dialog")
+  await panel.getByRole("button", { name: "업데이트", exact: true }).click()
+  const apiStatus = () => page.evaluate(() => window.desktop.desktopUpdate.state())
+  const status = await apiStatus()
+  expect(status.ok && status.data.desktop.account).toBeUndefined()
+  await page.screenshot({ path: info.outputPath("settings-before-auth.png") })
+  const channel = panel.getByRole("combobox", { name: "업데이트 채널" })
+  await channel.selectOption("beta")
+  await expect
+    .poll(async () => {
+      const reply = await apiStatus()
+      return reply.ok && reply.data.desktop.channel
+    })
+    .toBe("beta")
+  await panel.getByRole("button", { name: "토큰으로 연결", exact: true }).click()
+  const auth = await prompt(app, "GitHub 계정을 확인할까요?")
+  const input = auth.getByLabel("세분화된 개인용 액세스 토큰", { exact: true })
+  await expect(input).toHaveAttribute("type", "password")
+  await expect(input).toHaveAttribute("autocomplete", "off")
+  await expect(auth.getByRole("button", { name: "취소" })).toBeFocused()
+  await expect(auth.locator("body")).toContainText("Windows")
+  await expect(auth.getByText("토큰을 입력하세요.")).toBeVisible({ timeout: 2000 })
+  await auth.screenshot({ path: info.outputPath("protected-login.png") })
+  expect(await auth.evaluate(() => "desktop" in window)).toBe(false)
+  const verify = auth.getByRole("button", { name: "계정 확인" })
+  await input.fill("wrong format")
+  await expect(verify).toBeDisabled()
+  await expect(auth.getByText("토큰 형식을 확인하세요.")).toBeVisible()
+  await auth.screenshot({ path: info.outputPath("protected-invalid.png") })
+  const value = `github_pat_${"Z".repeat(32)}`
+  await input.fill(value)
+  await expect(verify).toBeEnabled()
+  expect(JSON.stringify(await apiStatus())).not.toContain(value)
+  expect(await page.locator("body").innerText()).not.toContain(value)
+  await answer(auth, "계정 확인", false)
+  const cancelled = await apiStatus()
+  expect(cancelled.ok && cancelled.data.desktop.account).toBeUndefined()
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("button", { name: /업데이트 사용 가능/ })).toHaveCount(0)
+  const again = await launch("en")
+  const reopened = await again.firstWindow()
+  await reopened.getByRole("button", { name: "Settings", exact: true }).click()
+  await reopened.getByRole("button", { name: "Updates", exact: true }).click()
+  await expect(reopened.getByRole("combobox", { name: "Update channel" })).toHaveValue("beta")
+  await reopened.screenshot({ path: info.outputPath("after-restart.png") })
+})
