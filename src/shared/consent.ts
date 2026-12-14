@@ -1,6 +1,6 @@
 import type { Settings } from "./settings"
 
-export type ConsentField = { label: string; value: string; code?: boolean }
+export type ConsentField = { label: string; value: string; code?: boolean | "terminal-input" }
 export type Consent = {
   title: string
   fields: ConsentField[]

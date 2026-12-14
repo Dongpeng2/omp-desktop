@@ -4,6 +4,7 @@ import { catalogApi } from "../shared/catalog"
 import { appApi, type Operation } from "../shared/ipc"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
+import { type TerminalEvent, terminalApi, terminalChannel, terminalEvent } from "../shared/terminal"
 import { updateSnapshot, desktopUpdateApi as updates, updatesChanged } from "../shared/updates"
 
 async function call<I, O>(op: Operation<I, O>, input: I) {
@@ -25,6 +26,32 @@ const desktop = {
     preferences: method(appApi.preferences),
     settingsTransfer: method(appApi.settingsTransfer),
     diagnostics: method(diagnosticsApi),
+  },
+  terminal: {
+    target: method(terminalApi.target),
+    open: method(terminalApi.open),
+    focus: method(terminalApi.focus),
+    input: method(terminalApi.input),
+    paste: method(terminalApi.paste),
+    resize: method(terminalApi.resize),
+    ack: method(terminalApi.ack),
+    close: method(terminalApi.close),
+    recheck: method(terminalApi.recheck),
+    shortcuts: method(terminalApi.shortcuts),
+    shortcut: method(terminalApi.shortcut),
+    saveShortcut: method(terminalApi.saveShortcut),
+    deleteShortcut: method(terminalApi.deleteShortcut),
+    pending: () => call(terminalApi.pending, {}),
+    onOutput(callback: (event: TerminalEvent) => void) {
+      const listener = (_event: IpcRendererEvent, payload: unknown) => {
+        const result = terminalEvent.safeParse(payload)
+        if (result.success) callback(result.data)
+      }
+      ipcRenderer.on(terminalChannel, listener)
+      return () => {
+        ipcRenderer.off(terminalChannel, listener)
+      }
+    },
   },
   desktopUpdate: {
     state: () => call(updates.state, {}),

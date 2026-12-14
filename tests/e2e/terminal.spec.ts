@@ -1,0 +1,355 @@
+import { mkdir, readFile, stat } from "node:fs/promises"
+import { join } from "node:path"
+import type { ElectronApplication } from "playwright"
+import { chooseFolder } from "../omp/actions"
+import { answer, field, prompt } from "./consent"
+import { expect, test } from "./desktop"
+
+test("R08-AC4·5 확인한 CMD 한 탭의 실제 경로와 접기·다시 열기, 명령 실행과 종료 취소", async ({
+  home,
+  launch,
+}, info) => {
+  test.setTimeout(80000)
+  const { root, app, page, panel, shell } = await singleShell(launch, home)
+  await expect(panel).toBeVisible()
+  await page.screenshot({ path: info.outputPath("terminal-empty.png") })
+  await expect(shell).toBeEnabled({ timeout: 6500 })
+  await shell.selectOption("cmd")
+  const open = panel.getByRole("button", { name: "새 터미널" })
+  await open.click()
+  const check = await prompt(app, "터미널을 열까요?")
+  expect(await field(check, "시작 폴더").textContent()).toBe(root)
+  await expect(field(check, "셸")).toHaveText("CMD")
+  await answer(check, "터미널 열기", false)
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+  await open.click()
+  await answer(await prompt(app, "터미널을 열까요?"), "터미널 열기")
+  const input = panel
+    .getByRole("tabpanel", { name: "CMD · 1" })
+    .locator("textarea.xterm-helper-textarea")
+  await expect(input).toBeEnabled({ timeout: 18000 })
+  await expect(panel.locator(".xterm-rows:visible")).toContainText("terminal-work")
+  await expect(input).toBeFocused()
+  const path = join(root, "direct.txt")
+  await page.keyboard.type("echo DIRECT>direct.txt")
+  await page.keyboard.press("Enter")
+  await expect.poll(() => readFile(path, "utf8").catch(() => undefined)).toBe("DIRECT\r\n")
+  await page.keyboard.press("Control+Backquote")
+  await expect(panel).toBeHidden()
+  await page.keyboard.press("Control+Backquote")
+  await expect(panel.locator(".xterm-rows:visible")).toContainText("direct.txt")
+  await page.screenshot({ path: info.outputPath("terminal-cmd.png") })
+  await panel.getByRole("button", { name: "명령 관리" }).click()
+  const edit = page.getByRole("dialog", { name: "터미널 명령" })
+  await edit.getByRole("textbox", { name: "이름" }).fill("작업 확인")
+  await edit.getByRole("textbox", { name: "명령" }).fill("echo SHORTCUT>voluntary.txt")
+  await edit.getByRole("button", { name: "저장", exact: true }).click()
+  await expect(edit).toBeHidden()
+  const saved = join(root, "voluntary.txt")
+  const run = panel.getByRole("button", { name: "작업 확인", exact: true })
+  await run.click()
+  const first = await prompt(app, "명령을 실행할까요?")
+  await expect(field(first, "탭")).toHaveText("CMD · 1")
+  await expect(field(first, "명령")).toHaveText("echo SHORTCUT>voluntary.txt")
+  await answer(first, "실행", false)
+  await expect(stat(saved)).rejects.toMatchObject({ code: "ENOENT" })
+  await run.click()
+  await answer(await prompt(app, "명령을 실행할까요?"), "실행")
+  await expect.poll(() => readFile(saved, "utf8").catch(() => undefined)).toBe("SHORTCUT\r\n")
+  const close = panel.getByRole("button", { name: "탭 닫기", exact: true })
+  await close.click()
+  await answer(await prompt(app, "터미널을 닫을까요?"), "탭 닫기", false)
+  await expect(input).toBeEnabled()
+  await close.click()
+  await answer(await prompt(app, "터미널을 닫을까요?"), "탭 닫기")
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+})
+
+async function singleShell(launch: (lang?: string) => Promise<ElectronApplication>, home: string) {
+  const root = join(home, "terminal-work")
+  await mkdir(root)
+  const app = await launch()
+  const page = await app.firstWindow()
+  await chooseFolder(app, root)
+  await page.getByRole("button", { name: "폴더 추가", exact: true }).click()
+  await answer(await prompt(app, "이 폴더를 신뢰할까요?"), "폴더 신뢰")
+  await expect(page.getByRole("button", { name: "신뢰 철회" })).toBeVisible()
+  await page.keyboard.press("Control+Backquote")
+  const panel = page.getByRole("region", { name: "터미널", exact: true })
+  const shell = panel.getByRole("combobox", { name: "셸" })
+  const tabs = panel.getByRole("tab")
+  const live = panel.getByRole("tabpanel")
+  async function open(id: string) {
+    await expect(shell).toBeEnabled({ timeout: 9500 })
+    await shell.selectOption(id)
+    await panel.getByRole("button", { name: "새 터미널" }).click()
+    await answer(await prompt(app, "터미널을 열까요?"), "터미널 열기")
+    await expect(live.locator("textarea.xterm-helper-textarea")).toBeFocused({ timeout: 16000 })
+    await expect(live.locator(".xterm-rows")).toContainText("terminal-work", { timeout: 14000 })
+  }
+  return { app, page, panel, shell, tabs, live, root, open }
+}
+
+test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료 승인을 섞지 않는다", async ({
+  home,
+  launch,
+}, info) => {
+  test.setTimeout(85000)
+  const { app, page, tabs, live, root, open, shell } = await singleShell(launch, home)
+  await open("cmd")
+  const cmd = live.locator(".xterm-rows")
+  await page.keyboard.type("chcp 65001")
+  await page.keyboard.press("Enter")
+  await expect(cmd).toContainText("65001")
+  await page.keyboard.type("echo ")
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send("Input.imeSetComposition", { text: "취소", selectionStart: 2, selectionEnd: 2 })
+  await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 })
+  await cdp.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 })
+  await cdp.send("Input.imeSetComposition", { text: "한글", selectionStart: 2, selectionEnd: 2 })
+  await cdp.send("Input.insertText", { text: "한글" })
+  await cdp.detach()
+  await page.keyboard.type(">compose.txt")
+  await page.keyboard.press("Enter")
+  await expect
+    .poll(() => readFile(join(root, "compose.txt"), "utf8").catch(() => undefined))
+    .toBe("한글\r\n")
+  await expect(cmd).toContainText("compose.txt")
+  await expect(live).toHaveAttribute("aria-busy", "false")
+  const lines = "echo FIRST>first.txt\necho SECOND>second.txt\n"
+  await page.keyboard.insertText(lines)
+  const check = await prompt(app, "터미널에 붙여넣을까요?")
+  expect(await field(check, "붙여넣을 내용").textContent()).toBe(
+    lines.replaceAll("\n", " ⟦Enter⟧\n"),
+  )
+  await expect(check.getByRole("alertdialog")).toContainText(
+    "줄바꿈마다 명령이 실행될 수 있습니다.",
+  )
+  await expect(field(check, "탭")).toHaveText("CMD · 1")
+  await check.screenshot({ path: info.outputPath("terminal-paste.png") })
+  await answer(check, "붙여넣기", false)
+  await expect(stat(join(root, "first.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+  await expect(live.locator("textarea")).toBeFocused()
+  await page.keyboard.insertText(lines)
+  await answer(await prompt(app, "터미널에 붙여넣을까요?"), "붙여넣기")
+  for (const n of ["first", "second"])
+    await expect
+      .poll(() => readFile(join(root, n + ".txt"), "utf8").catch(() => undefined))
+      .toBe(n.toUpperCase() + "\r\n")
+  await open("powershell")
+  await expect(tabs).toHaveText(["CMD · 1", "Windows PowerShell · 2"])
+  await page.keyboard.type("Set-Content from-ps.txt -Value SECOND -Encoding ascii")
+  await page.keyboard.press("Enter")
+  await expect
+    .poll(() => readFile(join(root, "from-ps.txt"), "utf8").catch(() => undefined), {
+      timeout: 12500,
+    })
+    .toBe("SECOND\r\n")
+  await tabs.last().press("ArrowLeft")
+  await expect(live).toHaveAccessibleName("CMD · 1")
+  await expect(cmd).toContainText("compose.txt")
+  await expect(cmd).not.toContainText("Set-Content")
+  await expect(shell).toBeEnabled()
+  await page.screenshot({ path: info.outputPath("terminal-tabs.png") })
+  await page.getByRole("button", { name: "신뢰 철회", exact: true }).click()
+  const revoke = await prompt(app)
+  await revoke.screenshot({ path: info.outputPath("terminal-revoke.png") })
+  await answer(revoke, "철회", true)
+  await answer(await prompt(app, "실행 중인 터미널을 닫을까요?"), "터미널 닫기", false)
+  await expect(page.getByRole("button", { name: "신뢰 철회" })).toBeEnabled()
+  await expect(tabs).toHaveCount(2)
+  const main = await app.browserWindow(page)
+  await main.evaluate((w) => w.close())
+  const closing = await prompt(app, "실행 중인 터미널을 닫을까요?")
+  await expect(field(closing, "CMD · 1")).toHaveText(root)
+  await expect(field(closing, "Windows PowerShell · 2")).toHaveText(root)
+  await closing.screenshot({ path: info.outputPath("terminal-exit.png") })
+  await answer(closing, "터미널 닫기", false)
+  await expect(tabs).toHaveCount(2)
+  await main.evaluate((w) => w.close())
+  const exit = app.waitForEvent("close")
+  await answer(await prompt(app, "실행 중인 터미널을 닫을까요?"), "터미널 닫기")
+  await exit
+})
+
+test("R08-AC4·5 / R14 강제 종료는 셸 자식까지 회수하고 원래 탭과 권한을 복원하지 않는다", async ({
+  launch,
+  home,
+}, info) => {
+  test.setTimeout(85000)
+  const { app, page, open, root } = await singleShell(launch, home)
+  await open("cmd")
+  const childPath = join(root, "owned.txt")
+  await page.keyboard.type(
+    '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -Command "[IO.File]::WriteAllText((Join-Path $pwd owned.txt),$PID);Start-Sleep 90"',
+  )
+  await page.keyboard.press("Enter")
+  const pid = async () => Number(await readFile(childPath, "utf8").catch(() => ""))
+  await expect.poll(pid, { timeout: 17000 }).toBeGreaterThan(0)
+  const child = await pid()
+  expect(process.kill(child, 0)).toBe(true)
+  const exit = app.waitForEvent("close")
+  expect(process.kill(await app.evaluate(() => process.pid), "SIGKILL")).toBe(true)
+  await exit
+  await expect
+    .poll(
+      () => {
+        try {
+          process.kill(child, 0)
+          return true
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === "ESRCH") return false
+          throw e
+        }
+      },
+      { timeout: 14000 },
+    )
+    .toBe(false)
+  const next = await launch("en")
+  const visible = await next.firstWindow()
+  await next.evaluate(({ BrowserWindow, nativeTheme }) => {
+    nativeTheme.themeSource = "dark"
+    BrowserWindow.getAllWindows()[0]?.setSize(640, 440)
+  })
+  const terminal = visible.getByRole("region", { name: "Terminal", exact: true })
+  await expect(visible.getByRole("navigation")).toBeVisible()
+  if (!(await terminal.isVisible())) await visible.keyboard.press("Control+Backquote")
+  await expect(terminal).toBeVisible()
+  await expect(terminal.getByRole("tab")).toHaveCount(0)
+  const pending = terminal.getByRole("alert")
+  await expect(pending).toContainText(root)
+  await expect(pending).toContainText("CMD")
+  const add = terminal.getByRole("button", { name: "New terminal", exact: true })
+  await expect(add).toBeDisabled()
+  await visible.screenshot({ path: info.outputPath("terminal-recover.png") })
+  await pending.getByRole("button", { name: "Recheck" }).press("Enter")
+  await expect(pending).toHaveCount(0)
+  await expect(add).toBeEnabled()
+  await expect(terminal.getByRole("tab")).toHaveCount(0)
+  await visible.screenshot({ path: info.outputPath("terminal-cleared.png") })
+})
+
+test("R08-AC4·5 Git Bash와 CMD는 선택한 폴더에서만 입력을 받고 신뢰를 철회하면 해당 버퍼를 비운다", async ({
+  home,
+  launch,
+}, info) => {
+  test.setTimeout(90000)
+  const { app, page, panel, tabs, root, live, open, shell } = await singleShell(launch, home)
+  const next = join(home, "shell-second")
+  await mkdir(next)
+  await open("cmd")
+  await page.keyboard.type("echo ONLY_FIRST")
+  await page.keyboard.press("Enter")
+  const nav = page.getByRole("navigation")
+  await chooseFolder(app, next)
+  await nav.getByRole("button", { name: "폴더 추가", exact: true }).click()
+  await answer(await prompt(app, "이 폴더를 신뢰할까요?"), "폴더 신뢰")
+  await expect(tabs).toHaveCount(0)
+  await expect(shell).toBeEnabled({ timeout: 10000 })
+  await shell.selectOption("git-bash")
+  await panel.getByRole("button", { name: "새 터미널" }).click()
+  const permit = await prompt(app, "터미널을 열까요?")
+  await expect(field(permit, "시작 폴더")).toHaveText(next)
+  await expect(permit.locator("main")).toContainText("시작 크기")
+  await permit.screenshot({ path: info.outputPath("terminal-grid.png") })
+  await answer(permit, "터미널 열기")
+  const focus = live.locator("textarea.xterm-helper-textarea")
+  await expect(focus).toBeFocused({ timeout: 18000 })
+  await page.keyboard.type("echo SECOND >second.txt")
+  await page.keyboard.press("Enter")
+  await expect
+    .poll(() => readFile(join(next, "second.txt"), "utf8").catch(() => ""), { timeout: 10000 })
+    .toContain("SECOND")
+  await expect(stat(join(root, "second.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+  await expect(live).not.toContainText("ONLY_FIRST")
+  await nav.getByRole("button", { name: "terminal-work", exact: true }).click()
+  await expect(tabs).toHaveText(["CMD · 1"])
+  await expect(focus).toBeFocused()
+  await expect(live).toContainText("ONLY_FIRST")
+  await page.keyboard.type("echo FIRST >first.txt")
+  await page.keyboard.press("Enter")
+  await expect
+    .poll(() => readFile(join(root, "first.txt"), "utf8").catch(() => ""))
+    .toContain("FIRST")
+  await expect(stat(join(next, "first.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+  await page.getByRole("button", { name: "신뢰 철회", exact: true }).click()
+  await answer(await prompt(app, "프로젝트 신뢰를 철회할까요?"), "철회")
+  const close = await prompt(app, "실행 중인 터미널을 닫을까요?")
+  await expect(field(close, "CMD · 1")).toHaveText(root)
+  await expect(close.locator("main")).not.toContainText(next)
+  await answer(close, "터미널 닫기")
+  await expect(nav).toContainText("신뢰 필요")
+  await expect(tabs).toHaveCount(0)
+  await expect(panel).not.toContainText("ONLY_FIRST")
+  await nav.getByRole("button", { name: /terminal-work/ }).click()
+  await answer(await prompt(app, "이 폴더를 신뢰할까요?"), "폴더 신뢰")
+  await expect(page.getByRole("button", { name: "신뢰 철회", exact: true })).toBeEnabled()
+  await expect(tabs).toHaveCount(0)
+  await nav.getByRole("button", { name: "shell-second", exact: true }).click()
+  await expect(tabs).toHaveText(["Git Bash · 2"])
+  await expect(focus).toBeFocused()
+  const grid = live.locator(".xterm-screen")
+  await expect(panel.getByRole("status")).toContainText(/고정 · \d+ × \d+/)
+  const original = await grid.boundingBox()
+  expect(original?.width).toBeGreaterThan(540)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
+  await expect(live).toHaveCSS("overflow", "auto")
+  await expect.poll(() => live.evaluate((pane) => pane.scrollWidth > pane.clientWidth)).toBe(true)
+  const compact = await grid.boundingBox()
+  expect(compact?.width).toBe(original?.width)
+  expect(compact?.height).toBe(original?.height)
+  await page.screenshot({ path: info.outputPath("terminal-bash.png") })
+  await page.keyboard.type("exit 7")
+  await page.keyboard.press("Enter")
+  await expect(panel.getByRole("status")).toContainText("코드 7", { timeout: 13000 })
+  await page.screenshot({ path: info.outputPath("terminal-bash-ended.png") })
+})
+
+test("R08-AC4·5 150% Git Bash가 좁은 패널에서 커서와 전체 명령을 보존한다", async ({
+  home,
+  launch,
+}, info) => {
+  test.setTimeout(90000)
+  const { app, page, root, panel, shell, live } = await singleShell(
+    () => launch("ko", {}, 1.5),
+    home,
+  )
+  expect(await page.evaluate(() => devicePixelRatio)).toBeCloseTo(1.5)
+  await expect(shell).toBeEnabled({ timeout: 9000 })
+  await shell.selectOption("git-bash")
+  await panel.getByRole("button", { name: "새 터미널" }).click()
+  await answer(await prompt(app, "터미널을 열까요?"), "터미널 열기")
+  const input = live.locator("textarea.xterm-helper-textarea")
+  await expect(input).toBeFocused({ timeout: 18000 })
+  await expect(live.locator(".xterm-rows")).toContainText("bash-")
+  await app.evaluate(({ BrowserWindow, nativeTheme }) => {
+    nativeTheme.themeSource = "dark"
+    BrowserWindow.getAllWindows()[0]?.setSize(640, 440)
+  })
+  await page.keyboard.type("echo this-key-sequence-starts-at-column-one > typed.txt")
+  await expect.poll(() => live.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+  await page.screenshot({ path: info.outputPath("terminal-scale.png") })
+  await page.keyboard.press("Enter")
+  await expect
+    .poll(() => readFile(join(root, "typed.txt"), "utf8").catch(() => ""))
+    .toMatch(/^this-key-sequence-starts-at-column-one\r?\n$/)
+  await expect.poll(() => live.evaluate((el) => el.scrollLeft)).toBeLessThan(100)
+  await panel.getByRole("button", { name: "명령 관리" }).click()
+  const edit = page.getByRole("dialog", { name: "터미널 명령" })
+  await edit.getByRole("textbox", { name: "이름" }).fill("입력 확인")
+  await edit.getByRole("textbox", { name: "명령" }).fill("echo VERIFIED > button.txt")
+  await edit.getByRole("button", { name: "저장", exact: true }).click()
+  await expect(edit).toBeHidden()
+  await expect(stat(join(root, "button.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+  await panel.getByRole("button", { name: "입력 확인", exact: true }).click()
+  const confirm = await prompt(app, "명령을 실행할까요?")
+  await expect(field(confirm, "탭")).toHaveText("Git Bash · 1")
+  await answer(confirm, "실행")
+  await expect
+    .poll(() => readFile(join(root, "button.txt"), "utf8").catch(() => ""))
+    .toMatch(/^VERIFIED\r?\n$/)
+  await page.screenshot({ path: info.outputPath("terminal-button.png") })
+  await panel.getByRole("button", { name: "탭 닫기", exact: true }).click()
+  await answer(await prompt(app, "터미널을 닫을까요?"), "탭 닫기")
+  await expect(panel.getByRole("tab")).toHaveCount(0)
+})

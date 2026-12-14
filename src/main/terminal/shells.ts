@@ -2,6 +2,7 @@ import { execFile } from "node:child_process"
 import { lstat, realpath } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { promisify } from "node:util"
+import { shellName } from "../../shared/terminal"
 import { DesktopError } from "../ipc"
 
 const run = promisify(execFile)
@@ -81,7 +82,7 @@ export function distributions(output: string) {
     if (!name) continue
     items.push({
       id: `wsl:${name}`,
-      name: `WSL: ${name}`,
+      name: shellName(`wsl:${name}`),
       args: (cwd: string) => [
         "--distribution",
         name,
@@ -110,14 +111,14 @@ async function candidates(env: System, id?: string) {
   if ((id === undefined || id === "powershell") && (await installed(ps))) {
     items.push({
       id: "powershell",
-      name: "Windows PowerShell",
+      name: shellName("powershell"),
       file: ps,
       path: [dirname(ps)],
       args: () => ["-NoLogo", "-NoProfile"],
     })
   }
   if ((id === undefined || id === "cmd") && (await installed(cmd))) {
-    items.push({ id: "cmd", name: "CMD", file: cmd, args: () => ["/d"] })
+    items.push({ id: "cmd", name: shellName("cmd"), file: cmd, args: () => ["/d"] })
   }
   if (id === undefined || id === "git-bash") {
     const value = await registry(
@@ -138,7 +139,7 @@ async function candidates(env: System, id?: string) {
       ) {
         items.push({
           id: "git-bash",
-          name: "Git Bash",
+          name: shellName("git-bash"),
           file,
           path: [mingw, usr],
           args: () => ["--noprofile", "--norc", "-i"],

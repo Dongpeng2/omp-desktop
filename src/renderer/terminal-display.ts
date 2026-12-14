@@ -65,25 +65,60 @@ export function bindDisplay(
     },
     capture,
   )
+  // Chromium can report an untrusted compositionend after real IME input. Only a
+  // trusted composing input supplies text; the next real keystroke commits it.
+  let composing = ""
+  function commit(text = composing) {
+    composing = ""
+    if (!text) return
+    if (/[\p{Cc}\u2028\u2029]/u.test(text)) paste(text)
+    else onKey(text)
+  }
+  textarea.addEventListener(
+    "blur",
+    () => {
+      composing = ""
+    },
+    capture,
+  )
+  textarea.addEventListener(
+    "compositionstart",
+    (e) => {
+      if (userInput(e)) commit()
+    },
+    capture,
+  )
+  textarea.addEventListener(
+    "compositionupdate",
+    (e) => {
+      if (userInput(e)) composing = e.data
+    },
+    capture,
+  )
+  textarea.addEventListener(
+    "compositionend",
+    (e) => {
+      if (!userInput(e)) return
+      commit(e.data)
+    },
+    capture,
+  )
   term.onKey(({ key, domEvent }) => {
     if (!userInput(domEvent) || domEvent.isComposing || domEvent.keyCode === 229) return
     domEvent.preventDefault()
+    commit()
     onKey(key)
   })
-
-  // IME 확정과 가상 키보드는 onKey를 거치지 않는다. textarea 전체나 출력은 읽지 않는다.
-  function insert(event: CompositionEvent | InputEvent) {
-    if (!userInput(event) || !event.data) return
-    if (event instanceof InputEvent && (event.isComposing || event.inputType !== "insertText")) {
-      return
-    }
-    event.preventDefault()
-    if (/[\p{Cc}\u2028\u2029]/u.test(event.data)) paste(event.data)
-    else onKey(event.data)
-  }
-  textarea.addEventListener("compositionend", insert, capture)
-  textarea.addEventListener("beforeinput", insert, capture)
-
+  textarea.addEventListener(
+    "beforeinput",
+    (e) => {
+      if (!userInput(e) || e.isComposing || e.inputType !== "insertText" || !e.data) return
+      e.preventDefault()
+      commit()
+      commit(e.data)
+    },
+    capture,
+  )
   function invalidate() {
     revision++
     if (term.hasSelection()) term.clearSelection()
@@ -113,10 +148,11 @@ export function bindDisplay(
           pending--
           done()
         })
-        // 위로 스크롤해서 바뀐 줄이 화면 밖이면 xterm이 자체 갱신을 생략한다.
-        if (term.buffer.active.viewportY !== term.buffer.active.baseY) term.refresh(0, 0)
+        // 스크롤 밖의 줄이나 제어열뿐인 출력은 xterm이 렌더를 생략할 수 있다.
+        term.refresh(0, 0)
       })
     },
+    invalidate,
     resize(cols: number, rows: number) {
       term.resize(cols, rows)
     },

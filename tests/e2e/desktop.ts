@@ -6,7 +6,11 @@ import { type ElectronApplication, _electron as electron } from "playwright"
 
 export const test = base.extend<{
   home: string
-  launch: (lang?: string, env?: Record<string, string>) => Promise<ElectronApplication>
+  launch: (
+    lang?: string,
+    env?: Record<string, string>,
+    scale?: number,
+  ) => Promise<ElectronApplication>
 }>({
   home: async ({ browserName }, use) => {
     const home = await mkdtemp(join(await realpath(tmpdir()), `omp-desktop-${browserName}-`))
@@ -16,17 +20,22 @@ export const test = base.extend<{
       await rm(home, { recursive: true, force: true, maxRetries: 5 })
     }
   },
-  launch: async ({ home }, use) => {
+  launch: async ({ home }, use, info) => {
     let app: ElectronApplication | undefined
     try {
       const system = process.env.SystemRoot ?? "C:\\Windows"
       const profile = join(home, "profile")
       const agent = join(profile, ".omp", "agent")
       await mkdir(agent, { recursive: true })
-      await use(async (lang = "ko", env = {}) => {
+      await use(async (lang = "ko", env = {}, scale) => {
         await app?.close()
         app = await electron.launch({
-          args: [".", `--user-data-dir=${home}`, `--lang=${lang}`],
+          args: [
+            ".",
+            `--user-data-dir=${home}`,
+            `--lang=${lang}`,
+            ...(scale ? [`--force-device-scale-factor=${scale}`] : []),
+          ],
           env: {
             SystemRoot: system,
             WINDIR: system,
@@ -57,7 +66,12 @@ export const test = base.extend<{
         return app
       })
     } finally {
-      await app?.close()
+      // A failed flow can leave a native child or an unanswered close prompt in the isolated app.
+      if (app && info.status !== info.expectedStatus && app.process().exitCode === null) {
+        const closing = app.waitForEvent("close")
+        process.kill(await app.evaluate(() => process.pid), "SIGKILL")
+        await closing
+      } else await app?.close()
     }
   },
 })

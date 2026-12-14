@@ -11,7 +11,7 @@ import {
   SquarePen,
   SquareTerminal,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useState } from "react"
+import { lazy, Suspense, useEffect, useEffectEvent, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
@@ -29,6 +29,8 @@ import { categoryNames, SettingsDialog, type SettingsPage } from "./SettingsDial
 import { UpdateNotice } from "./UpdateNotice"
 import { Updates } from "./Updates"
 import { useSessions } from "./useSessions"
+
+const TerminalDeck = lazy(() => import("./TerminalDeck"))
 
 export function Workspace({
   settings,
@@ -146,7 +148,7 @@ export function Workspace({
     terminal: () => changeLayout({ terminal: !layout.terminal }),
   }
   const keydown = useEffectEvent((event: KeyboardEvent) => {
-    if (modal) return
+    if (modal || (event.target instanceof Element && event.target.closest("dialog[open]"))) return
     const chord = binding(event)
     if (!chord) return
     const id = (Object.keys(shortcuts) as Action[]).find((key) => shortcuts[key] === chord)
@@ -298,13 +300,30 @@ export function Workspace({
     </section>
   )
   const terminal = (
-    <section aria-label={names.terminal} className="terminal">
-      <div className="flex items-center justify-between">
-        <h2>{names.terminal}</h2>
-        <Close ko={ko} onClose={actions.terminal} />
-      </div>
-      <p>{needsFolder ?? (ko ? "터미널이 연결되지 않았습니다." : "Terminal not connected.")}</p>
-    </section>
+    <Suspense
+      fallback={
+        <section aria-label={names.terminal} className="terminal">
+          <h2>{names.terminal}</h2>
+          <p>{needsFolder ?? (ko ? "셸 확인 중…" : "Checking shells…")}</p>
+        </section>
+      }
+    >
+      <TerminalDeck
+        ko={ko}
+        projects={selection.projects}
+        visible={layout.terminal}
+        suspended={modal !== null}
+        onHide={actions.terminal}
+        target={
+          current?.trusted
+            ? {
+                projectId: current.projectId,
+                workspaceId: view?.workspace.workspaceId ?? current.workspaceId,
+              }
+            : undefined
+        }
+      />
+    </Suspense>
   )
   return (
     <>

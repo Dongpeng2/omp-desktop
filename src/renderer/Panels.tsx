@@ -17,12 +17,14 @@ function Panel({
   min,
   max,
   overlayHeight,
+  hidden,
   label,
   onChange,
   children,
 }: {
   field: Size
   overlayHeight?: number
+  hidden?: boolean
   size: number
   min: number
   max: number
@@ -67,6 +69,7 @@ function Panel({
   return (
     <div
       className={`panels-${field}`}
+      hidden={hidden}
       style={bottom ? { height: value } : { width: value, height: overlayHeight }}
     >
       <div className="panels-slot">{children}</div>
@@ -139,6 +142,10 @@ export function Panels({
     return () => window.removeEventListener("resize", resize)
   }, [])
 
+  const [opened, keep] = useState(layout.terminal)
+  useEffect(() => {
+    if (layout.terminal) keep(true)
+  }, [layout.terminal])
   const space = width - minCenter
   const overlay = layout.right && space < minRight + (layout.left ? minLeft : 0)
   const leftLimit = Math.min(640, space - (layout.right && !overlay ? minRight : 0))
@@ -170,8 +177,9 @@ export function Panels({
       )}
       <div className="panels-center" style={{ paddingTop: overlayHeight }}>
         <div className="panels-slot">{children}</div>
-        {layout.terminal && (
+        {(opened || layout.terminal) && (
           <Panel
+            hidden={!layout.terminal}
             field="terminalHeight"
             size={Math.min(layout.terminalHeight, terminalLimit)}
             min={minTerminal}

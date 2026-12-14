@@ -6,6 +6,7 @@ import { choose, confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import type { Projects } from "./projects"
 import type { Runtime } from "./runtime"
+import type { Terminals } from "./terminal/terminals"
 
 function projectPath(path: string, ko: boolean) {
   return { label: ko ? "프로젝트 경로" : "Project path", value: path, code: true }
@@ -51,6 +52,7 @@ export function bindProjects(
   store: Projects | undefined,
   runtime: Runtime,
   korean: () => boolean,
+  terminals?: Terminals,
 ) {
   let pending: ReturnType<Projects["candidate"]> | undefined
   function projects() {
@@ -136,6 +138,7 @@ export function bindProjects(
       action: ko ? "철회" : "Revoke",
     })
     return runtime.exclusive(async () => {
+      await terminals?.shutdown(projectId)
       await runtime.release(projectId)
       projects().revoke(projectId, revision)
       return list()

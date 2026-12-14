@@ -2,6 +2,8 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from "electron"
 import { appApi } from "../shared/ipc"
+import { runtimeApi } from "../shared/runtime-api"
+import { terminalApi } from "../shared/terminal"
 import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
 import { bindDialogs, korean } from "./dialogs"
@@ -12,6 +14,7 @@ import { Projects } from "./projects"
 import { bindReports } from "./report"
 import { Runtime } from "./runtime"
 import { Sessions } from "./sessions"
+import { Terminals } from "./terminal/terminals"
 import { transfer } from "./transfer"
 import { bindUpdates } from "./updates"
 import { launch } from "./updates/launch"
@@ -89,6 +92,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
             win.webContents.mainFrame.url === url &&
             pending === 1 &&
             !runtime.active &&
+            !terminals?.active &&
             idle(db)
           if (reserved || !available()) throw new DesktopError("busy")
           reserved = true
@@ -139,6 +143,11 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
     (channel) => {
       if (reserved || (checking && channel !== appApi.snapshot.channel))
         throw new DesktopError("busy")
+      if (
+        (channel === runtimeApi.install.channel && terminals?.locked) ||
+        (channel === terminalApi.open.channel && runtime.active)
+      )
+        throw new DesktopError("busy")
       pending++
       return () => {
         pending--
@@ -157,10 +166,12 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   )
   const runtime = new Runtime(win, db, shared, ko, updates.omp)
   const projects = db ? new Projects(db) : undefined
+  const terminals = db && projects ? new Terminals(win, db, projects, ko) : undefined
+  terminals?.bind(handle)
   const sessions = db && projects ? new Sessions(win, db, projects, runtime, ko) : undefined
   runtime.bind(handle, sessions)
   sessions?.bind(handle)
-  bindProjects(handle, win, db, projects, runtime, ko)
+  bindProjects(handle, win, db, projects, runtime, ko, terminals)
   bindReports(handle, win, diagnostics, runtime, ko)
   win.once("closed", () => db?.close())
   handle(appApi.snapshot, () => preferences.current)
@@ -185,6 +196,21 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       event.preventDefault()
       void runtime.idle.then(() => {
         if (!win.isDestroyed()) win.close()
+      })
+      return
+    }
+    if (terminals?.active) {
+      event.preventDefault()
+      queueMicrotask(() => {
+        void runtime
+          .exclusive(() => terminals.shutdown())
+          .then(() => {
+            if (!win.isDestroyed()) win.close()
+          })
+          .catch((error) => {
+            if (!(error instanceof DesktopError && error.code === "cancelled"))
+              diagnostics.record("busy", "project")
+          })
       })
       return
     }
