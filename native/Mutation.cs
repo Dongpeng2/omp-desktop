@@ -160,6 +160,11 @@ static partial class Mutation
     static void Run()
     {
         string[] request = Line(180000).Split(' ');
+        if (request[0] == "I1")
+        {
+            PublishIndex(request);
+            return;
+        }
         if (request[0] == "P1")
         {
             for (;;)

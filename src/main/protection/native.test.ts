@@ -17,7 +17,7 @@ import {
 } from "node:fs"
 import { watch } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { afterAll, beforeAll, expect, test } from "vitest"
 
@@ -168,6 +168,130 @@ test.each([0, bytes.length, 131073])(
   },
 )
 
+function indexFixture() {
+  const { root, parent, path, file } = fixture(true)
+  const admin = join(root, ".git")
+  mkdirSync(admin)
+  const index = join(admin, "index")
+  const lock = index + ".lock"
+  const current = Buffer.alloc(256, 3)
+  const next = Buffer.alloc(8193, 7)
+  writeFileSync(index, current)
+  const mtime = lstatSync(index, { bigint: true }).mtimeNs
+  const chain: string[] = []
+  for (let p = root; dirname(p) !== p; p = dirname(p)) chain.unshift(identity(p))
+  const command = [
+    "I1",
+    randomUUID(),
+    encode(root),
+    chain.join(","),
+    identity(admin),
+    encode("안쪽/" + file),
+    identity(parent),
+    identity(path),
+    hash(original),
+    identity(index),
+    hash(current),
+    String(mtime / 100n + 116444736000000000n),
+    hash(next),
+    String(next.length),
+  ]
+  return { command, root, admin, index, lock, current, mtime, next, path }
+}
+
+test("인덱스의 원래 수정 시각을 유지하고 잠금으로 확인한 파일만 한 번에 게시한다", async () => {
+  const { index, lock, current, mtime, next, command, path } = indexFixture()
+  let ready = ""
+  await run(command, async (read, send) => {
+    ready = await read()
+    expect(ready).toMatch(/^READY [0-9]+:[0-9]+$/)
+    expect(lstatSync(lock).size).toBe(0)
+    expect(readFileSync(index)).toEqual(current)
+    expect(() => writeFileSync(path, "outside")).toThrow()
+    send("DATA\n")
+    send(next)
+    expect(await read()).toBe("PREPARED")
+    expect(readFileSync(index)).toEqual(current)
+    expect(() => writeFileSync(index, "outside")).toThrow()
+    expect(() => renameSync(lock, lock + ".other")).toThrow()
+    send("GO\n")
+    expect(await read()).toBe(ready.replace("READY", "PUBLISHED"))
+    expect(await read()).toBe("DONE")
+  })
+  expect(ready).toBe("READY " + identity(index))
+  expect(lstatSync(index, { bigint: true }).mtimeNs).toBe(mtime)
+  expect(readFileSync(index)).toEqual(next)
+  expect(readFileSync(path)).toEqual(original)
+  expect(existsSync(lock)).toBe(false)
+})
+test.each([
+  "MERGE_HEAD",
+  "REBASE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "sequencer",
+  "rebase-apply",
+  "rebase-merge",
+  "BISECT_LOG",
+  "reftable",
+])("확인 뒤 저장소 작업 %s이 시작되면 인덱스와 미확인 잠금을 남긴다", async (marker) => {
+  const { command, admin, current, index, lock, next } = indexFixture()
+  await run(
+    command,
+    async (read, send) => {
+      expect(await read()).toMatch(/^READY /)
+      send("DATA\n")
+      send(next)
+      expect(await read()).toBe("PREPARED")
+      writeFileSync(join(admin, marker), "진행 중")
+      send("GO\n")
+      expect(await read()).toBe("ERROR conflict")
+    },
+    1,
+  )
+  expect(readFileSync(index).equals(current)).toBe(true)
+  expect(readFileSync(lock).equals(next)).toBe(true)
+})
+
+test.each(["parent", "helper", "pipe"] as const)(
+  "게시 허용 전 %s 중단 시 후보를 원본으로 오인하지 않는다",
+  async (kind) => {
+    const { command, current, index, lock, next } = indexFixture()
+    let ready = ""
+    await run(
+      command,
+      async (read, send, stop) => {
+        ready = await read()
+        expect(ready).toMatch(/^READY /)
+        send("DATA\n")
+        send(next)
+        expect(await read()).toBe("PREPARED")
+        stop()
+        if (kind === "pipe") expect(await read()).toBe("ERROR io")
+      },
+      kind === "pipe" ? 1 : kind,
+    )
+    expect(readFileSync(index).equals(current)).toBe(true)
+    expect(readFileSync(lock).equals(next)).toBe(true)
+    expect(ready).toBe("READY " + identity(lock))
+  },
+)
+
+test.each(["외부 잠금", "부모 변경", "원본 변경", "작업 파일 변경", "시각 변경"])(
+  "%s이면 교체하거나 미상 잠금을 치우지 않는다",
+  async (reason) => {
+    const { command, current, index, lock, path } = indexFixture()
+    const external = Buffer.from("외부 작업")
+    if (reason === "외부 잠금") writeFileSync(lock, external)
+    if (reason === "부모 변경") command[4] = identity(base)
+    if (reason === "원본 변경") command[10] = hash(external)
+    if (reason === "작업 파일 변경") writeFileSync(path, external)
+    if (reason === "시각 변경") command[11] = "1"
+    await run(command, async (read) => expect(await read()).toBe("ERROR conflict"), 1)
+    expect(readFileSync(index).equals(current)).toBe(true)
+    if (reason === "외부 잠금") expect(readFileSync(lock)).toEqual(external)
+    else expect(existsSync(lock)).toBe(false)
+  },
+)
 test("원본과 부모를 잠근 채 원본 분리·준비본 게시·원본 정리 승인을 각각 기다린다", async () => {
   const { path, parent, stage, held, command } = fixture(true)
   await run(command, async (read, send) => {

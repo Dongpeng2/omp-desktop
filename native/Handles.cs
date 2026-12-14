@@ -214,11 +214,16 @@ static partial class Mutation
             Require(TryRename(source, name), "conflict");
         }
 
-        bool TryRename(FileStream source, string name)
+        bool TryRename(FileStream source, string name, bool replaceIndex = false)
         {
-            // x64 FILE_RENAME_INFORMATION. ReplaceIfExists remains FALSE.
+            // x64 FILE_RENAME_INFORMATION. Replacement is exclusive to I1's index promotion.
             int length = name.Length * 2;
             var info = new byte[24 + length];
+            if (replaceIndex)
+            {
+                Require(name == "index" && Leaf == "index", "invalid");
+                info[0] = 1;
+            }
             BitConverter.GetBytes(Directory.DangerousGetHandle().ToInt64()).CopyTo(info, 8);
             BitConverter.GetBytes(length).CopyTo(info, 16);
             Encoding.Unicode.GetBytes(name, 0, name.Length, info, 20);
