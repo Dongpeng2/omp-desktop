@@ -28,7 +28,10 @@ ipcRenderer.once("consent:show", (_event, data: ConsentPrompt) => {
     const label = document.createElement("dt")
     const value = document.createElement("dd")
     label.textContent = field.label
-    const text = consentText(field.value)
+    const text =
+      field.code === "terminal-input"
+        ? field.value.split("\r").map(consentText).join(" ⟦Enter⟧\n")
+        : consentText(field.value)
     value.textContent = field.multiline ? text.replaceAll("⟦U+000A⟧", "⟦U+000A⟧\n") : text
     if (field.code) value.className = "code"
     row.append(label, value)

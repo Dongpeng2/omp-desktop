@@ -943,6 +943,7 @@ export class Sessions {
           throw new DesktopError("stale")
         this.requests.setToolMode(key, activation.mode)
       }
+      this.files.reset()
       this.current = { ...link, ...key, control, page, cursor: page.nextCursor }
       this.openSessions.set(key.sessionId, this.current)
       this.editor = key
