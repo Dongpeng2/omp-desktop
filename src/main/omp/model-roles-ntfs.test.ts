@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
+import { once } from "node:events"
 import {
   chmodSync,
   existsSync,
@@ -16,6 +18,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { isDeepStrictEqual } from "node:util"
 import { expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
@@ -38,6 +41,84 @@ const expectedPlan = Buffer.from("modelRoles:\n  plan: local/beta:low\n")
 function file(path: string) {
   const { dev, ino } = lstatSync(path, { bigint: true })
   return { identity: `${dev}:${ino}`, bytes: readFileSync(path) }
+}
+
+// 소유자와 DACL은 같은 관찰 프로세스 안에서만 비교하고 참·거짓만 전달한다.
+const observer = `
+$ErrorActionPreference = 'Stop'
+$file = $env:TARGET
+$kind = $env:CASE
+$sid = [Security.Principal.SecurityIdentifier]
+$acl = [IO.File]::GetAccessControl($file)
+if ($kind -eq 'hidden') {
+  [IO.File]::SetAttributes($file, [IO.File]::GetAttributes($file) -bor [IO.FileAttributes]::Hidden)
+}
+if ($kind -eq 'explicit') {
+  $rule = [Security.AccessControl.FileSystemAccessRule]::new($acl.GetOwner($sid), 'ReadAttributes', 'Allow')
+  $acl.AddAccessRule($rule)
+  [IO.File]::SetAccessControl($file, $acl)
+}
+if ($kind -eq 'protected') {
+  $acl.SetAccessRuleProtection($true, $true)
+  [IO.File]::SetAccessControl($file, $acl)
+}
+$before = [IO.File]::GetAccessControl($file)
+$hidden = [IO.File]::GetAttributes($file).HasFlag([IO.FileAttributes]::Hidden)
+$explicit = $before.GetAccessRules($true, $false, $sid).Count -gt 0
+[Console]::WriteLine(($hidden -eq ($kind -eq 'hidden')) -and
+  ($explicit -eq ($kind -in 'explicit','protected')) -and
+  ($before.AreAccessRulesProtected -eq ($kind -eq 'protected')))
+if ([Console]::ReadLine() -ne 'check') { exit 1 }
+$after = [IO.File]::GetAccessControl($file)
+[Console]::WriteLine($before.GetOwner($sid).Equals($after.GetOwner($sid)))
+[Console]::WriteLine($before.GetSecurityDescriptorSddlForm('Access') -ceq $after.GetSecurityDescriptorSddlForm('Access'))
+[Console]::WriteLine($hidden -eq [IO.File]::GetAttributes($file).HasFlag([IO.FileAttributes]::Hidden))
+`
+
+async function checkSecurity(
+  target: string,
+  kind: "plain" | "hidden" | "explicit" | "protected",
+  attempt: () => Promise<void>,
+) {
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-observer-"))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const windows = process.env.SystemRoot as string
+  const child = spawn(
+    join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", observer],
+    {
+      cwd: dir,
+      env: {
+        SystemRoot: windows,
+        WINDIR: windows,
+        USERPROFILE: dir,
+        APPDATA: dir,
+        LOCALAPPDATA: dir,
+        HOMEDRIVE: "",
+        HOMEPATH: "",
+        TEMP: dir,
+        TMP: dir,
+        TARGET: target,
+        CASE: kind,
+      },
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+      timeout: 10_000,
+    },
+  )
+  const closed = once(child, "close")
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  try {
+    expect((await lines.next()).value === "True", "시험 조건").toBe(true)
+    await attempt()
+    child.stdin.write("check\n")
+    for (const label of ["소유자", "DACL", "숨김 속성"])
+      expect((await lines.next()).value === "True", label).toBe(true)
+    expect(await closed).toStrictEqual([0, null])
+  } finally {
+    child.stdin.end()
+    await closed
+  }
 }
 
 function isolated() {
@@ -147,7 +228,7 @@ test.each(["global", "project"] as const)(
     expect(recorded.global.plan).toStrictEqual(alpha)
     expect(recorded.project.plan).toStrictEqual(alpha)
     expect(recorded[scope].default).toStrictEqual({ provider: "other", id: "beta" })
-    await publish()
+    await checkSecurity(target, "plain", publish)
     expect(phases).toStrictEqual(["ready", "prepared", "detached", "published"])
     const after = file(target)
     expect(after.identity).not.toBe(before.identity)
@@ -208,22 +289,25 @@ test.each(["config.yaml", "settings.json", "하드링크", "정션"])(
   },
 )
 
-test.each(["ADS", "읽기 전용"])(
-  "R11-AC5 지문은 같아도 %s 대상은 T10이 준비 전에 거부하고 메타데이터를 남긴다",
+test.each(["ADS", "읽기 전용", "hidden", "explicit", "protected"] as const)(
+  "R11-AC5 지문은 같아도 %s 대상은 T10이 준비 전에 거부하고 소유자와 DACL을 보존한다",
   async (kind) => {
     const { globalFile, projectFile, project, review, profile } = isolated()
     const { publish, phases, fingerprint } = review()
     const before = [file(globalFile), file(projectFile)]
     const stream = `${projectFile}:synthetic`
     if (kind === "ADS") writeFileSync(stream, "보존")
-    else chmodSync(projectFile, 0o444)
-    expect(profile().fingerprint).toBe(fingerprint)
-    await expect(publish()).rejects.toMatchObject({ code: "unsupported" })
+    if (kind === "읽기 전용") chmodSync(projectFile, 0o444)
+    const metadata = kind === "ADS" || kind === "읽기 전용" ? "plain" : kind
+    await checkSecurity(projectFile, metadata, async () => {
+      expect(profile().fingerprint).toBe(fingerprint)
+      await expect(publish()).rejects.toMatchObject({ code: "unsupported" })
+    })
     expect(phases).toStrictEqual([])
     expect([file(globalFile), file(projectFile)]).toStrictEqual(before)
     expect(readdirSync(project)).toStrictEqual(["config.yml"])
     if (kind === "ADS") expect(readFileSync(stream, "utf8")).toBe("보존")
-    else expect(lstatSync(projectFile).mode & 0o222).toBe(0)
+    if (kind === "읽기 전용") expect(lstatSync(projectFile).mode & 0o222).toBe(0)
   },
 )
 
