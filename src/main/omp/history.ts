@@ -45,7 +45,7 @@ function decodeCursor(value: string | undefined, code: "invalid" | "unsupported"
   return result.data
 }
 
-function visible(value: Record<string, unknown>) {
+export function visible(value: Record<string, unknown>) {
   const { display = true, hidden = false, synthetic = false, private: confidential = false } = value
   return display === true && hidden === false && synthetic === false && confidential === false
 }
@@ -61,6 +61,21 @@ function textOf(content: unknown): string {
     text += block.text
   }
   return text
+}
+
+export function messageOf(source: unknown): Message | undefined {
+  const parsed = wireMessage.safeParse(source)
+  if (!parsed.success) throw new RpcError("unsupported")
+  const row = parsed.data
+  if (!visible(row)) return
+  const { role, content, stopReason, attribution } = row
+  if (role === "toolResult" || role === "tool") return { role: "tool", text: "" }
+  if (role !== "user" && role !== "assistant") return
+  if (role === "user" && attribution !== undefined && attribution !== "user") return
+  if (stopReason === "error") return
+  const message: Message = { role, text: textOf(content) }
+  if (role === "assistant" && stopReason === "aborted") message.stopped = true
+  return message
 }
 
 export async function history(rpc: Rpc, cursor?: string): Promise<Page> {
@@ -84,21 +99,8 @@ export async function history(rpc: Rpc, cursor?: string): Promise<Page> {
 
   const messages: Message[] = []
   for (const source of rows) {
-    const parsed = wireMessage.safeParse(source)
-    if (!parsed.success) throw new RpcError("unsupported")
-    const row = parsed.data
-    if (!visible(row)) continue
-    const { role, content, stopReason, attribution } = row
-    if (role === "toolResult" || role === "tool") {
-      messages.push({ role: "tool", text: "" })
-      continue
-    }
-    if (role !== "user" && role !== "assistant") continue
-    if (role === "user" && attribution !== undefined && attribution !== "user") continue
-    if (stopReason === "error") continue
-    const message: Message = { role, text: textOf(content) }
-    if (role === "assistant" && stopReason === "aborted") message.stopped = true
-    messages.push(message)
+    const message = messageOf(source)
+    if (message) messages.push(message)
   }
   return { ...result.data, messages }
 }

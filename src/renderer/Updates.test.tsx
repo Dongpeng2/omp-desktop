@@ -164,6 +164,27 @@ test("R17-AC2 실패한 수동 확인이 이전 최신 결과를 그대로 보�
   expect(screen.getByText(/확인하고 있습니다/)).toBeTruthy()
 })
 
+test("R17-AC4 설치 보류 후 새 제안이 왔을 때만 다시 검토한다", async () => {
+  const { api, user, props, rerender } = setup(available)
+  api.update.mockResolvedValue({ ok: false, error: { code: "busy" } })
+  await user.click(button("Desktop 업데이트 검토"))
+  expect(screen.getByRole("status").textContent).toContain("보류")
+  expect(screen.queryByRole("button", { name: "Desktop 업데이트 검토" })).toBeNull()
+  if (!available.offer) throw new Error("missing test offer")
+  const next = {
+    ...available,
+    state: "deferred" as const,
+    checkedAt: 123456,
+    offer: { ...available.offer, id: crypto.randomUUID() },
+  }
+  rerender(<Updates {...props} status={next} />)
+  expect(api.update).toHaveBeenCalledTimes(1)
+  api.update.mockResolvedValue({ ok: false, error: { code: "cancelled" } })
+  await user.click(button("Desktop 업데이트 검토"))
+  expect(api.update).toHaveBeenLastCalledWith({ releaseId: next.offer.id })
+  expect(button("Desktop 업데이트 검토").matches(":disabled")).toBe(false)
+  expect(api.update).toHaveBeenCalledTimes(2)
+})
 test("R17-AC3 서명 확인이 실패하면 이전 제안을 다시 실행하지 않고 차단 이유를 표시한다", async () => {
   const { api, user, props, rerender } = setup(available)
   api.update.mockResolvedValue({ ok: false, error: { code: "unsupported" } })

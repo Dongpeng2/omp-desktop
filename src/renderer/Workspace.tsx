@@ -11,7 +11,7 @@ import {
   SquarePen,
   SquareTerminal,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
@@ -47,9 +47,10 @@ export function Workspace({
 }) {
   const { layout, shortcuts } = settings
   const [modal, setModal] = useState<"palette" | SettingsPage | null>(null)
-  const projectState = useProjects(ko)
+  const flush = useRef<(() => Promise<unknown>) | null>(null)
+  const projectState = useProjects(ko, flush)
   const { current, selection } = projectState
-  const sessions = useSessions(ko, projectState)
+  const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
   const newTask = ko ? "새 작업" : "New task"
   const { runtime: setup, catalog, diagnostics } = categoryNames(ko)
@@ -57,14 +58,14 @@ export function Workspace({
   const known = new Map(selection.projects.map((project) => [project.projectId, project.name]))
   const detached = sessions.items.filter((item) => !known.has(item.projectId))
   const start = () => (current ? projectState.select(current.projectId) : projectState.open())
+  const [runtime, setRuntime] = useState<RuntimeStatus>({ state: "checking", candidates: [] })
   const sessionList = {
     ko,
     selectedId: view?.session.sessionId,
-    pending: sessions.pending,
+    pending: sessions.pending || runtime.state === "checking",
     open: sessions.open,
     edit: sessions.edit,
   }
-  const [runtime, setRuntime] = useState<RuntimeStatus>({ state: "checking", candidates: [] })
   const [updates, setUpdates] = useState<UpdateSnapshot>()
   const [updateError, setUpdateError] = useState(false)
   const [notice, setNotice] = useState<string>()
@@ -353,7 +354,15 @@ export function Workspace({
             )}
           </div>
           {view ? (
-            <SessionView key={view.generation} ko={ko} active={view} />
+            <SessionView
+              key={view.generation}
+              ko={ko}
+              active={view}
+              connected={sessions.connected}
+              mode={current?.mode ?? "always-ask"}
+              onPermission={projectState.permission}
+              flush={flush}
+            />
           ) : (
             <div className={current ? "welcome project-home" : "welcome"}>
               <h1>
@@ -463,7 +472,7 @@ export function Workspace({
             { title: open, run: projectState.open },
             { title: newTask, run: start },
             ...sessions.items
-              .filter((item) => item.folder === "active")
+              .filter((item) => !sessionList.pending && item.folder === "active")
               .map((item) => ({
                 title: `${sessionTitle(item, ko)} · ${known.get(item.projectId) ?? "—"} · ${item.kind === "local" ? "Local" : "Worktree"} · ${item.sessionId.slice(0, 8)}`,
                 run: () => sessions.open(item),

@@ -41,6 +41,22 @@ export default function(pi){pi.on('session_start',()=>{writeFileSync('startup.tx
   await answer(await prompt(app), "폴더 신뢰")
   const mode = page.getByRole("combobox", { name: "프로젝트 권한" })
   await expect(mode).toHaveValue("always-ask")
+  // OMP가 실제로 시작한 인수를 관찰한다. 이를 위해 프로젝트 확장을 실행하지 않는다.
+  const launches = await app.evaluateHandle((_, cwd) => {
+    const log: string[][] = []
+    process
+      .getBuiltinModule("node:diagnostics_channel")
+      .subscribe("tracing:child_process.spawn:start", (value) => {
+        const { process: child, options } = value as {
+          process: import("node:child_process").ChildProcess
+          options: { cwd?: string }
+        }
+        if (options.cwd === cwd && child.spawnargs.includes("--approval-mode")) {
+          child.once("spawn", () => log.push(child.spawnargs.slice(1)))
+        }
+      })
+    return log
+  }, workspace)
   for (const next of ["write", "always-ask-cached", "yolo", "always-ask"]) {
     const current = await mode.inputValue()
     const option = await mode.locator(`option[value="${next}"]`).innerText()
@@ -56,7 +72,20 @@ export default function(pi){pi.on('session_start',()=>{writeFileSync('startup.tx
     await answer(panel, "변경 후 연결")
     await expect(mode).toBeEnabled()
     await expect(mode).toHaveValue(next)
-    expect(await readFile(marker, "utf8")).toBe(next)
+    expect(existsSync(marker)).toBe(false)
+    const started = await launches.evaluate((log) => log.splice(0))
+    expect(started).toHaveLength(1)
+    expect(started[0]?.slice(0, 4)).toEqual(["--mode", "rpc-ui", "--approval-mode", next])
+    expect(started[0]).toEqual(
+      expect.arrayContaining([
+        "--no-session",
+        "--offline",
+        "--no-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--config",
+      ]),
+    )
   }
   expect(JSON.parse(await readFile(config, "utf8"))).toEqual(JSON.parse(prior))
 })

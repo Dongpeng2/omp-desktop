@@ -262,6 +262,20 @@ test("R03-AC6·9 확인 후 생긴 미종결 실행과 파일별 미완료 복�
   expect(db.prepare("SELECT state FROM restoreItems").get()?.state).toBe("applied")
 })
 
+test("R04-AC6 회수한 입력이 남으면 영구 삭제를 막고, 끝난 작업은 현 세션의 미결 상태로 오인하지 않는다", () => {
+  const { index, a, db } = setup()
+  const session = index.add(a.projectId, a.workspaceId, original())
+  db.prepare(
+    "INSERT INTO runs(id,sessionId,state,startedAt,endedAt) VALUES('r',?,'unknown',1,2)",
+  ).run(session.sessionId)
+  db.prepare(`INSERT INTO requests(id,sessionId,runId,kind,revision,body,anchor,reason)
+    VALUES('q',?,'r','followUp',3,'회수한 내용','anchor','returned')`).run(session.sessionId)
+  index.edit({ ...session, action: "delete" })
+  expect(() => index.checkPurge(session, 2)).toThrow("conflict")
+  expect(index.require(session).session.folder).toBe("deleted")
+  db.exec("DELETE FROM requests WHERE id='q'")
+  expect(index.edit({ ...session, revision: 2, action: "purge" })).toBeUndefined()
+})
 test("R03-AC9 영구 삭제는 비운 현재 입력만 무시하고 공백·빈 편집본·미확정 입력이 있으면 중단한다", () => {
   const { index, a, db } = setup()
   const first = index.add(a.projectId, a.workspaceId, original())
