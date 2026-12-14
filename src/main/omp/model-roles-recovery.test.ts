@@ -1,8 +1,9 @@
+import { spawn } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
+import { once } from "node:events"
 import {
   closeSync,
   existsSync,
-  fstatSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -16,238 +17,90 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
+import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
-import { expect, onTestFinished, test } from "vitest"
-import { z } from "zod"
-import { DesktopError } from "../ipc"
+import { fileURLToPath } from "node:url"
+import { expect, onTestFinished, test, vi } from "vitest"
 import { inspectRoot, within } from "../paths"
-import { mutate, type Phase } from "../protection/mutation"
 import { objectHelper } from "../protection/object-helper.fixture"
-import { modelRoleCandidate, readRecordedRoles } from "./model-roles"
-import { readProfile } from "./profile"
+import type { Runtime } from "../runtime"
+import { accepted, original, reopen, stamp, trial } from "./model-roles-recovery.fixture"
+import { Rpc } from "./rpc"
 
-const original = Buffer.from("modelRoles:\n  plan: local/alpha\n")
-const accepted = Buffer.from("modelRoles:\n  plan: local/beta\n")
-const models = [
-  { provider: "local", id: "alpha", name: "기존", reasoning: false },
-  { provider: "local", id: "beta", name: "선택", reasoning: false },
-]
-
-function stamp(path: string) {
-  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false })
-  if (!stat) return null
-  if (!stat.isFile() || stat.nlink !== 1n || !stat.ino || stat.size > 1024n * 1024n)
-    throw new DesktopError("denied")
-  const fd = openSync(path, "r")
-  try {
-    const opened = fstatSync(fd, { bigint: true })
-    if (opened.dev !== stat.dev || opened.ino !== stat.ino) throw new DesktopError("conflict")
-    const sha256 = hash("sha256", readFileSync(fd))
-    const after = lstatSync(path, { bigint: true })
-    if (
-      stat.dev !== after.dev ||
-      stat.ino !== after.ino ||
-      stat.ctimeNs !== after.ctimeNs ||
-      stat.mtimeNs !== after.mtimeNs ||
-      stat.nlink !== after.nlink
-    )
-      throw new DesktopError("conflict")
-    return { identity: `${stat.dev}:${stat.ino}`, sha256 }
-  } finally {
-    closeSync(fd)
-  }
-}
-
-function required(path: string) {
-  const value = stamp(path)
-  if (!value) throw new DesktopError("unsupported")
-  return value
+function sandbox() {
+  const base = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-intent-"))
+  const root = inspectRoot(base)
+  onTestFinished(() => {
+    expect(inspectRoot(base)).toStrictEqual(root)
+    rmSync(base, { recursive: true, force: true, maxRetries: 3 })
+  })
+  return root
 }
 
 function setup(scope: "global" | "project" = "project") {
-  const base = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-intent-"))
-  onTestFinished(() => rmSync(base, { recursive: true, force: true, maxRetries: 3 }))
-  const home = join(base, "합성 홈")
-  const cwd = join(base, "합성 작업")
-  const env = { HOME: home, USERPROFILE: home }
-  const global = join(home, ".omp", "agent")
-  const project = join(cwd, ".omp")
-  for (const dir of [global, project]) {
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, "config.yml"), original)
-  }
-  const database = join(base, "intent.sqlite")
-  const root = scope === "global" ? home : cwd
-  const parent = scope === "global" ? global : project
-  const target = join(parent, "config.yml")
-  const other = join(scope === "global" ? project : global, "config.yml")
-  const id = randomUUID()
-  const stage = join(parent, `.omp-desktop-${id}.stage`)
-  const held = join(parent, `.omp-desktop-${id}.held`)
-  const previous = required(target)
-  const sibling = required(other)
-  const { fingerprint } = readProfile(cwd, env)
-  const bytes = modelRoleCandidate(
-    {
-      global: { configYml: readFileSync(join(global, "config.yml")) },
-      project: { configYml: readFileSync(join(project, "config.yml")) },
-    },
-    scope,
-    "plan",
-    { provider: "local", id: "beta" },
-    models,
-  )
-  const request = {
-    kind: "write" as const,
-    id,
-    root,
-    rootIdentity: inspectRoot(root).identity,
-    parentIdentity: inspectRoot(parent).identity,
-    relativePath: scope === "global" ? ".omp/agent/config.yml" : ".omp/config.yml",
-    previous,
-    next: { bytes, sha256: hash("sha256", bytes) },
-  }
-  const desktop = { session: false, observe: false }
-  const owners = [home, cwd, global, project].map(inspectRoot)
-  function checkAccess() {
-    if (desktop.session || desktop.observe) throw new DesktopError("busy")
-    for (const owner of owners) {
-      const current = inspectRoot(owner.displayPath)
-      if (current.identity !== owner.identity || current.displayPath !== owner.displayPath)
-        throw new DesktopError("conflict")
-    }
-    const actual = stamp(other)
-    if (!actual || actual.identity !== sibling.identity || actual.sha256 !== sibling.sha256)
-      throw new DesktopError("conflict")
-  }
-  async function interrupt(
-    stop: Phase | "pending" | "done",
-    beforeRecord = false,
-    during?: (phase: Phase) => void,
-  ) {
-    readRecordedRoles(cwd, fingerprint, models, env)
-    checkAccess()
-    const db = new DatabaseSync(database)
-    try {
-      db.exec(`PRAGMA synchronous=FULL;
-        CREATE TABLE intent (
-          id TEXT PRIMARY KEY, scope TEXT NOT NULL, phase TEXT NOT NULL,
-          home TEXT NOT NULL, cwd TEXT NOT NULL, agent TEXT NOT NULL, project TEXT NOT NULL,
-          originalId TEXT NOT NULL, originalHash TEXT NOT NULL, acceptedHash TEXT NOT NULL,
-          otherId TEXT NOT NULL, otherHash TEXT NOT NULL, stagedId TEXT
-        ) STRICT`)
-      db.prepare("INSERT INTO intent VALUES (?,?,'pending',?,?,?,?,?,?,?,?,?,NULL)").run(
-        id,
-        scope,
-        ...owners.map((owner) => owner.identity),
-        previous.identity,
-        previous.sha256,
-        request.next.sha256,
-        sibling.identity,
-        sibling.sha256,
-      )
-      const record = db.prepare(
-        "UPDATE intent SET phase=?, stagedId=coalesce(stagedId,?) WHERE id=?",
-      )
-      if (stop === "pending") throw new DesktopError("cancelled")
-      await mutate(objectHelper, request, async (phase, identity) => {
-        during?.(phase)
-        if (phase === stop && beforeRecord) throw new DesktopError("cancelled")
-        checkAccess()
-        if (record.run(phase, identity ?? null, id).changes !== 1)
-          throw new DesktopError("conflict")
-        if (phase === stop) throw new DesktopError("cancelled")
-      })
-      // 도우미의 DONE 이후 최종 영수증을 남기기 직전에 종료한다.
-      if (stop === "done") throw new DesktopError("cancelled")
-    } finally {
-      db.close()
-    }
-  }
-  return {
-    database,
-    target,
-    other,
-    stage,
-    held,
-    interrupt,
-    previous,
-    id,
-    home,
-    cwd,
-    desktop,
-    parent,
-  }
+  const fixture = trial(sandbox().displayPath, scope, objectHelper)
+  onTestFinished(() => fixture.db.close())
+  return fixture
 }
 
-function reopen({ database, home, cwd }: { database: string; home: string; cwd: string }) {
-  const db = new DatabaseSync(database, { readOnly: true })
-  try {
-    const row = db.prepare("SELECT * FROM intent").get()
-    if (!row || !z.uuid().safeParse(row.id).success) return "review"
-    if (row.scope !== "global" && row.scope !== "project") return "review"
-    if (inspectRoot(home).identity !== row.home || inspectRoot(cwd).identity !== row.cwd)
-      return "review"
-    const agent = within(home, ".omp/agent")
-    const project = within(cwd, ".omp")
-    if (inspectRoot(agent).identity !== row.agent || inspectRoot(project).identity !== row.project)
-      return "review"
-    const parent = row.scope === "global" ? agent : project
-    const other = stamp(join(row.scope === "global" ? project : agent, "config.yml"))
-    if (!other || other.identity !== row.otherId || other.sha256 !== row.otherHash) return "review"
-    const target = stamp(join(parent, "config.yml"))
-    const stage = stamp(join(parent, `.omp-desktop-${row.id}.stage`))
-    const held = stamp(join(parent, `.omp-desktop-${row.id}.held`))
-    if (
-      target &&
-      target.identity === row.originalId &&
-      target.sha256 === row.originalHash &&
-      !held
-    ) {
-      if (row.phase === "pending" && !stage) return "original"
-      if (!stage || stage.identity !== row.stagedId) return "review"
-      if (row.phase === "ready" && stage.sha256 === hash("sha256", "")) return "empty-stage"
-      if (row.phase === "prepared" && stage.sha256 === row.acceptedHash) return "prepared"
-    }
-    const originalHeld =
-      held && held.identity === row.originalId && held.sha256 === row.originalHash
-    if (
-      row.phase === "detached" &&
-      originalHeld &&
-      !target &&
-      stage &&
-      stage.identity === row.stagedId &&
-      stage.sha256 === row.acceptedHash
-    )
-      return "detached"
-    if (
-      row.phase === "published" &&
-      !stage &&
-      target &&
-      target.identity === row.stagedId &&
-      target.sha256 === row.acceptedHash
-    ) {
-      if (originalHeld) return "published-held"
-      if (!held) return "accepted"
-    }
-    return "review"
-  } catch (error) {
-    if (error instanceof DesktopError) return "review"
-    throw error
-  } finally {
-    db.close()
-  }
-}
+test("R11-AC5 Runtime 독점 중에는 동결과 원장 생성을 시작하지 않는다", async () => {
+  const { runtime, interrupt, database, parent, target, previous, flushes } = setup()
+  await runtime.exclusive(async () => {
+    await expect(interrupt("ready")).rejects.toMatchObject({ code: "busy" })
+    expect(runtime.active).toBe(true)
+  })
+  expect(flushes).toEqual([])
+  expect(existsSync(database)).toBe(false)
+  expect(stamp(target)).toStrictEqual(previous)
+  expect(readdirSync(parent)).toStrictEqual(["config.yml"])
+})
 
-test.each([
+test("R11-AC5 동결한 채 원장부터 게시본 재조회까지 Runtime을 독점하고 해제한다", async () => {
+  const { runtime, win, interrupt, flushes, target, other } = setup()
+  const phases: string[] = []
+  const result = await interrupt(undefined, false, async (phase) => {
+    expect(win.isEnabled()).toBe(false)
+    expect(runtime.active).toBe(true)
+    await expect(runtime.exclusive(async () => phase)).rejects.toMatchObject({ code: "busy" })
+    phases.push(phase)
+  })
+  expect(phases).toStrictEqual(["ready", "prepared", "detached", "published"])
+  expect(result).toMatchObject({
+    global: { plan: { provider: "local", id: "alpha" } },
+    project: { plan: { provider: "local", id: "beta" } },
+  })
+  expect(readFileSync(target)).toStrictEqual(accepted)
+  expect(readFileSync(other)).toStrictEqual(original)
+  expect(flushes).toStrictEqual([false, true])
+  expect(win.isEnabled()).toBe(true)
+  expect(runtime.active).toBe(false)
+})
+
+test("R11-AC5 동결할 때 만료된 초안 영수증은 쓰지 않고 잠금을 푼다", async () => {
+  const { index, key, runtime, win, interrupt, flushes, database, target, previous, parent } =
+    setup()
+  index.saveDraft(key, 0, "다른 입력")
+  await expect(interrupt("ready")).rejects.toMatchObject({ code: "busy" })
+  expect(index.draft(key)).toEqual({ revision: 1, body: "다른 입력" })
+  expect(existsSync(database)).toBe(false)
+  expect(stamp(target)).toStrictEqual(previous)
+  expect(readdirSync(parent)).toStrictEqual(["config.yml"])
+  expect(flushes).toStrictEqual([false, true])
+  expect(win.isEnabled()).toBe(true)
+  expect(runtime.active).toBe(false)
+})
+
+const interruptions = [
   ["pending", "original"],
   ["ready", "empty-stage"],
   ["prepared", "prepared"],
   ["detached", "detached"],
   ["published", "published-held"],
   ["done", "accepted"],
-] as const)(
+] as const
+
+test.each(interruptions)(
   "R11-AC5 %s에서 중단하고 새 연결로 실제 파일 정체와 내용을 판별한다",
   async (stop, state) => {
     const fixture = setup(stop === "detached" || stop === "done" ? "global" : "project")
@@ -267,6 +120,72 @@ test.each([
     else if (stop === "prepared" || stop === "detached")
       expect(readFileSync(stage)).toStrictEqual(accepted)
     else expect(stamp(stage)).toBeNull()
+  },
+)
+
+const childFile = fileURLToPath(new URL("./model-roles-recovery.child.mjs", import.meta.url))
+
+async function runChild(base: string, identity: string, phase: string) {
+  const helper = basename(dirname(dirname(objectHelper.path)))
+  const home = join(base, "합성 홈")
+  const args = [childFile, identity, phase, helper, objectHelper.sha256]
+  const child = spawn(process.execPath, args, {
+    cwd: base,
+    env: {
+      SystemDrive: process.env.SystemDrive,
+      SystemRoot: process.env.SystemRoot,
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: home,
+      LOCALAPPDATA: home,
+      HOMEDRIVE: "",
+      HOMEPATH: "",
+      TEMP: base,
+      TMP: base,
+    },
+    windowsHide: true,
+    timeout: 4000,
+  })
+  const closed = once(child, "close")
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  let error = ""
+  child.stderr.on("data", (chunk) => {
+    error += chunk
+  })
+  try {
+    const line = await lines.next()
+    expect(line.done, error).toBe(false)
+    if (phase !== "reopen") {
+      expect(line.value).toBe(phase)
+      expect(child.kill("SIGKILL")).toBe(true)
+    }
+    expect(await closed).toStrictEqual(phase === "reopen" ? [0, null] : [null, "SIGKILL"])
+    expect((await lines.next()).done).toBe(true)
+    expect(error).toBe("")
+    return line.value
+  } finally {
+    if (child.exitCode === null && !child.signalCode) child.kill()
+    await closed
+  }
+}
+
+test.each([...interruptions, ["pending", "review"] as const])(
+  "R11-AC5 %s에서 저장 프로세스를 강제 종료하고 별도 프로세스에서 %s 판정만 한다",
+  async (phase, state) => {
+    const { displayPath: base, identity } = sandbox()
+    await runChild(base, identity, phase)
+    const global = within(base, "합성 홈/.omp/agent")
+    const project = within(base, "합성 작업/.omp")
+    if (state === "review") writeFileSync(within(global, "config.yml"), "다른 작성자")
+    function files() {
+      const paths = [within(base, "intent.sqlite")]
+      for (const dir of [global, project])
+        for (const file of readdirSync(dir)) paths.push(within(dir, file))
+      return paths.map((path) => [path, stamp(path)])
+    }
+    const before = files()
+    expect(await runChild(base, identity, "reopen")).toBe(state)
+    expect(files()).toStrictEqual(before)
   },
 )
 
@@ -307,6 +226,28 @@ test.each([
     expect(paths.map(stamp)).toStrictEqual(before)
   },
 )
+
+test("R11-AC5 다른 의도의 준비 파일까지 남으면 일치한 원본도 재확인한다", async () => {
+  const fixture = setup()
+  await expect(fixture.interrupt("pending")).rejects.toMatchObject({ code: "cancelled" })
+  const foreign = join(fixture.parent, `.omp-desktop-${randomUUID()}.stage`)
+  writeFileSync(foreign, accepted, { flag: "wx" })
+  const paths = [fixture.database, fixture.target, fixture.other, foreign]
+  const before = paths.map(stamp)
+  expect(reopen(fixture)).toBe("review")
+  expect(paths.map(stamp)).toStrictEqual(before)
+})
+
+test("R11-AC5 원장을 읽지 못하면 준비본과 원본을 남겨 재확인을 요구한다", async () => {
+  const fixture = setup()
+  const { interrupt, database, target, stage, other, held } = fixture
+  await expect(interrupt("prepared")).rejects.toMatchObject({ code: "cancelled" })
+  writeFileSync(database, "손상된 합성 원장")
+  const paths = [database, target, stage, other, held]
+  const before = paths.map(stamp)
+  expect(reopen(fixture)).toBe("review")
+  expect(paths.map(stamp)).toStrictEqual(before)
+})
 
 test.each(["home", "cwd"] as const)(
   "R11-AC5 %s 폴더가 교체되면 같은 설정 파일도 이전 소유 범위로 인정하지 않는다",
@@ -376,18 +317,109 @@ test("R11-AC5 분리된 원본은 T10 점유 중 쓰기용으로 다시 열 수 
   expect(reopen(fixture)).toBe("detached")
 })
 
+// 설치본 대신 Node가 get_state에만 답한다. 실제 Rpc.connect와 Runtime이 PID를 추적한다.
+const transport = `
+const send = frame => process.stdout.write(JSON.stringify(frame) + "\\n")
+send({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1], maxFrameBytes: 1048576 })
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { type: command, id } = JSON.parse(line)
+  if (command !== "get_state") process.exit(1)
+  send({ type: "response", id, command, success: true,
+    data: { sessionId: "trial", isStreaming: false, isSettled: true, dumpTools: [] } })
+})
+`
+
+async function connect(
+  { runtime, home }: { runtime: Runtime; home: string },
+  kind: "session" | "observe",
+) {
+  const saved = process.env
+  const env = {
+    HOME: home,
+    USERPROFILE: home,
+    SystemDrive: saved.SystemDrive,
+    SystemRoot: saved.SystemRoot,
+    TEMP: home,
+    TMP: home,
+    HOMEDRIVE: "",
+    HOMEPATH: "",
+  }
+  const path = join(home, "synthetic.exe")
+  writeFileSync(path, "synthetic", { flag: "wx" })
+  const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true })
+  const identity = `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`
+  const exe = {
+    path,
+    version: "0.0.0",
+    identity,
+    sha256: hash("sha256", "synthetic"),
+    source: "existing",
+  }
+  Object.assign(runtime, {
+    selected: { exe, candidateId: randomUUID(), protocol: 1 },
+    state: "ready",
+  })
+  const child = spawn(process.execPath, ["-e", transport], {
+    cwd: home,
+    env,
+    stdio: ["pipe", "pipe", "ignore"],
+    windowsHide: true,
+    timeout: 4000,
+  })
+  const closed = once(child, "close")
+  const launch = vi
+    .spyOn(Rpc, "start")
+    .mockImplementationOnce((_exe, _dir, _mode, emit, opts) => Rpc.connect(child, emit, opts))
+  const arrived = Promise.withResolvers<Rpc>()
+  const finish = Promise.withResolvers<void>()
+  process.env = env
+  const operation =
+    kind === "observe"
+      ? runtime.observe(async (rpc) => {
+          arrived.resolve(rpc)
+          await finish.promise
+        })
+      : runtime
+          .startSession(home, "always-ask", randomUUID(), vi.fn(), vi.fn())
+          .then(async ({ rpc }) => {
+            arrived.resolve(rpc)
+            await finish.promise
+            await runtime.finish(rpc)
+          })
+  operation.catch(arrived.reject)
+  onTestFinished(async () => {
+    process.env = saved
+    launch.mockRestore()
+    finish.resolve()
+    try {
+      await operation
+      expect(await closed).toEqual([0, null])
+      expect(runtime.pids).toEqual([])
+    } finally {
+      if (child.exitCode === null && !child.signalCode) child.kill()
+      await closed
+    }
+  })
+  const rpc = await arrived.promise
+  expect(rpc.pid).toBe(child.pid)
+  expect(runtime.pids).toStrictEqual([child.pid])
+  return rpc
+}
+
 test.each(["session", "observe", "other"] as const)(
   "R11-AC5 의도 기록 뒤 %s 변경은 분리 승인 전에 중단한다",
   async (kind) => {
     const fixture = setup()
-    const { interrupt, target, stage, held, other, desktop, previous } = fixture
+    const { interrupt, target, stage, held, other, previous } = fixture
     await expect(
-      interrupt("published", false, (phase) => {
+      interrupt("published", false, async (phase) => {
         if (phase !== "prepared") return
         if (kind === "other") writeFileSync(other, "외부 변경")
-        else desktop[kind] = true
+        else await connect(fixture, kind)
       }),
     ).rejects.toMatchObject({ code: kind === "other" ? "conflict" : "busy" })
+    expect(fixture.runtime.active).toBe(false)
+    expect(fixture.flushes).toStrictEqual([false, true])
     expect(stamp(target)).toStrictEqual(previous)
     expect(stamp(held)).toBeNull()
     expect(readFileSync(stage)).toStrictEqual(accepted)
@@ -399,9 +431,16 @@ test.each(["session", "observe", "other"] as const)(
 test.each(["session", "observe"] as const)(
   "R11-AC5 Desktop %s 사용 중이면 의도 저장과 파일 준비를 시작하지 않는다",
   async (kind) => {
-    const { database, target, interrupt, desktop, parent, previous } = setup()
-    desktop[kind] = true
+    const fixture = setup()
+    const { database, target, interrupt, runtime, parent, previous } = fixture
+    const rpc = await connect(fixture, kind)
+    const release = vi.spyOn(runtime, "release")
     await expect(interrupt("ready")).rejects.toMatchObject({ code: "busy" })
+    expect(release).toHaveBeenCalledOnce()
+    expect(runtime.active).toBe(false)
+    expect(fixture.flushes).toStrictEqual([false, true])
+    expect(runtime.pids).toStrictEqual([rpc.pid])
+    expect(await rpc.request("get_state")).toMatchObject({ sessionId: "trial" })
     expect(existsSync(database)).toBe(false)
     expect(stamp(target)).toStrictEqual(previous)
     expect(readdirSync(parent)).toStrictEqual(["config.yml"])

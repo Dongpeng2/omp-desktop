@@ -1,0 +1,57 @@
+import { once } from "node:events"
+import { lstatSync, realpathSync } from "node:fs"
+import { registerHooks } from "node:module"
+import { basename, dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { runnerImport } from "vite"
+
+const [identity, phase, helper, sha256] = process.argv.slice(2)
+const base = process.cwd()
+const home = join(base, "합성 홈")
+const cwd = join(base, "합성 작업")
+const database = join(base, "intent.sqlite")
+const { dev, ino } = lstatSync(base, { bigint: true })
+if (
+  !/^desktop-intent-[a-zA-Z0-9]{6}$/.test(basename(base)) ||
+  realpathSync.native(base) !== base ||
+  identity !== `${dev}:${ino}` ||
+  process.env.TEMP !== base ||
+  process.env.USERPROFILE !== home ||
+  process.env.HOME !== home
+)
+  throw new Error("합성 폴더가 아님")
+
+const entry = fileURLToPath(new URL("./model-roles-recovery.fixture.ts", import.meta.url))
+// 이 Node 과정에서는 Electron API를 하나라도 사용하면 실패해야 한다.
+const electron = import.meta.resolve("electron")
+registerHooks({
+  resolve(id, context, next) {
+    if (id !== "electron" && id !== electron) return next(id, context)
+    return {
+      shortCircuit: true,
+      url: "data:text/javascript,export let app,BrowserWindow,dialog,ipcMain,screen,session",
+    }
+  },
+})
+const { module: fixture } = await runnerImport(entry, {
+  root: fileURLToPath(new URL("../../../", import.meta.url)),
+})
+if (phase === "reopen") {
+  console.log(fixture.reopen({ database, home, cwd }))
+} else {
+  if (
+    !["pending", "ready", "prepared", "detached", "published", "done"].includes(phase) ||
+    !/^desktop-protection-[a-zA-Z0-9]{6}$/.test(helper) ||
+    !/^[a-f0-9]{64}$/.test(sha256)
+  )
+    throw new Error("합성 시험 조건 불일치")
+  const path = join(dirname(base), helper, "helper", "mutation.exe")
+  const scope = phase === "detached" || phase === "done" ? "global" : "project"
+  const trial = fixture.trial(base, scope, { path, sha256 }, async (reached) => {
+    console.log(reached)
+    process.stdin.resume()
+    await once(process.stdin, "end")
+    throw new Error("강제 종료 없이 계속 진행할 수 없음")
+  })
+  await trial.interrupt(phase)
+}
