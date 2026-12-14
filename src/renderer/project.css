@@ -1,0 +1,85 @@
+.sidebar .project-row {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  width: 100%;
+  min-height: 36px;
+  border-radius: var(--row-radius);
+  text-align: start;
+  gap: 0 8px;
+}
+.project-row[aria-current="true"] bdi {
+  font-weight: 600;
+}
+.project-trust {
+  color: var(--warning);
+  font-size: var(--meta);
+}
+@container (width < 192px) {
+  .project-trust {
+    grid-column: 2;
+  }
+}
+@container conversation (width < 560px) {
+  .actions.project-access {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+    margin-top: 0;
+  }
+  .project-access label {
+    display: contents;
+  }
+  .project-access select {
+    grid-area: 2 / 1 / auto / -1;
+  }
+}
+@container conversation (height < 460px) {
+  .conversation .welcome.project-home {
+    padding: 12px 16px;
+    gap: 8px;
+  }
+}
+.session-folders {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
+  margin-block: 8px;
+}
+.session-folders button {
+  justify-content: center;
+  gap: 4px;
+  padding-inline: 2px;
+  font-size: var(--meta);
+  color: var(--muted);
+}
+.session-folders [aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline 2px;
+  text-underline-offset: 6px;
+}
+@container (width < 236px) {
+  .session-folders svg {
+    display: none;
+  }
+}
+.sidebar .filter-sessions {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--meta);
+}
+.session-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-top: 4px;
+  gap: 12px;
+}
+.session-meta > :not(:first-child) {
+  flex-shrink: 0;
+  max-width: 30%;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--line);
+}

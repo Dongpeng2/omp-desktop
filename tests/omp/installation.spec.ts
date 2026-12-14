@@ -22,6 +22,9 @@ test("R02-AC1 서명된 기존 설치본으로 실제 RPC-UI를 확인하고 선
   await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
   const next = await (await launch("ko", ompEnv)).firstWindow()
   await expect(next.getByRole("contentinfo")).toContainText(expectedRuntime)
+  await expect(
+    next.getByRole("contentinfo").getByRole("button", { name: expectedRuntime }),
+  ).toHaveAttribute("title", "OMP 준비 · RPC-UI v2")
 })
 
 test("R02-AC4 직접 선택과 재시작에서 서명 실패와 프로필 차단을 구별한다", async ({

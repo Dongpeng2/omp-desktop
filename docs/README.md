@@ -2,7 +2,7 @@
 
 **현재 상태: T01 셸·T02·T15 기반과 T03·T11 조회 병합, Q19 UI 전수 검수 중.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거로, 제품 인수 결과가 아니다.
 
-**다음 행동**: [작업 추적표](development/task-tracker.md)에서 Q19 설정·공통 조작·기존 화면의 전후 검수를 마치고 T04와 T10으로 이어 간다. [최근 작업 기록](work-log/2026-12-14.md#t03t11-기반-병합과-q19-검수-시작) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
+**다음 행동**: [작업 추적표](development/task-tracker.md)에서 Q19 통합 검토 후 제품 확인창과 Desktop 업데이트, T04·T10으로 이어 간다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 

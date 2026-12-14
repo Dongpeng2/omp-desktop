@@ -11,7 +11,9 @@ import {
   ShieldQuestionMark,
 } from "lucide-react"
 import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react"
+import type { ErrorCode } from "../shared/ipc"
 import type { Edit, Session } from "../shared/session"
+import { explanations } from "./useSessions"
 import "./session-list.css"
 
 const status = {
@@ -25,13 +27,14 @@ const status = {
   unknown: [CircleHelp, "상태 확인 불가", "Unknown status", "muted"],
 } as const
 
+type EditResult = Promise<ErrorCode | undefined>
 type Props = {
   ko: boolean
   items: Session[]
   selectedId?: string | undefined
   pending: boolean
   open: (session: Session) => void
-  edit: (request: Edit) => void
+  edit: (request: Edit) => EditResult
 }
 
 export function sessionTitle(item: Session, ko: boolean): string {
@@ -45,7 +48,7 @@ export function SessionList({ items, ...props }: Props) {
   function group(rows: Session[] | undefined, label: string) {
     return (
       rows && (
-        <ul aria-label={label}>
+        <ul className="session-group" aria-label={label}>
           {rows.map((item) => (
             <SessionRow key={`${item.sessionId}:${item.revision}`} item={item} {...props} />
           ))}
@@ -102,12 +105,8 @@ function SessionRow({
   const menu = panel === "first" || panel === "last"
   const trigger = useRef<HTMLButtonElement>(null)
   const actions = useRef<HTMLDivElement>(null)
-  const input = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => {
-    if (panel === "rename") {
-      input.current?.focus()
-      input.current?.select()
-    } else if (panel) {
+    if (panel === "first" || panel === "last") {
       const buttons = actions.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")
       buttons?.[panel === "last" ? buttons.length - 1 : 0]?.focus()
     }
@@ -128,6 +127,7 @@ function SessionRow({
         tabIndex={-1}
         disabled={pending}
         aria-disabled={blocked || pending}
+        aria-describedby={blocked ? `${description}-busy` : undefined}
         onClick={blocked ? undefined : run}
       >
         {name}
@@ -145,54 +145,56 @@ function SessionRow({
     <li
       className="session-row"
       onBlur={(event) => {
-        if (menu && !event.currentTarget.contains(event.relatedTarget)) setPanel(null)
+        if (panel && !event.currentTarget.contains(event.relatedTarget)) setPanel(null)
       }}
     >
       <span className="sr-only" id={description} aria-live="polite">
         {detail}
       </span>
-      {active ? (
+      <div className="session-line">
+        {active ? (
+          <button
+            className="session-title"
+            type="button"
+            disabled={pending}
+            aria-current={item.sessionId === selectedId}
+            aria-describedby={description}
+            title={`${title} — ${detail}`}
+            onClick={() => {
+              setPanel(null)
+              open(item)
+            }}
+          >
+            <Icon className="session-state" aria-hidden="true" color={`var(--${color})`} />
+            <bdi className="truncate">{title}</bdi>
+            {item.pinned && <Pin className="session-pin ml-auto" aria-hidden="true" />}
+          </button>
+        ) : (
+          <bdi className="session-title truncate" title={`${title} — ${detail}`}>
+            {title}
+          </bdi>
+        )}
         <button
-          className="session-title"
           type="button"
+          className="session-toggle icon-button"
+          ref={trigger}
           disabled={pending}
-          aria-current={item.sessionId === selectedId}
+          aria-label={label}
+          title={label}
           aria-describedby={description}
-          title={`${title} — ${detail}`}
-          onClick={() => {
-            setPanel(null)
-            open(item)
+          aria-expanded={menu}
+          aria-haspopup="menu"
+          onClick={() => setPanel(menu ? null : "first")}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault()
+              setPanel(event.key === "ArrowDown" ? "first" : "last")
+            }
           }}
         >
-          <Icon aria-hidden="true" color={`var(--${color})`} />
-          <bdi className="truncate">{title}</bdi>
-          {item.pinned && <Pin className="ml-auto" aria-hidden="true" />}
+          <Ellipsis />
         </button>
-      ) : (
-        <bdi className="session-title truncate" title={`${title} — ${detail}`}>
-          {title}
-        </bdi>
-      )}
-      <button
-        type="button"
-        className="session-toggle"
-        ref={trigger}
-        disabled={pending}
-        aria-label={label}
-        title={label}
-        aria-describedby={description}
-        aria-expanded={menu}
-        aria-haspopup="menu"
-        onClick={() => setPanel(menu ? null : "first")}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault()
-            setPanel(event.key === "ArrowDown" ? "first" : "last")
-          }
-        }}
-      >
-        <Ellipsis />
-      </button>
+      </div>
       {menu && (
         <div
           className="session-actions"
@@ -204,6 +206,11 @@ function SessionRow({
             else moveFocus(event)
           }}
         >
+          {busy && (
+            <span id={`${description}-busy`} className="hint">
+              {ko ? "작업이 끝난 뒤 다시 시도하세요." : "Wait until the session is idle."}
+            </span>
+          )}
           {active ? (
             <>
               {choice(ko ? "이름 변경" : "Rename", () => setPanel("rename"))}
@@ -229,37 +236,85 @@ function SessionRow({
         </div>
       )}
       {panel === "rename" && (
-        <form
-          className="session-actions session-rename"
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) {
-              if (event.key === "Enter") event.preventDefault()
-              return
-            }
-            if (event.key === "Escape") close()
-          }}
-          onSubmit={(event) => {
-            event.preventDefault()
-            const title = input.current?.value.trim()
-            if (title && !pending) request({ ...entry, action: "rename", title })
-          }}
-        >
-          <input
-            ref={input}
-            aria-label={ko ? "세션 이름" : "Session name"}
-            defaultValue={item.title}
-            required
-            pattern=".*\S.*"
-            disabled={pending}
-          />
-          <button type="submit" disabled={pending}>
-            {ko ? "저장" : "Save"}
-          </button>
-          <button type="button" onClick={close}>
-            {ko ? "취소" : "Cancel"}
-          </button>
-        </form>
+        <Rename
+          ko={ko}
+          title={item.title}
+          pending={pending}
+          save={(title) => edit({ ...entry, action: "rename", title })}
+          close={close}
+        />
       )}
     </li>
+  )
+}
+
+function Rename({
+  ko,
+  title,
+  pending,
+  save,
+  close,
+}: {
+  ko: boolean
+  title: string
+  pending: boolean
+  save: (title: string) => EditResult
+  close: () => void
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const errorId = useId()
+  const [error, setError] = useState<ErrorCode>()
+  useLayoutEffect(() => {
+    input.current?.focus()
+    input.current?.select()
+  }, [])
+  return (
+    <form
+      className="session-rename"
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) {
+          if (event.key === "Enter") event.preventDefault()
+          return
+        }
+        if (event.key === "Escape") close()
+      }}
+      onSubmit={async (event) => {
+        event.preventDefault()
+        const value = input.current?.value.trim()
+        if (!value || pending) return
+        input.current?.focus()
+        const code = await save(value)
+        if (!input.current) return
+        if (!code) close()
+        else setError(code)
+      }}
+    >
+      <input
+        ref={input}
+        aria-label={ko ? "세션 이름" : "Session name"}
+        defaultValue={title}
+        required
+        pattern=".*\S.*"
+        readOnly={pending}
+        aria-invalid={!!error}
+        aria-describedby={error ? errorId : undefined}
+        onChange={() => setError(undefined)}
+      />
+      {error && (
+        <span className="feedback" id={errorId} role="alert">
+          {error === "invalid"
+            ? ko
+              ? "세션 이름을 더 짧게 입력하세요."
+              : "Enter a shorter session name."
+            : explanations[error][ko ? 0 : 1]}
+        </span>
+      )}
+      <button type="submit" className="secondary" disabled={pending}>
+        {ko ? "저장" : "Save"}
+      </button>
+      <button type="button" onClick={close}>
+        {ko ? "취소" : "Cancel"}
+      </button>
+    </form>
   )
 }

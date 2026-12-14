@@ -44,6 +44,7 @@ test("R03-AC8 복원된 한글과 비텍스트 메시지의 순서·중단 표�
   expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["나", "도구", "OMP"])
   expect(rows[0]?.textContent).toContain("첫 질문\n**원문**")
   expect(rows[1]?.textContent).toContain("도구")
+  expect(rows[1]?.textContent).toContain("결과 내용을 표시하지 않습니다")
   const stopped = within(screen.getByRole("article", { name: "OMP" }))
   expect(stopped.getByText("중단됨")).toBeTruthy()
   expect(stopped.getByText("일부만 받음")).toBeTruthy()
@@ -57,6 +58,24 @@ test("R03-AC8 복원된 한글과 비텍스트 메시지의 순서·중단 표�
   expect(screen.getAllByRole("article")).toHaveLength(1)
   expect(screen.getByText("Stopped")).toBeTruthy()
   expect(screen.queryByText("일부만 받음")).toBeNull()
+})
+
+test("R03-AC8 도구 이력에서만 빈 결과가 표시되지 않는 이유를 알리고 원문은 유지한다", () => {
+  render(
+    <Timeline
+      ko={false}
+      sessionId="A"
+      messages={[
+        { role: "user", text: "" },
+        { role: "tool", text: "" },
+        { role: "tool", text: "원문 그대로" },
+      ]}
+    />,
+  )
+  const [empty, result] = screen.getAllByRole("article", { name: "Tool" })
+  expect(empty?.textContent).toContain("Output is not shown in saved history")
+  expect(result?.textContent).toContain("원문 그대로")
+  expect(screen.getAllByText(/Output is not shown/)).toHaveLength(1)
 })
 
 test("R04-AC5 GFM 본문과 코드만 표시하고 원문 HTML·이미지 로드·링크 이동을 차단한다", () => {

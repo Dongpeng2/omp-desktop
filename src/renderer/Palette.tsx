@@ -27,8 +27,14 @@ export function Modal({
 
 export function Close({ ko, onClose }: { ko: boolean; onClose: () => void }) {
   return (
-    <button type="button" title={ko ? "닫기" : "Close"} onClick={onClose}>
-      <X />
+    <button
+      type="button"
+      className="icon-button"
+      aria-label={ko ? "닫기" : "Close"}
+      title={ko ? "닫기" : "Close"}
+      onClick={onClose}
+    >
+      <X aria-hidden="true" />
     </button>
   )
 }
@@ -55,12 +61,14 @@ export function Palette({
   }
   return (
     <Modal title={ko ? "명령 팔레트" : "Command palette"} onClose={onClose} className="palette">
-      <div className="flex items-center gap-3">
-        <Search />
+      <div className="command-search">
+        <Search aria-hidden="true" />
         <input
           type="search"
           aria-label={ko ? "명령 검색" : "Search commands"}
-          placeholder={ko ? "명령 검색" : "Search commands"}
+          placeholder={ko ? "명령 검색…" : "Search commands…"}
+          autoComplete="off"
+          spellCheck={false}
           value={search}
           onChange={(event) => {
             setSearch(event.target.value)
@@ -84,18 +92,26 @@ export function Palette({
         />
         <Close ko={ko} onClose={onClose} />
       </div>
-      {results.map((cmd, index) => (
-        <button
-          key={cmd.title}
-          type="button"
-          aria-current={cursor === index}
-          onClick={() => run(cmd)}
-        >
-          {cmd.title}
-          {cmd.shortcut && <kbd>{cmd.shortcut}</kbd>}
-        </button>
-      ))}
-      {!results.length && <p>{ko ? "일치하는 명령이 없습니다." : "No matching commands."}</p>}
+      <div className="command-results">
+        {results.map((cmd, index) => (
+          <button
+            key={cmd.title}
+            type="button"
+            ref={
+              cursor === index ? (node) => node?.scrollIntoView({ block: "nearest" }) : undefined
+            }
+            aria-current={cursor === index}
+            onClick={() => run(cmd)}
+            title={cmd.title}
+          >
+            <bdi className="truncate">{cmd.title}</bdi>
+            {cmd.shortcut && <kbd>{cmd.shortcut}</kbd>}
+          </button>
+        ))}
+        <p role="status" className={results.length ? "sr-only" : "hint"}>
+          {results[cursor]?.title ?? (ko ? "일치하는 명령이 없습니다." : "No matching commands.")}
+        </p>
+      </div>
     </Modal>
   )
 }

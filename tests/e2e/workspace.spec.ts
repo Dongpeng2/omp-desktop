@@ -12,6 +12,24 @@ test("R01-AC5 명령 팔레트 취소는 실행 없이 이전 위치로 돌아�
   await expect(search).toBeFocused()
 })
 
+test("R01-AC5 좁은 창에서 마지막 명령까지 이동하면 선택과 검색이 함께 보인다", async ({
+  launch,
+}) => {
+  const app = await launch()
+  const page = await app.firstWindow()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
+  await page.getByRole("button", { name: "검색", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  const search = dialog.getByRole("searchbox")
+  await search.press("ArrowUp")
+  const last = dialog.getByRole("button", { name: "진단 센터" })
+  await expect(last).toHaveAttribute("aria-current", "true")
+  await expect(last).toBeInViewport({ ratio: 1, timeout: 2000 })
+  await expect(search).toBeInViewport({ ratio: 1 })
+  await search.press("Enter")
+  await expect(page.getByRole("textbox", { name: "보고서 미리보기" })).toBeVisible()
+})
+
 test("R01-AC1 빈 프로젝트의 초기 배치와 각 도구 패널을 열고 닫는다", async ({ launch }, info) => {
   const page = await (await launch()).firstWindow()
   await expect(page.getByRole("navigation", { name: "프로젝트" })).toBeVisible()

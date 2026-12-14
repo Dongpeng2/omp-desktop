@@ -14,7 +14,7 @@ function failure(reason: unknown): ErrorCode {
   return (reason instanceof Error && errorCode.safeParse(reason.message).data) || "disconnected"
 }
 
-const explanations: Record<ErrorCode, [string, string]> = {
+export const explanations: Record<ErrorCode, [string, string]> = {
   profile: [
     "OMP 프로필과 환경 설정을 확인한 뒤 다시 여세요.",
     "Check the OMP profile and environment, then reopen.",
@@ -129,8 +129,8 @@ export function useSessions(ko: boolean, projects: ProjectControls) {
     }
   }, [api, filter, selection.storageReadOnly, selection.projects.length])
 
-  async function run(operation: () => Promise<Snapshot | undefined>) {
-    if (lock.current || projects.pending) return
+  async function run(operation: () => Promise<Snapshot | undefined>, inline = false) {
+    if (lock.current || projects.pending) return inline ? ("busy" as const) : undefined
     lock.current = true
     setPending(true)
     setProblem(undefined)
@@ -143,6 +143,7 @@ export function useSessions(ko: boolean, projects: ProjectControls) {
       await projects.refresh()
     } catch (reason) {
       const code = failure(reason)
+      if (inline) return code
       if (code !== "cancelled") setProblem(code)
     } finally {
       lock.current = false
@@ -173,7 +174,7 @@ export function useSessions(ko: boolean, projects: ProjectControls) {
       if (snapshot?.session.sessionId === e.sessionId)
         setSnapshot(session?.folder === "active" ? { ...snapshot, session } : undefined)
       return opened
-    })
+    }, e.action === "rename")
   }
   const code = problem ?? (active && lost === active.generation ? "disconnected" : undefined)
   return {

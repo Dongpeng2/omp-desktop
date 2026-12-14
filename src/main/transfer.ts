@@ -3,6 +3,7 @@ import { settingsSchema } from "../shared/settings"
 import { choose, confirm, korean, saveText } from "./dialogs"
 import { DesktopError } from "./ipc"
 import { type Preferences, readJson } from "./preferences"
+import { settingChanges } from "./setting-changes"
 
 export async function transfer(
   win: BrowserWindow,
@@ -43,13 +44,8 @@ export async function transfer(
   await confirm(
     win,
     ko,
-    ko ? "모든 프로젝트의 Desktop 설정을 변경할까요?" : "Change Desktop settings for all projects?",
-    changes
-      .map(
-        (key) =>
-          `${key}: ${JSON.stringify(current.settings[key])} → ${JSON.stringify(next.data[key])}`,
-      )
-      .join("\n"),
+    ko ? "모든 프로젝트에 적용할까요?" : "Apply to all projects?",
+    settingChanges(current.settings, next.data, ko),
     ko ? "가져오기" : "Import",
   )
   if (readJson(path) !== text) throw new DesktopError("conflict")

@@ -12,6 +12,7 @@ import type { Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
 import { sessionTitle } from "./SessionList"
 import type { SessionControls } from "./useSessions"
+import "./project.css"
 
 const Timeline = lazy(() => import("./Timeline").then(({ Timeline }) => ({ default: Timeline })))
 type Props = { ko: boolean; sessions: SessionControls }
@@ -24,7 +25,7 @@ export function Folders({ ko, sessions }: Props) {
   ] as const
   return (
     <>
-      <div className="session-folders">
+      <fieldset className="session-folders" aria-label={ko ? "세션 폴더" : "Session folders"}>
         {folders.map(([key, Icon], index) => (
           <button
             type="button"
@@ -38,14 +39,14 @@ export function Folders({ ko, sessions }: Props) {
             {labels[index]}
           </button>
         ))}
-      </div>
+      </fieldset>
       <input
         className="filter-sessions"
         type="search"
         maxLength={512}
         value={sessions.query}
         aria-label={ko ? "세션 검색" : "Search sessions"}
-        placeholder={ko ? "세션 또는 프로젝트 검색" : "Filter by session or project"}
+        placeholder={ko ? "세션·프로젝트 검색" : "Session or project"}
         onChange={(e) => sessions.setQuery(e.currentTarget.value)}
       />
     </>
@@ -62,6 +63,10 @@ export function NewSession({
   const { status, pending, create, worktree } = sessions
   const disabled = pending || !ready
   const git = status?.git
+  const creating = git?.state === "ready" && branch !== undefined
+  const recovery = status?.pending.length === 1 ? status.pending[0] : undefined
+  const refresh = ko ? "다시 확인" : "Refresh"
+  const start = ko ? "Worktree에서 시작" : "Start in Worktree"
   const why = {
     local: ko
       ? "Git 저장소가 아니어서 Worktree를 만들 수 없습니다."
@@ -72,31 +77,43 @@ export function NewSession({
     unborn: ko
       ? "첫 커밋 이후에 Worktree를 만들 수 있습니다."
       : "Commit first to create a Worktree.",
-    ready: undefined,
   }
   return (
-    <div className="new-session">
-      <div className="flex flex-wrap items-center gap-2 text-sm text-(--muted)">
-        <GitBranch />
-        {git
-          ? (why[git.state] ?? (
-              <>
-                <bdi className="truncate">{git.branch ?? "HEAD"}</bdi> ·{" "}
-                {ko ? `변경 ${git.changes}건` : `${git.changes} changes`}
-              </>
-            ))
-          : ko
-            ? "작업 위치 확인 중"
-            : "Checking workspace"}
-        <button type="button" title={ko ? "다시 확인" : "Refresh"} onClick={sessions.refreshStatus}>
-          <RefreshCw />
-        </button>
+    <div className="grid w-full min-w-0 gap-3 border-t border-(--line) pt-4 wrap-anywhere">
+      <div className="actions">
+        <h2>{ko ? "새 세션" : "New session"}</h2>
+        <div className="hint flex min-w-0 items-center gap-2">
+          {git?.state === "ready" ? (
+            <>
+              <GitBranch />
+              <bdi className="select-text">{git.branch ?? "HEAD"}</bdi>
+              {git.changes !== undefined && (
+                <span className="shrink-0">
+                  {ko
+                    ? `변경 ${git.changes}건`
+                    : `${git.changes} ${git.changes === 1 ? "change" : "changes"}`}
+                </span>
+              )}
+            </>
+          ) : (
+            <span>{git ? why[git.state] : ko ? "작업 위치 확인 중" : "Checking workspace"}</span>
+          )}
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={refresh}
+            title={refresh}
+            onClick={sessions.refreshStatus}
+          >
+            <RefreshCw />
+          </button>
+        </div>
       </div>
-      <div className="flex flex-wrap gap-2">
+      <div className="actions">
         <button
           type="button"
           disabled={disabled}
-          className="primary"
+          className={creating || recovery ? "secondary" : "primary"}
           onClick={() => create(project)}
         >
           <MessagesSquare />
@@ -106,65 +123,89 @@ export function NewSession({
           <button
             type="button"
             disabled={disabled}
+            className="secondary"
             onClick={() => setBranch(branch === undefined ? "" : undefined)}
-            aria-expanded={branch !== undefined}
+            aria-expanded={creating}
           >
             <GitFork />
             {ko ? "Worktree 만들기" : "New Worktree"}
           </button>
         )}
       </div>
-      {branch !== undefined && git?.state === "ready" && (
+      {creating && (
         <form
-          className="flex flex-wrap gap-2"
+          className="actions"
           onSubmit={(e) => {
             e.preventDefault()
             if (branch && !disabled) void worktree({ branch })
           }}
         >
-          <input
-            className="filter-sessions"
-            aria-label={ko ? "새 브랜치" : "New branch"}
-            placeholder={ko ? "새 브랜치" : "New branch"}
-            required
-            maxLength={240}
-            value={branch}
-            onChange={(e) => setBranch(e.currentTarget.value)}
-          />
-          <button type="submit" className="primary" disabled={disabled || !branch}>
+          <label className="flex min-w-0 flex-auto items-center gap-2">
+            {ko ? "새 브랜치" : "New branch"}
+            <input
+              className="min-w-0 flex-1"
+              required
+              maxLength={240}
+              value={branch}
+              onChange={(e) => setBranch(e.currentTarget.value)}
+            />
+          </label>
+          <button
+            type="submit"
+            className={recovery ? "secondary" : "primary"}
+            disabled={disabled || !branch}
+          >
             {ko ? "만들고 시작" : "Create and start"}
           </button>
         </form>
       )}
+      {sessions.warning && !pending && (
+        <p className="feedback" role="alert">
+          {sessions.warning}
+        </p>
+      )}
       {status?.pending.map((item) => (
-        <div key={item.id} className="grid gap-1 text-(--warning)">
-          <strong>
-            {ko ? "미등록 Worktree" : "Unregistered Worktree"} · {item.branch}
+        <div key={item.id} className="grid min-w-0 justify-items-start gap-1 pt-2">
+          <strong className="text-(--warning)">
+            {ko ? "미등록 Worktree" : "Unregistered Worktree"} ·{" "}
+            <bdi className="select-text">{item.branch}</bdi>
           </strong>
-          <bdi className="select-text">{item.displayPath}</bdi>
-          <span>
+          <bdi id={item.id} className="hint select-text">
+            {item.displayPath}
+          </bdi>
+          <span className="hint">
             {ko
               ? "연결이 안 되면 위치와 커밋을 직접 확인하세요. 자동 삭제하지 않습니다."
               : "If reconnection fails, inspect the path and commit. No automatic deletion."}
           </span>
-          <button type="button" disabled={disabled} onClick={() => worktree({ intentId: item.id })}>
+          <button
+            type="button"
+            className={recovery === item ? "primary mt-1" : "secondary mt-1"}
+            aria-describedby={item.id}
+            disabled={disabled}
+            onClick={() => worktree({ intentId: item.id })}
+          >
             {ko ? "확인하고 연결" : "Check and connect"}
           </button>
         </div>
       ))}
       {status?.worktrees.map((item) => (
-        <button
-          type="button"
-          disabled={disabled}
-          key={item.workspaceId}
-          onClick={() => create(item)}
-        >
-          <GitFork />
-          <bdi>{item.displayPath}</bdi>
-        </button>
+        <div key={item.workspaceId} className="actions border-t border-(--line) pt-3">
+          <bdi className="hint min-w-0 flex-[1_1_220px] select-text">{item.displayPath}</bdi>
+          <button
+            type="button"
+            className="secondary"
+            aria-label={`${start}: ${item.displayPath}`}
+            disabled={disabled}
+            onClick={() => create(item)}
+          >
+            <GitFork />
+            {start}
+          </button>
+        </div>
       ))}
       {!ready && (
-        <p>
+        <p className="hint">
           {ko
             ? "세션을 시작하려면 OMP 기본 연결을 확인하세요."
             : "Verify the normal OMP connection to start a session."}
@@ -213,19 +254,29 @@ export function SessionView({ ko, active }: { ko: boolean; active: Snapshot }) {
     }
   }, [first, generation, sessionId, workspaceId, projectId])
   const loading = ko ? "대화 이력을 읽는 중" : "Reading conversation history"
+  const title = sessionTitle(session, ko)
+  const modelId = model && `${model.provider}/${model.id}`
   return (
     <>
       <div className="session-heading">
-        <h1 className="truncate">{sessionTitle(session, ko)}</h1>
-        <span className="truncate select-text" title={workspace.displayPath}>
-          {workspace.kind === "local" ? "Local" : "Worktree"} · <bdi>{workspace.displayPath}</bdi>
-        </span>
-        {model && (
-          <span className="truncate select-text">
-            {model.provider}/{model.id}
-            {thinking && ` · ${thinking}`}
+        <h1 className="truncate select-text" title={title}>
+          {title}
+        </h1>
+        <div className="session-meta hint select-text">
+          <span className="truncate" title={workspace.displayPath}>
+            {workspace.kind === "local" ? "Local" : "Worktree"} · <bdi>{workspace.displayPath}</bdi>
           </span>
-        )}
+          {modelId && (
+            <bdi className="truncate" title={modelId}>
+              {modelId}
+            </bdi>
+          )}
+          {thinking && (
+            <span className="truncate" title={thinking}>
+              {ko ? "추론" : "Reasoning"}: <bdi>{thinking}</bdi>
+            </span>
+          )}
+        </div>
         {failed && (
           <button type="button" onClick={() => retry({ ...history })}>
             <History />

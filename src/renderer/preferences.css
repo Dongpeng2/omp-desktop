@@ -1,35 +1,239 @@
-.preferences p {
-  margin-block: 4px 8px;
-  color: var(--muted);
-  font-size: 13px;
-  word-break: keep-all;
+.settings[open] {
+  --inset: clamp(16px, 3vw, 28px);
+  display: grid;
+  grid-template: minmax(0, 1fr) / clamp(180px, 23vw, 212px) minmax(0, 1fr);
+  width: min(880px, calc(100vw - 40px));
+  height: min(580px, calc(100dvh - 48px));
+  max-height: none;
+  overflow: hidden;
 }
-
-.preferences label {
+.settings-side {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  padding: 0 12px 12px;
+  background: var(--side);
+  border-right: 1px solid var(--line);
+}
+.settings-title,
+.settings-page > header {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 60px;
+  font-size: 18px;
+  font-weight: 650;
+}
+.settings-title {
+  padding-inline: 8px;
+}
+.settings-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.settings-search svg.lucide {
+  width: 16px;
+  height: 16px;
+  position: absolute;
+  left: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.settings-search input {
+  width: 100%;
+  font-size: var(--meta);
+  padding-left: 32px;
+}
+.settings-side nav {
+  min-height: 0;
+  overflow-y: auto;
+}
+.settings-side nav button {
+  position: relative;
+  width: 100%;
+  gap: 10px;
+  min-height: 38px;
+  padding-block: 6px;
+  border-radius: var(--row-radius);
+}
+.settings-side nav button[aria-current="page"] {
+  background: var(--selected);
+  color: var(--accent);
+  font-weight: 600;
+}
+.settings-side nav button[aria-current="page"]::before {
+  position: absolute;
+  content: "";
+  left: 0;
+  height: 16px;
+  width: 3px;
+  background: currentColor;
+  border-radius: 2px;
+}
+.settings-side nav button[data-group-start="true"]:not(:first-child) {
+  margin-top: 12px;
+}
+.settings-side :where(nav) .hint {
+  padding-inline: 8px;
+}
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.settings-page > header {
+  justify-content: space-between;
+  padding-inline: var(--inset) 16px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  gap: 20px;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 0 var(--inset) 24px;
+  scroll-padding-block: 8px;
+  overscroll-behavior: contain;
+}
+.settings-content > * {
+  flex-shrink: 0;
+}
+.settings-content > :first-child {
+  margin-block-start: 20px;
+}
+.settings-content [data-summary="true"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+}
+.preferences h2,
+.shortcuts > .hint {
+  margin-bottom: 8px;
+}
+.setting-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 16px;
-  padding-block: 4px;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding-block: 8px;
 }
-
-.preferences :is(select, input) {
+.setting-row select,
+.shortcut-field {
   width: min(100%, 180px);
-  height: 32px;
-  padding-inline: 8px;
-  border: 1px solid var(--muted);
-  border-radius: 8px;
-  background: var(--input);
-  color: var(--fg);
+}
+.shortcuts > div + div {
+  border-top: 1px solid var(--line);
+}
+.shortcuts .feedback {
+  margin-bottom: 8px;
+  text-align: end;
+}
+.shortcut-field {
+  position: relative;
+}
+.shortcut-field input {
+  width: 100%;
   cursor: pointer;
+  text-align: center;
+  font-family: var(--mono);
 }
-
-.preferences input {
-  font-family: Consolas, monospace;
-}
-
-.preferences input:focus {
+.shortcut-field input:focus {
   background: var(--selected);
   border-color: var(--accent);
+}
+.keycaps {
+  position: absolute;
+  inset: 1px;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: var(--input);
+  border-radius: var(--radius);
+}
+.keycaps kbd {
+  min-width: 22px;
+  padding-inline: 5px;
+  margin: 0;
+  border-radius: 4px;
+  text-align: center;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+}
+.shortcut-field:focus-within .keycaps {
+  display: none;
+}
+.settings-files {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.settings-files .hint {
+  margin-block: 4px 16px;
+}
+.settings-files .feedback {
+  margin-top: 12px;
+}
+.settings-content .report {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-height: min-content;
+}
+.report textarea {
+  width: 100%;
+  flex: 1 0 104px;
+  min-height: 104px;
+  padding: 12px;
+  font: var(--meta) / 1.6 var(--mono);
+  resize: none;
+  user-select: text;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+@media (width < 820px) {
+  .settings[open] {
+    --inset: 16px;
+  }
+  .settings-side {
+    padding-inline: 8px;
+  }
+  .settings-side nav button {
+    font-size: var(--meta);
+    gap: 6px;
+    padding-inline: 8px;
+  }
+  .settings-side nav svg.lucide {
+    width: 16px;
+  }
+}
+@media (height < 600px) {
+  .settings-title,
+  .settings-page > header {
+    height: 48px;
+  }
+  .settings-content {
+    padding-block-end: 12px;
+    gap: 12px;
+  }
+  .settings-content > :first-child {
+    margin-block-start: 12px;
+  }
+  .settings-content .report {
+    gap: 8px;
+  }
+  .settings-files {
+    padding-top: 12px;
+  }
 }

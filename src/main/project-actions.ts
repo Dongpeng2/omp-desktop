@@ -1,10 +1,37 @@
 import type { DatabaseSync } from "node:sqlite"
 import type { BrowserWindow } from "electron"
+import type { ApprovalMode } from "../shared/runtime"
 import { projectApi, type Selection } from "../shared/runtime-api"
 import { choose, confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import type { Projects } from "./projects"
+import { promptPath } from "./prompt-path"
 import type { Runtime } from "./runtime"
+
+function projectPath(path: string, ko: boolean) {
+  return `${ko ? "프로젝트 경로" : "Project path"}:\n${promptPath(path)}`
+}
+
+function selectedOption(mode: ApprovalMode, ko: boolean) {
+  switch (mode) {
+    case "always-ask":
+      return ko
+        ? "쓰기·실행 전 확인\n읽기는 자동 승인하고 쓰기와 명령 실행은 먼저 확인합니다."
+        : "Ask before writes and execution\nOMP allows reads and asks before writes and commands."
+    case "always-ask-cached":
+      return ko
+        ? "파일 접근도 확인하고 기억\n쓰기·명령 실행 외에 아직 승인하지 않은 파일 읽기도 확인합니다. 파일·폴더 승인은 선택에 따라 이 세션에서만 또는 이후 세션에도 기억할 수 있습니다."
+        : "Ask and remember file access\nOMP asks before writes, commands and reads of unapproved files. You can remember file or folder approvals for this session or across sessions."
+    case "write":
+      return ko
+        ? "쓰기 자동 승인\n읽기와 쓰기는 자동 승인하고 명령 실행은 먼저 확인합니다."
+        : "Auto-approve writes\nOMP allows reads and writes and asks before running commands."
+    case "yolo":
+      return ko
+        ? "실행까지 자동 승인\n읽기·쓰기·명령 실행을 별도 확인 없이 허용할 수 있습니다."
+        : "Auto-approve writes and execution\nOMP can read, write and run commands without asking."
+  }
+}
 
 export function bindProjects(
   handle: ReturnType<typeof bindWindow>,
@@ -49,7 +76,7 @@ export function bindProjects(
           win,
           ko,
           ko ? "이 폴더를 신뢰할까요?" : "Trust this folder?",
-          `${displayPath}\n\n${ko ? "이 폴더의 OMP 설정·확장·MCP 서버·도구·명령과 Git 훅은 사용자 권한으로 실행될 수 있습니다. 실행 범위는 이 폴더에만 한정되지 않습니다. 출처를 아는 폴더만 신뢰하세요." : "OMP settings, extensions, MCP servers, tools, commands and Git hooks in this folder may run with your user permissions. Their access is not confined to this folder. Trust only sources you know."}`,
+          `${projectPath(displayPath, ko)}\n\n${ko ? "이 폴더의 OMP 설정·확장·MCP 서버·도구·명령과 Git 훅은 사용자 권한으로 실행될 수 있습니다. 실행 범위는 이 폴더에만 한정되지 않습니다. 출처를 아는 폴더만 신뢰하세요." : "OMP settings, extensions, MCP servers, tools, commands and Git hooks in this folder may run with your user permissions. Their access is not confined to this folder. Trust only sources you know."}`,
           ko ? "폴더 신뢰" : "Trust folder",
         )
       return select(projects().accept(candidateId).projectId)
@@ -92,7 +119,7 @@ export function bindProjects(
       win,
       ko,
       ko ? "프로젝트 신뢰를 철회할까요?" : "Revoke project trust?",
-      `${project.displayPath}\n\n${ko ? "실행을 차단하고 권한을 always-ask로 되돌립니다. 세션과 파일은 유지합니다." : "Block execution and reset permissions to always-ask. Sessions and files will stay intact."}`,
+      `${projectPath(project.displayPath, ko)}\n\n${ko ? "실행을 차단하고 권한을 always-ask로 되돌립니다. 세션과 파일은 유지합니다." : "Block execution and reset permissions to always-ask. Sessions and files will stay intact."}`,
       ko ? "철회" : "Revoke",
     )
     return runtime.exclusive(async () => {
@@ -110,7 +137,13 @@ export function bindProjects(
         win,
         ko,
         ko ? "이 프로젝트의 OMP 권한을 변경할까요?" : "Change OMP permissions for this project?",
-        `${current.displayPath}\n${current.mode} → ${mode}\n\n${ko ? "새 연결에서 적용을 확인합니다. write는 쓰기를, yolo는 명령 실행까지 자동 승인할 수 있습니다. 개별 도구 설정과 기억한 승인에는 예외가 있습니다." : "Verified on a new connection. Write can allow edits and yolo can also run commands automatically. Tool policies and remembered grants may override the mode."}`,
+        [
+          projectPath(current.displayPath, ko),
+          `${ko ? "모드" : "Mode"}: ${current.mode} → ${mode}\n${ko ? "선택한 옵션" : "Selected option"}: ${selectedOption(mode, ko)}`,
+          ko
+            ? "선택한 모드로 새 연결을 확인합니다. write는 쓰기를, yolo는 명령 실행까지 자동 승인할 수 있습니다. 개별 도구 설정과 기억한 승인에는 예외가 있습니다. 운영체제 수준의 격리는 제공하지 않습니다."
+            : "We’ll verify a new connection with this mode. The write mode can allow edits and yolo can also run commands automatically. Tool policies and remembered grants may override the mode. It is not an OS sandbox.",
+        ].join("\n\n"),
         ko ? "변경 후 연결" : "Change and connect",
       )
       const checked = projects().require(projectId)

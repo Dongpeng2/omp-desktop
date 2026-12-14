@@ -56,16 +56,13 @@ function App({
     return result as ErrorCode | "applied" | "unchanged" | "exported"
   }
   return (
-    <>
-      <Workspace settings={settings} ko={ko} onChange={update} onTransfer={transfer} />
-      {readOnly && (
-        <div role="alert" className="persistence-warning">
-          {ko
-            ? "설정을 저장할 수 없습니다. 원본을 보존합니다. 설정 파일과 쓰기 권한을 확인한 뒤 다시 시작하세요."
-            : "Settings cannot be saved. The original is preserved. Check the settings file and write access, then restart."}
-        </div>
-      )}
-    </>
+    <Workspace
+      settings={settings}
+      ko={ko}
+      readOnly={readOnly}
+      onChange={update}
+      onTransfer={transfer}
+    />
   )
 }
 
