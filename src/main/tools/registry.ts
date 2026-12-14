@@ -129,6 +129,17 @@ function rpcFailure(error: unknown) {
   return new DesktopError(error instanceof RpcError ? error.code : "io")
 }
 
+export function matchesTools(dump: unknown, mode?: ToolMode | "ask") {
+  if (!Array.isArray(dump)) return false
+  if (!mode) return dump.length === 0
+  const expected = mode === "ask" ? [] : modes[mode]
+  return (
+    dump.length === expected.length + 1 &&
+    dump.some((tool) => ask.safeParse(tool).success) &&
+    expected.every((tool) => dump.some((actual) => isDeepStrictEqual(actual, tool)))
+  )
+}
+
 export class Registry {
   constructor(private readonly rpc: Pick<Rpc, "request">) {}
 
@@ -148,19 +159,11 @@ export class Registry {
     const state = await this.rpc.request("get_state").catch(rpcFailure)
     check()
     if (state instanceof DesktopError) throw state
-    const expected = modes[mode]
     if (
       !state ||
       typeof state !== "object" ||
       !("dumpTools" in state) ||
-      !Array.isArray(state.dumpTools)
-    )
-      throw new DesktopError("unsupported")
-    const { dumpTools } = state
-    if (
-      dumpTools.length !== expected.length + 1 ||
-      !dumpTools.some((tool) => ask.safeParse(tool).success) ||
-      !expected.every((tool) => dumpTools.some((actual) => isDeepStrictEqual(actual, tool)))
+      !matchesTools(state.dumpTools, mode)
     )
       throw new DesktopError("unsupported")
   }

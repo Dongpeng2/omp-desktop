@@ -8,7 +8,7 @@ const logins = z.object({
 })
 const candidates = z.object({ models: z.array(z.object(catalogSchema.shape.models.element.shape)) })
 
-export async function readModels(rpc: Rpc) {
+export async function readModels(rpc: Pick<Rpc, "request">) {
   const available = candidates.safeParse(await rpc.request("get_available_models"))
   if (!available.success) throw new RpcError("unsupported")
   return available.data.models

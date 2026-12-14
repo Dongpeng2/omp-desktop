@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest"
 import { DesktopError } from "../ipc"
+import { checkChat } from "../omp/chat-options"
 import { RpcError } from "../omp/rpc"
 import { hostInput, Registry } from "./registry"
 
@@ -267,6 +268,48 @@ test.each([
 
 const ack = { toolNames: ["desk_read", "desk_plan", "desk_todo"] }
 const current = { dumpTools: [todo, ask, read, plan] }
+
+test("R05-AC5 전송 직전 동일 상태에서 도구 정의와 모델을 동시에 대조한다", async () => {
+  const model = { provider: "vllm", id: "alpha" }
+  const state = {
+    model: { ...model, reasoning: false, api: "openai-completions" },
+    thinkingLevels: [],
+    goal: null,
+    autoCompactionEnabled: false,
+    interruptMode: "wait",
+    steeringMode: "one-at-a-time",
+    followUpMode: "one-at-a-time",
+    isSettled: true,
+    isStreaming: false,
+    isCompacting: false,
+    hasPendingAsyncWork: false,
+    queuedMessageCount: 0,
+    queuedMessages: { steering: [], followUp: [], liveSteered: 0 },
+    ...current,
+  }
+  const request = vi.fn().mockResolvedValue(state)
+  const planSession = { request, toolMode: "plan" } as const
+  await expect(checkChat(planSession, model, undefined, false)).resolves.toEqual(
+    state.queuedMessages,
+  )
+  expect(request.mock.calls).toEqual([["get_state"]])
+  await expect(checkChat({ request }, model, undefined, false)).rejects.toMatchObject({
+    code: "unsupported",
+  })
+  await expect(
+    checkChat({ ...planSession, toolMode: "implement" }, model, undefined, false),
+  ).rejects.toMatchObject({ code: "unsupported" })
+  for (const dumpTools of [
+    [],
+    [ask, read, { ...plan, parameters: read.parameters }, todo],
+    [ask, read, change, todo],
+  ]) {
+    request.mockResolvedValueOnce({ ...state, dumpTools })
+    await expect(checkChat(planSession, model, undefined, false)).rejects.toMatchObject({
+      code: "unsupported",
+    })
+  }
+})
 
 test("R05-AC5 등록 응답의 순서·집합·구조가 다르면 조회로 덮지 않는다", async () => {
   for (const reply of [
