@@ -132,6 +132,15 @@ static partial class Mutation
                 (info[0] & ~0xa0u) == indexing, "unsupported");
         }
 
+        string CheckExistingLoose(FileStream file)
+        {
+            var info = new uint[13];
+            string id = Check(file.SafeFileHandle, current + "\\" + Leaf, volume, info, true);
+            // The temporary file's full descriptor already matched the fan-out policy.
+            Require(permissions.SequenceEqual(Permissions(file)) && (info[0] & 0x2000) == indexing, "unsupported");
+            return id;
+        }
+
         public void WriteLoose(string[] request, byte[] raw)
         {
             const uint access = ReadDirectory | 0x20000;
@@ -182,11 +191,14 @@ static partial class Mutation
             }
             using (var published = Pin(Leaf))
             {
-                string actual = CheckObject(published, current + "\\" + Leaf, published.Length, expected);
+                string actual = linked
+                    ? CheckObject(published, current + "\\" + Leaf, published.Length, expected)
+                    : CheckExistingLoose(published);
                 Require(linked ? actual == id : actual != id, "conflict");
                 CompareLoose(published, raw, checksum);
                 guard();
-                Verify(published, Leaf, actual);
+                if (linked) Verify(published, Leaf, actual);
+                else Require(CheckExistingLoose(published) == actual, "conflict");
                 Send((linked ? "CREATED " : "REUSED ") + actual);
             }
         }

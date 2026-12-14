@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import {
+  chmodSync,
   copyFileSync,
   linkSync,
   lstatSync,
@@ -12,6 +13,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -94,8 +96,8 @@ async function send(command: string, bytes: Buffer, exit = 0, fault?: string, he
 }
 
 function snapshot(path: string) {
-  const { mtimeNs, nlink } = lstatSync(path, { bigint: true })
-  return { id: identity(path), mtimeNs, nlink, digest: hash("sha256", readFileSync(path)) }
+  const { mtimeNs, nlink, mode } = lstatSync(path, { bigint: true })
+  return { id: identity(path), mtimeNs, nlink, mode, digest: hash("sha256", readFileSync(path)) }
 }
 
 test.each(["sha1", "sha256"] as const)(
@@ -110,53 +112,119 @@ test.each(["sha1", "sha256"] as const)(
   },
 )
 
+// 복사 시 DACL은 대상 부모에서 상속된다. 실제 대상의 소유자·그룹·DACL과 속성을 전후 대조한다.
+function policy(path: string) {
+  const windows = process.env.SystemRoot as string
+  const descriptor = execFileSync(
+    join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$ErrorActionPreference='Stop'
+[Console]::WriteLine([int][IO.File]::GetAttributes($env:TARGET))
+[Console]::WriteLine([Convert]::ToBase64String([IO.File]::GetAccessControl($env:TARGET).GetSecurityDescriptorBinaryForm()))`,
+    ],
+    {
+      cwd: base,
+      windowsHide: true,
+      timeout: 3000,
+      env: { SystemRoot: windows, WINDIR: windows, TARGET: path, TEMP: base, TMP: base },
+    },
+  )
+  const [flags, acl] = descriptor.toString().trim().split(/\r?\n/)
+  if (!acl) throw new Error("객체 보안 정보 없음")
+  return { flags: Number(flags), acl: hash("sha256", acl) }
+}
+
 test.each([
-  ["원문", "conflict"],
-  ["헤더", "conflict"],
-  ["체크섬", "conflict"],
-  ["잘린 압축", "conflict"],
-  ["남은 압축", "conflict"],
-  ["해제 상한", "conflict"],
-  ["입력 상한", "unsupported"],
-  ["추가 링크", "unsupported"],
-  ["ACL", "unsupported"],
-])("O1 탐침: %s 충돌 시 선점한 객체는 보존하고 자기 임시본만 정리한다", async (kind, code) => {
-  const { command, bytes, raw, target, fan, oid } = fixture("sha256")
-  let data = deflateSync(raw)
-  if (kind === "원문") {
-    // 같은 길이와 Adler-32를 가진 서로 다른 원문.
-    const changed = Buffer.from(raw)
-    changed[7] = raw.readUInt8(7) + 1
-    changed[8] = raw.readUInt8(8) - 2
-    changed[9] = raw.readUInt8(9) + 1
-    const other = deflateSync(changed)
-    expect(other.subarray(-4)).toEqual(data.subarray(-4))
-    data = other
-  }
-  if (kind === "헤더") data[0] = 0
-  if (kind === "체크섬") data[data.length - 1] = data.readUInt8(data.length - 1) ^ 1
-  if (kind === "잘린 압축") data = Buffer.concat([data.subarray(0, -5), data.subarray(-4)])
-  if (kind === "남은 압축")
-    data = Buffer.concat([data.subarray(0, -4), Buffer.alloc(1), data.subarray(-4)])
-  if (kind === "해제 상한") {
-    const bomb = deflateSync(Buffer.concat([raw, Buffer.alloc(2 * 1024 * 1024)]))
-    data = Buffer.concat([bomb.subarray(0, -4), data.subarray(-4)])
-  }
-  if (kind === "입력 상한") data = Buffer.alloc(1024 * 1024 + 65537)
-  writeFileSync(target, data)
-  if (kind === "추가 링크") linkSync(target, join(base, "alias"))
-  if (kind === "ACL")
-    execFileSync(
-      join(process.env.SystemRoot as string, "System32", "icacls.exe"),
-      [target, "/inheritance:d"],
-      {
-        cwd: base,
-        windowsHide: true,
-      },
-    )
-  const before = snapshot(target)
-  expect(await send(command, bytes, 1)).toEqual(["READY", `ERROR ${code}`])
-  expect(snapshot(target)).toEqual(before)
+  ["원문", "conflict", false],
+  ["헤더", "conflict", false],
+  ["체크섬", "conflict", false],
+  ["잘린 압축", "conflict", false],
+  ["남은 압축", "conflict", false],
+  ["해제 상한", "conflict", false],
+  ["입력 상한", "unsupported", false],
+  ["추가 링크", "unsupported", false],
+  ["ACL", "unsupported", false],
+  ["원문", "conflict", true],
+  ["해제 상한", "conflict", true],
+  ["추가 링크", "unsupported", true],
+  ["ACL", "unsupported", true],
+  ["hidden", "unsupported", true],
+  ["system", "unsupported", true],
+  ["ADS", "unsupported", true],
+] as const)(
+  "O1 탐침: %s 충돌 시 선점한 객체는 보존하고 자기 임시본만 정리한다 (%s, 읽기 전용 %s)",
+  async (kind, code, readonly) => {
+    const { command, bytes, raw, target, fan, oid } = fixture("sha256")
+    let data = deflateSync(raw)
+    if (kind === "원문") {
+      // 같은 길이와 Adler-32를 가진 서로 다른 원문.
+      const changed = Buffer.from(raw)
+      changed[7] = raw.readUInt8(7) + 1
+      changed[8] = raw.readUInt8(8) - 2
+      changed[9] = raw.readUInt8(9) + 1
+      const other = deflateSync(changed)
+      expect(other.subarray(-4)).toEqual(data.subarray(-4))
+      data = other
+    }
+    if (kind === "헤더") data[0] = 0
+    if (kind === "체크섬") data[data.length - 1] = data.readUInt8(data.length - 1) ^ 1
+    if (kind === "잘린 압축") data = Buffer.concat([data.subarray(0, -5), data.subarray(-4)])
+    if (kind === "남은 압축")
+      data = Buffer.concat([data.subarray(0, -4), Buffer.alloc(1), data.subarray(-4)])
+    if (kind === "해제 상한") {
+      const bomb = deflateSync(Buffer.concat([raw, Buffer.alloc(2 * 1024 * 1024)]))
+      data = Buffer.concat([bomb.subarray(0, -4), data.subarray(-4)])
+    }
+    if (kind === "입력 상한") data = Buffer.alloc(1024 * 1024 + 65537)
+    writeFileSync(target, data)
+    if (kind === "추가 링크") linkSync(target, `${fan}.alias`)
+    if (kind === "ADS") writeFileSync(`${target}:zone`, "외부")
+    if (kind === "hidden" || kind === "system")
+      execFileSync(
+        join(process.env.SystemRoot as string, "System32", "attrib.exe"),
+        [kind === "hidden" ? "+H" : "+S", target],
+        { cwd: base, windowsHide: true },
+      )
+    if (kind === "ACL")
+      execFileSync(
+        join(process.env.SystemRoot as string, "System32", "icacls.exe"),
+        [target, "/inheritance:d"],
+        {
+          cwd: base,
+          windowsHide: true,
+        },
+      )
+    if (readonly) chmodSync(target, 0o444)
+    const before = snapshot(target)
+    const security = readonly ? policy(target) : undefined
+    if (security) {
+      expect(before.mode & 0o777n).toBe(0o444n)
+      expect(security.flags & 7).toBe(kind === "hidden" ? 3 : kind === "system" ? 5 : 1)
+    }
+    expect(await send(command, bytes, 1)).toEqual(["READY", `ERROR ${code}`])
+    expect(snapshot(target)).toEqual(before)
+    if (security) expect(policy(target)).toEqual(security)
+    if (kind === "ADS") expect(readFileSync(`${target}:zone`, "utf8")).toBe("외부")
+    expect(readdirSync(fan)).toEqual([oid.slice(2)])
+  },
+)
+
+test("O1 탐침: 객체 이름을 선점한 재분석 지점을 따라가지 않는다", async () => {
+  const { command, bytes, raw, fan, target, oid } = fixture("sha1")
+  const other = mkdtempSync(join(base, "other-"))
+  const outside = join(other, oid.slice(2))
+  writeFileSync(outside, deflateSync(raw))
+  chmodSync(outside, 0o444)
+  symlinkSync(other, target, "junction")
+  const before = snapshot(outside)
+  const link = identity(target)
+  expect(await send(command, bytes, 1)).toEqual(["READY", "ERROR unsupported"])
+  expect(lstatSync(target).isSymbolicLink()).toBe(true)
+  expect(identity(target)).toBe(link)
+  expect(snapshot(outside)).toEqual(before)
   expect(readdirSync(fan)).toEqual([oid.slice(2)])
 })
 
@@ -252,7 +320,60 @@ test.each([0, 1024 * 1024])("O1 탐침: 경계 크기 %i바이트를 보존한�
   expect(inflateSync(readFileSync(target)).equals(raw)).toBe(true)
 })
 
-// O1이 다룬 경로를 Git에 넘기지 않는다. 별도 합성 사본 하나만 읽는다.
+// Git에는 O1 경로를 넘기지 않는다. 읽기·쓰기 대조군은 각각 별도 합성 사본이다.
+function oracle(format: "sha1" | "sha256", oid: string) {
+  const cwd = mkdtempSync(join(base, "copy-"))
+  const admin = join(cwd, ".git")
+  const copy = join(admin, "objects", oid.slice(0, 2), oid.slice(2))
+  mkdirSync(dirname(copy), { recursive: true })
+  mkdirSync(join(admin, "refs"))
+  writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n")
+  if (format === "sha256")
+    writeFileSync(
+      join(admin, "config"),
+      "[core]\nrepositoryformatversion=1\n[extensions]\nobjectformat=sha256\n",
+    )
+  const stat = lstatSync(directGit, { bigint: true })
+  expect(stat.isFile() && stat.ino !== 0n && stat.size === 4383048n).toBe(true)
+  expect(realpathSync.native(directGit)).toBe(directGit)
+  expect(hash("sha256", read(directGit, stat))).toBe(
+    "1a0043555d254618f2d56c936c3d9a1fbfb878bc878416a133c346bc7835eda9",
+  )
+  const { args, options } = gitCommand(cwd)
+  args.push("--no-replace-objects", `--git-dir=${admin}`, `--work-tree=${cwd}`)
+  const env = { ...options.env, HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd }
+  return { copy, git: { executable: directGit, args, options: { ...options, env } } }
+}
+
+test.each([
+  ["sha1", "hash-object"],
+  ["sha256", "hash-object"],
+  ["sha1", "chmod"],
+  ["sha256", "chmod"],
+] as const)("O1 탐침: %s %s 읽기 전용 객체를 변경 없이 재사용한다", async (format, source) => {
+  const { command, bytes, raw, target, fan, oid } = fixture(format)
+  if (source === "hash-object") {
+    const { copy, git } = oracle(format, oid)
+    const result = await run(git, ["hash-object", "-w", "--stdin"], bytes)
+    expect(result.toString().trim()).toBe(oid)
+    expect(lstatSync(copy).mode & 0o777).toBe(0o444)
+    copyFileSync(copy, target)
+    expect(identity(target)).not.toBe(identity(copy))
+    expect(readFileSync(target)).toEqual(readFileSync(copy))
+  } else {
+    writeFileSync(target, deflateSync(raw))
+    chmodSync(target, 0o444)
+  }
+  expect(lstatSync(target).mode & 0o777).toBe(0o444)
+  const before = snapshot(target)
+  const security = policy(target)
+  expect(security.flags & 7).toBe(1)
+  expect(await send(command, bytes)).toEqual(["READY", `REUSED ${before.id}`, "DONE"])
+  expect(snapshot(target)).toEqual(before)
+  expect(policy(target)).toEqual(security)
+  expect(readdirSync(fan)).toEqual([oid.slice(2)])
+})
+
 test.each(["sha1", "sha256"] as const)(
   "O1 탐침: %s 새 객체의 사본을 cat-file로 읽는다",
   async (format) => {
@@ -263,34 +384,9 @@ test.each(["sha1", "sha256"] as const)(
     expect(lstatSync(target).nlink).toBe(1)
     expect(inflateSync(readFileSync(target))).toEqual(raw)
 
-    const cwd = mkdtempSync(join(base, "copy-"))
-    const admin = join(cwd, ".git")
-    const copy = join(admin, "objects", oid.slice(0, 2), oid.slice(2))
-    mkdirSync(dirname(copy), { recursive: true })
+    const { copy, git } = oracle(format, oid)
     copyFileSync(target, copy)
     expect(identity(copy)).not.toBe(identity(target))
-    mkdirSync(join(admin, "refs"))
-    writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n")
-    if (format === "sha256")
-      writeFileSync(
-        join(admin, "config"),
-        "[core]\nrepositoryformatversion=1\n[extensions]\nobjectformat=sha256\n",
-      )
-    const stat = lstatSync(directGit, { bigint: true })
-    expect(stat.isFile() && stat.ino !== 0n && stat.size === 4383048n).toBe(true)
-    expect(realpathSync.native(directGit)).toBe(directGit)
-    expect(hash("sha256", read(directGit, stat))).toBe(
-      "1a0043555d254618f2d56c936c3d9a1fbfb878bc878416a133c346bc7835eda9",
-    )
-    const { args, options } = gitCommand(cwd)
-    args.push("--no-replace-objects", `--git-dir=${admin}`, `--work-tree=${cwd}`)
-    const env = { ...options.env, HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd }
-    expect(
-      await run({ executable: directGit, args, options: { ...options, env } }, [
-        "cat-file",
-        "blob",
-        oid,
-      ]),
-    ).toEqual(bytes)
+    expect(await run(git, ["cat-file", "blob", oid])).toEqual(bytes)
   },
 )
