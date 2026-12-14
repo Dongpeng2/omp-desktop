@@ -23,6 +23,7 @@ R01–R03, R07–R10, R14–R15, R17의 저장 기준이다. 앱 데이터는 Wi
 | `mutations` | 작업·편집·복원·복원 취소별 파일 변경 원장. 의도 ID, 작업 위치·세션·실행·세대·도구 호출과 출처, 순서, 부모 정체·원래 경로·인덱스·직전/예상/관찰 원본, 고유 준비·분리 이름, 새 파일 정체와 상태를 기록한다. 편집기 저장만 세션이 없고 작업 위치와 편집 세대·초안 ID·버전에 귀속된다. 그 외 기록은 원래 세션이 필수다. |
 | `usage` | `sessionId, sourceKey, provider?, model?, measuredAt, inputTokens?, outputTokens?, cost?, currency?` — `(sessionId, sourceKey)`로 중복 반영을 막는다. 같은 원천의 누적 스냅샷은 교체하고 개별 사용량과 중복 합산하지 않는다. 출처 없는 금액·한도·Provider를 추정하지 않는다. |
 | `notifications` | `id, sessionId, runId, kind, targetKey?, createdAt, readAt?` — 질문·승인은 사용자 요청의 앱 발급 UUID만, 완료·오류는 빈 대상만 허용한다. 실행/세션 소유 관계와 사건별 중복을 검사하며 읽음 시각만 한 번 정한다. 원문·경로·외부 ID를 저장하지 않고 부적합한 이전 행은 마이그레이션 전체를 취소해 보존한다. |
+| `notificationResult` | 완료 알림별로 실행 시작·종료의 원본 행 경계와 해당 범위까지의 제목 제외 지문만 기록한다. 실행 종료·완료 기록과 함께 확정하며 다시 쓸 수 없다. 동일한 세션 원본을 확인하지 못하면 다른 결과로 대체하지 않는다. |
 | `appState` | 단일 행 `cleanExit, selectedSessionId?, openItems` — 열어 둔 탭·파일 식별자만 저장한다. PID나 활성 권한을 복원하지 않는다. |
 
 Windows 저장 세부 사항: `projects`, `sessionIndex`는 각각 변경 검사용 `revision`을 가진다. `workspaces.displayPath`는 해당 작업 위치의 실제 경로다. `appState`는 `id=1`인 단일 행이며 프로젝트만 선택한 경우를 위한 `selectedProjectId?`와 마지막으로 연결을 확인한 `runtimePath?`, `runtimeIdentity?`를 포함한다. 설치본 식별 정보는 재검증 대조용이지 실행 권한이 아니다. 설정 백업·진단으로 내보내지 않는다.

@@ -245,6 +245,49 @@ const migrations = [
      hash TEXT NOT NULL CHECK (length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
      readAt INTEGER NOT NULL CHECK (readAt BETWEEN 0 AND 8640000000000000)
    ) STRICT;`,
+
+  `ALTER TABLE notifications RENAME TO oldNotifications;
+  CREATE TABLE notifications (
+    id TEXT PRIMARY KEY CHECK (octet_length(id)=36 AND id GLOB '${uuidV4}'),
+    sessionId TEXT NOT NULL REFERENCES sessions(id) CHECK (trim(sessionId)<>'' AND instr(sessionId,char(0))=0),
+    runId TEXT NOT NULL CHECK (trim(runId)<>'' AND instr(runId,char(0))=0),
+    kind TEXT NOT NULL,
+    targetKey TEXT UNIQUE CHECK (octet_length(targetKey)=36 AND targetKey GLOB '${uuidV4}'),
+    createdAt INTEGER NOT NULL CHECK (createdAt BETWEEN 0 AND 8640000000000000),
+    readAt INTEGER CHECK (readAt BETWEEN createdAt AND 8640000000000000),
+    CHECK ((kind IN ('approval', 'question') AND targetKey IS NOT NULL)
+        OR (kind IN ('completed', 'error') AND targetKey IS NULL)),
+    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id)
+  ) STRICT;
+  CREATE UNIQUE INDEX notificationEvent ON notifications(kind, runId, COALESCE(targetKey,''));
+  CREATE UNIQUE INDEX notificationOutcome ON notifications(runId) WHERE targetKey IS NULL;
+  INSERT INTO notifications(id, sessionId, runId, kind, targetKey, createdAt, readAt)
+    SELECT id, sessionId, runId, kind, targetKey, createdAt, readAt FROM oldNotifications;
+  DROP TABLE oldNotifications;
+
+  CREATE TRIGGER notificationHistory BEFORE UPDATE ON notifications
+  WHEN OLD.id IS NOT NEW.id OR OLD.sessionId IS NOT NEW.sessionId OR OLD.runId IS NOT NEW.runId
+    OR OLD.kind IS NOT NEW.kind OR OLD.targetKey IS NOT NEW.targetKey OR OLD.createdAt IS NOT NEW.createdAt
+    OR (OLD.readAt IS NOT NULL AND OLD.readAt IS NOT NEW.readAt)
+  BEGIN
+    SELECT RAISE(ABORT, 'Notification history is immutable');
+  END;`,
+
+  `CREATE TABLE notificationResult (
+    id TEXT PRIMARY KEY REFERENCES notifications(id) ON DELETE CASCADE,
+    startOffset INTEGER NOT NULL CHECK(startOffset>0),
+    endOffset INTEGER NOT NULL CHECK(endOffset BETWEEN startOffset AND 9007199254740991),
+    digest TEXT NOT NULL CHECK(octet_length(digest)=64 AND instr(digest,char(0))=0 AND digest NOT GLOB '*[^0-9a-f]*')
+  ) STRICT;
+  CREATE TRIGGER completionOnly BEFORE INSERT ON notificationResult
+  WHEN NOT EXISTS(SELECT 1 FROM notifications WHERE id=NEW.id AND kind='completed')
+  BEGIN
+    SELECT RAISE(ABORT,'Not a completion');
+  END;
+  CREATE TRIGGER resultHistory BEFORE UPDATE ON notificationResult
+  BEGIN
+    SELECT RAISE(ABORT,'Result is immutable');
+  END;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {
