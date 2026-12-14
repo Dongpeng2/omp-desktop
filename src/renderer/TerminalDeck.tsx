@@ -101,6 +101,7 @@ type Tab = {
   size: { cols: number; rows: number }
   fixed: boolean
   pending: TerminalEvent[]
+  display?: { invalidate: () => void; ready: () => boolean }
   receive?: (data: TerminalEvent) => void
   exit?: Extract<TerminalEvent, { type: "exit" }>
 }
@@ -156,20 +157,28 @@ function Viewport({
     const media = matchMedia("(prefers-color-scheme: dark)")
     media.addEventListener("change", theme)
     term.open(host)
+    let ack = 0
     const display = bindDisplay(
       term,
       (text) => send(text, false),
       (text) => send(text, true),
+      (current) => {
+        if (tab.fixed) showCursor(host, term)
+        if (current && ack === tab.key.seq) host.ariaBusy = "false"
+      },
     )
+    tab.display = display
     const geometry = new ResizeObserver(() => {
       display.invalidate()
       if (tab.fixed) showCursor(host, term)
     })
     geometry.observe(host)
-    if (tab.fixed) term.onRender(() => showCursor(host, term))
     tab.receive = (event) => {
       if (event.type === "exit") {
-        display.write("", event.seq, "closed", () => term.blur())
+        display.write("", event.seq, "closed", () => {
+          host.ariaBusy = "false"
+          term.blur()
+        })
         return
       }
       tab.key.seq = event.seq
@@ -179,7 +188,9 @@ function Viewport({
         if (tab.exit) return
         void result(api.ack({ ...tab.key, seq: event.seq }))
           .then(() => {
-            if (event.seq === tab.key.seq) host.ariaBusy = "false"
+            if (event.seq !== tab.key.seq) return
+            ack = event.seq
+            if (display.ready()) host.ariaBusy = "false"
           })
           .catch((e) => {
             if (!tab.exit) report(e)
@@ -193,6 +204,7 @@ function Viewport({
       geometry.disconnect()
       media.removeEventListener("change", theme)
       display.dispose()
+      tab.display = undefined
       screen.current = null
       tab.receive = undefined
     }
@@ -200,7 +212,19 @@ function Viewport({
   useLayoutEffect(() => {
     const term = screen.current
     const host = wrap.current
-    if (!host || !term || !visible || tab.exit) return
+    tab.display?.invalidate()
+    if (!host || !term || !visible) return
+    if (tab.exit) {
+      // xterm drops rows below the last cursor when shrunk. Preserve the finished grid.
+      const revealEnd = () => {
+        if (!term.hasSelection() && term.buffer.active.viewportY === term.buffer.active.baseY)
+          host.scrollTop = host.scrollHeight
+      }
+      const observer = new ResizeObserver(revealEnd)
+      observer.observe(host)
+      revealEnd()
+      return () => observer.disconnect()
+    }
     let disposed = false
     function resizeViewport() {
       if (tab.fixed) return
@@ -217,11 +241,13 @@ function Viewport({
       )
       if (cols === term.cols && rows === term.rows) return
       term.resize(cols, rows)
+      if (tab.exit) return
       void result(api.resize({ ...tab.key, cols, rows })).catch((e) => {
         if (!disposed) report(e)
       })
     }
     const observer = new ResizeObserver(resizeViewport)
+
     void result(api.focus(tab.key))
       .then(() => {
         if (disposed) return
@@ -249,7 +275,7 @@ function Viewport({
     <div
       ref={wrap}
       className="terminal-pane"
-      data-fixed={tab.fixed || undefined}
+      data-fixed={tab.fixed || !!tab.exit || undefined}
       hidden={!visible}
       role="tabpanel"
       aria-label={tab.name}
@@ -696,6 +722,7 @@ export default function TerminalDeck({
               disabled={pending || active.key.delivery === "lost"}
               onClick={() =>
                 void action(async () => {
+                  if (!active.display?.ready()) throw new Error("stale")
                   await result(
                     api.shortcut({
                       ...active.key,

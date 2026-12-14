@@ -184,3 +184,105 @@ test("R08-AC3 작은 창에서 외부 변경과 편집본을 모두 보고 재�
   await expect(pending).toHaveCount(0)
   expect(await readFile(file, "utf8")).toBe("External edit")
 })
+
+test("R08-AC3 원본이 없어진 편집본은 격리된 창에서 읽은 뒤 선택한 한 건만 정리한다", async ({
+  launch,
+  project,
+}, info) => {
+  const app = await launch("ko", {}, 1.5)
+  const { page, file } = await files(project, app, true)
+  await writeFile(file, "원본\n")
+  const panel = page.getByRole("dialog")
+  await page.getByRole("button", { name: "notes", exact: true }).click()
+  await page.getByRole("button", { name: "문서.md", exact: true }).click()
+  const text = panel.getByRole("textbox", { name: "파일 내용" })
+  const prefix = "중요	본문\n<script>보존</script>\n\u202e확인\n"
+  const draft =
+    prefix + "a\n".repeat(2000) + "b".repeat(1024 * 1024 - Buffer.byteLength(prefix) - 4000)
+  expect(Buffer.byteLength(draft)).toBe(1024 * 1024)
+  await text.fill(draft)
+  await panel.getByRole("button", { name: "닫기", exact: true }).click()
+  await expect(panel).toHaveCount(0)
+  await rm(file)
+  await page.keyboard.press("Control+Comma")
+  await panel.getByRole("button", { name: "업데이트", exact: true }).click()
+  await page.screenshot({ path: info.outputPath("retained-updates.png") })
+  const review = panel.getByRole("button", { name: /편집본 확인: notes\/문서.md/ })
+  await expect(review).toBeVisible({ timeout: 6000 })
+  const show = async () => {
+    await review.click()
+    await answer(await prompt(app, "보관한 편집본을 확인할까요?"), "확인")
+    const read = await prompt(app, "보관한 편집본")
+    const win = await app.browserWindow(read)
+    await win.evaluate((w) => w.setSize(640, 440))
+    await win.dispose()
+    const pre = read.locator("pre")
+    await expect(pre).toBeVisible()
+    expect(await pre.textContent()).toBe(draft)
+    expect(
+      await pre.evaluate((p) => p.scrollHeight > p.clientHeight && p.scrollWidth > p.clientWidth),
+    ).toBe(true)
+    await expect(read.getByRole("button", { name: "폐기 검토로", exact: true })).toBeInViewport()
+    await pre.focus()
+    await read.keyboard.press("Control+a")
+    // 사용자의 Windows 클립보드에 쓰지 않고, 실제 선택한 원문을 격리한 복사 이벤트에서 대조한다.
+    const copied = await pre.evaluate((el) => {
+      const clipboardData = new DataTransfer()
+      el.dispatchEvent(
+        new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData }),
+      )
+      return clipboardData.getData("text/plain")
+    })
+    expect(Buffer.from(copied).equals(Buffer.from(draft))).toBe(true)
+    return read
+  }
+  const first = await show()
+  await first.screenshot({ path: info.outputPath("review-content.png") })
+  const escaped = first.waitForEvent("close")
+  await Promise.race([escaped, first.keyboard.press("Escape")])
+  await escaped
+  await expect(panel).toContainText("편집본을 유지했습니다.")
+  await expect(review).toBeEnabled()
+  await review.click()
+  await answer(await prompt(app), "확인", false)
+  await expect(review).toBeEnabled()
+  const preview = await show()
+  const next = preview.getByRole("button", { name: "폐기 검토로" })
+  const closed = preview.waitForEvent("close")
+  await Promise.race([next.click(), closed])
+  await closed
+  const final = await prompt(app, "이 편집본을 영구히 폐기할까요?")
+  const discard = final.getByRole("button", { name: "폐기", exact: true })
+  await expect(final.getByRole("button", { name: "취소" })).toBeFocused()
+  await final.locator("main").focus()
+  await final.keyboard.press("End")
+  await expect(discard).toBeEnabled()
+  await discard.focus()
+  await final.keyboard.press("Enter")
+  await final.keyboard.press("Space")
+  await expect(discard).toBeVisible()
+  await final.screenshot({ path: info.outputPath("review-final.png") })
+  await answer(final, "폐기")
+  await expect(review).toHaveCount(0)
+  await expect(panel).toContainText("편집본을 폐기했습니다.")
+  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
+})
+
+test("R08-AC1 파일 목록과 제목에서 방향 제어 문자로 확장자를 위장하지 못한다", async ({
+  project,
+  launch,
+}, info) => {
+  const app = await launch("en")
+  await mkdir(join(project, "notes"))
+  await writeFile(join(project, "notes", "report\u202etxt.md"), "# Title")
+  const { page } = await files(project, app, false)
+  await page.getByRole("button", { name: "notes", exact: true }).click()
+  const name = "report\\u202etxt.md"
+  await page.getByRole("button", { name, exact: true }).click()
+  const editor = page.getByRole("dialog", { name: "File editor" })
+  await expect(editor.getByRole("heading")).toHaveText("notes/" + name)
+  await expect(editor.getByRole("textbox", { name: "File contents" })).toHaveValue("# Title")
+  await page.screenshot({ path: info.outputPath("file-identity.png") })
+  await editor.getByRole("button", { name: "Close", exact: true }).click()
+  await expect(editor).toHaveCount(0)
+})

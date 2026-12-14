@@ -4,19 +4,167 @@ import { expect, onTestFinished, test, vi } from "vitest"
 import { bindDisplay } from "./terminal-display"
 
 function open() {
+  const host = document.body.appendChild(document.createElement("div"))
   const term = new Terminal()
-  term.open(document.body)
+  // jsdom에는 글꼴 측정이 없다. xterm이 실제로 행 단위 스크롤을 하도록 셀 크기를 준다.
+  function measure(this: HTMLElement) {
+    return (this.textContent?.length ?? 0) * 8
+  }
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(measure)
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(16)
+  onTestFinished(() => {
+    width.mockRestore()
+    height.mockRestore()
+  })
+  term.open(host)
+  const grid = host.querySelector(".xterm-screen")
+  if (!grid) throw new Error("터미널 격자 없음")
+  const rect = () => new DOMRect(0, 0, term.cols * 8, term.rows * 16)
+  vi.spyOn(host, "getBoundingClientRect").mockImplementation(rect)
+  vi.spyOn(host, "clientWidth", "get").mockImplementation(() => term.cols * 8)
+  vi.spyOn(host, "clientHeight", "get").mockImplementation(() => term.rows * 16)
+  vi.spyOn(grid, "getBoundingClientRect").mockImplementation(rect)
   const onKey = vi.fn()
   const paste = vi.fn()
   const display = bindDisplay(term, onKey, paste)
-  onTestFinished(() => display.dispose())
-  function write(text: string, seq: number, delivery: "ok" | "lost" | "closed" = "ok") {
+  onTestFinished(() => {
+    display.dispose()
+    host.remove()
+  })
+  function paint(start = 0, end = term.rows - 1) {
     const { promise, resolve } = Promise.withResolvers<void>()
-    display.write(text, seq, delivery, resolve)
+    const frame = term.onRender(() => {
+      frame.dispose()
+      resolve()
+    })
+    term.refresh(start, end)
     return promise
   }
-  return { term, display, write, onKey, paste }
+  async function parse(text: string, seq: number, delivery: "ok" | "lost" | "closed" = "ok") {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    display.write(text, seq, delivery, resolve)
+    await promise
+  }
+  async function write(text: string, seq: number, delivery: "ok" | "lost" | "closed" = "ok") {
+    await parse(text, seq, delivery)
+    await paint()
+  }
+  return { term, host, grid, display, write, parse, paint, onKey, paste }
 }
+
+test("R08-AC4 숨은 탭은 화면을 그리지 않아도 파싱한 순서대로 수신을 확인한다", async () => {
+  const { term, host, display } = open()
+  host.hidden = true
+  const received: string[] = []
+  for (let seq = 1; seq <= 9; seq++) {
+    display.write(String(seq), seq, "ok", () => {
+      received.push(term.buffer.active.getLine(0)?.translateToString(true) ?? "")
+    })
+  }
+  expect(received).toEqual([])
+  const parsed = Promise.withResolvers<void>()
+  term.write("", parsed.resolve)
+  await parsed.promise
+  expect(received).toEqual([
+    "1",
+    "12",
+    "123",
+    "1234",
+    "12345",
+    "123456",
+    "1234567",
+    "12345678",
+    "123456789",
+  ])
+  term.selectAll()
+  expect(display.selection()).toBeUndefined()
+})
+
+test("R08-AC6 숨은 탭의 출력은 다시 보이고 전체 화면이 그려진 뒤에만 쓴다", async () => {
+  const { term, host, display, parse, paint } = open()
+  host.hidden = true
+  await parse("hidden", 1)
+  await paint()
+  host.hidden = false
+  term.select(0, 0, 6)
+  expect(display.selection()).toBeUndefined()
+  await paint(0, term.rows - 2)
+  expect(display.selection()).toBeUndefined()
+  await paint(1)
+  expect(display.selection()).toBeUndefined()
+  await paint()
+  term.select(0, 0, 6)
+  expect(display.selection()).toMatchObject({ text: "hidden", seq: 1 })
+  const parsed = parse("\rsecond", 2)
+  expect(display.ready()).toBe(false)
+  await parsed
+  term.select(0, 0, 6)
+  expect(display.ready()).toBe(false)
+  expect(display.selection()).toBeUndefined()
+  await paint()
+  expect(display.ready()).toBe(true)
+  expect(display.selection()).toBeUndefined()
+  term.select(0, 0, 6)
+  expect(display.selection()).toMatchObject({ text: "second", seq: 2 })
+})
+
+test("R08-AC6 숨은 동안 밀린 스크롤백은 현재 화면에 그린 행만 공유한다", async () => {
+  const { term, host, display, parse, paint } = open()
+  display.resize(40, 2)
+  host.hidden = true
+  await parse("first\r\nmiddle\r\nlast", 1)
+  host.hidden = false
+  display.invalidate()
+  await paint()
+  term.selectAll()
+  expect(term.getSelection()).toContain("first")
+  expect(display.selection()).toBeUndefined()
+  term.select(0, 2, 4)
+  expect(display.selection()).toMatchObject({ text: "last" })
+  term.scrollToTop()
+  expect(term.buffer.active.viewportY).toBe(0)
+  term.select(0, 0, 5)
+  expect(display.selection()).toBeUndefined()
+  await paint()
+  term.select(0, 0, 5)
+  expect(display.selection()).toMatchObject({ text: "first" })
+  term.select(0, 1, term.cols + 4)
+  expect(term.getSelection()).toContain("last")
+  expect(display.selection()).toBeUndefined()
+})
+
+test("R08-AC6 좁은 고정 격자에서 선택의 일부가 잘리거나 창이 숨겨지면 공유하지 않는다", async () => {
+  const { term, host, grid, display, write, paint } = open()
+  await write("abcdef\r\nsecond", 1)
+  vi.mocked(grid.getBoundingClientRect).mockReturnValue(new DOMRect(-8, 0, 640, 384))
+  term.select(0, 0, 4)
+  expect(display.selection()).toBeUndefined()
+  term.select(1, 0, 3)
+  expect(display.selection()).toMatchObject({ text: "bcd" })
+  term.select(1, 0, term.cols + 1)
+  expect(display.selection()).toBeUndefined()
+  vi.mocked(host.getBoundingClientRect).mockReturnValue(new DOMRect())
+  await paint()
+  expect(display.ready()).toBe(false)
+})
+
+test("R08-AC6 트레이에서 돌아온 뒤에도 새 전체 화면을 기다린다", async () => {
+  const { term, display, write, paint } = open()
+  const state = vi.spyOn(document, "visibilityState", "get")
+  onTestFinished(() => state.mockRestore())
+  await write("first", 1)
+  state.mockReturnValue("hidden")
+  document.dispatchEvent(new Event("visibilitychange"))
+  await write("\rlater", 2)
+  state.mockReturnValue("visible")
+  document.dispatchEvent(new Event("visibilitychange"))
+  term.select(0, 0, 5)
+  expect(display.selection()).toBeUndefined()
+  expect(display.ready()).toBe(false)
+  await paint()
+  term.select(0, 0, 5)
+  expect(display.selection()).toMatchObject({ text: "later", seq: 2 })
+})
 
 test("R08-AC6 표시한 선택만 고정하고 출력 반영 중이거나 바뀐 뒤에는 재선택한다", async () => {
   const { term, display, write } = open()
@@ -53,10 +201,11 @@ test.each([
   term.select(0, 0, 5)
   expect(term.getSelection()).toBe("later")
   expect(display.selection()).toBeUndefined()
+  expect(display.ready()).toBe(false)
 })
 
 test("R08-AC6 대체 버퍼의 표시 셀만 허용하고 너비 변경 뒤에는 선택을 지운다", async () => {
-  const { term, display, write } = open()
+  const { term, display, write, paint } = open()
   await write("outside\x1b[?1049h\x1b[Hshow\x1b[8mhide\x1b[0m", 1)
   term.select(0, 0, 8)
   expect(term.getSelection()).toBe("showhide")
@@ -66,6 +215,7 @@ test("R08-AC6 대체 버퍼의 표시 셀만 허용하고 너비 변경 뒤에�
   expect(before).toMatchObject({ text: "show", buffer: "alternate" })
   display.resize(60, term.rows)
   expect(display.selection()).toBeUndefined()
+  await paint()
   term.select(0, 0, 4)
   expect(display.selection()?.revision).toBeGreaterThan(before?.revision ?? 0)
   await write("\x1b[?1049l", 2)

@@ -37,7 +37,7 @@ export async function openDocument(
     if (!before.exists || !bytes) throw new DesktopError("notFound")
     const version = hash(
       "sha256",
-      JSON.stringify([workspaceId, root.identity, relativePath, parentIdentity, before, index]),
+      JSON.stringify([workspaceId, root.identity, relativePath, parentIdentity, before]),
     )
     return { version, before, parentIdentity, index, ...decodeFile(bytes) }
   }
@@ -136,14 +136,17 @@ export async function openDocument(
     const after = encode(body.edited)
     const sha256 = hash("sha256", after)
     if (sha256 === disk.before.sha256) return complete(disk)
+    // 인덱스는 편집본 버전이 아니라 이번 저장 승인에만 묶는다.
+    const approvedIndex = disk.index
     if ((await confirm(view())) !== true) throw new DesktopError("cancelled")
     guard(expected)
     const source = await snapshot()
     if (!matches(expected, source)) return view()
+    if (!isDeepStrictEqual(source.index, approvedIndex)) return { ...view(), conflict: true }
     const index = await captureIndex(root, repository, objects)
     guard(expected)
     const { before, parentIdentity } = source
-    if (!isDeepStrictEqual(indexVersion(index), source.index)) throw new DesktopError("conflict")
+    if (!isDeepStrictEqual(indexVersion(index), approvedIndex)) throw new DesktopError("conflict")
     // 파일이 분리된 동안에도 모든 원장 트랜잭션에서 초안과 작업 위치를 재검사한다.
     const [id] = await publish({ ...ctx, assertAccess: () => guard(expected) }, [
       {
@@ -168,7 +171,7 @@ export async function openDocument(
       current.before.identity !== receipt.stagedIdentity ||
       current.before.sha256 !== sha256 ||
       current.parentIdentity !== parentIdentity ||
-      !isDeepStrictEqual(current.index, source.index)
+      !isDeepStrictEqual(current.index, approvedIndex)
     )
       throw new DesktopError("conflict")
     return complete(current)

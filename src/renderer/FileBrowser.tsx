@@ -15,13 +15,7 @@ import "./file-browser.css"
 
 type Props = { ko: boolean; target: FileTarget; onOpen: (entry: FileEntry) => void }
 
-// 파일명의 방향 제어 문자가 확장자나 일치 위치를 바꿔 보이지 않게 한다.
-function display(path: string) {
-  return path.replace(
-    /\p{Bidi_Control}/gu,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  )
-}
+import { displayPath as display } from "./file-name"
 
 function Recovery({ ko, target, onOpen }: Props) {
   const { projectId, workspaceId } = target

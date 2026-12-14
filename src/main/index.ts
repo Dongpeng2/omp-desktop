@@ -175,7 +175,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       )
         throw new DesktopError("busy")
       if (
-        (channel === filesApi.read.channel &&
+        ((channel === filesApi.read.channel || channel === filesApi.review.channel) &&
           (runtime.active || closing || win.getChildWindows().length > 0)) ||
         (channel === runtimeApi.install.channel && terminals?.locked) ||
         (channel === terminalApi.open.channel && (runtime.active || closing))

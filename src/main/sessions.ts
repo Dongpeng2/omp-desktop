@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
 import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
+import { filesApi } from "../shared/files"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
 import {
@@ -591,6 +592,13 @@ export class Sessions {
 
   bind(handle: ReturnType<typeof bindWindow>) {
     this.files.bind(handle)
+    handle(filesApi.review, (request) =>
+      this.change(() =>
+        this.files.review(request, ({ projectId, workspaceId }) =>
+          this.trees.require(projectId, workspaceId),
+        ),
+      ),
+    )
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)

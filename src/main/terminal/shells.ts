@@ -33,6 +33,15 @@ async function installed(path: string) {
   }
 }
 
+// Git for Windows 2.56 moved git.exe from mingw64 to ucrt64. Never combine installations.
+export async function gitBin(root: string) {
+  const current = join(root, "ucrt64", "bin")
+  const previous = join(root, "mingw64", "bin")
+  const modern = await installed(join(current, "git.exe"))
+  if (modern === (await installed(join(previous, "git.exe")))) return
+  return modern ? current : previous
+}
+
 async function registry(env: System, ...args: string[]) {
   const file = join(env.PATH, "reg.exe")
   if (!(await installed(file))) return ""
@@ -131,17 +140,13 @@ async function candidates(env: System, id?: string) {
     if (root) {
       const file = join(root, "Git", "bin", "bash.exe")
       const usr = join(root, "Git", "usr", "bin")
-      const mingw = join(root, "Git", "mingw64", "bin")
-      if (
-        (await installed(file)) &&
-        (await installed(join(usr, "bash.exe"))) &&
-        (await installed(join(mingw, "git.exe")))
-      ) {
+      const bin = await gitBin(join(root, "Git"))
+      if (bin && (await installed(file)) && (await installed(join(usr, "bash.exe")))) {
         items.push({
           id: "git-bash",
           name: shellName("git-bash"),
           file,
-          path: [mingw, usr],
+          path: [bin, usr],
           args: () => ["--noprofile", "--norc", "-i"],
         })
       }

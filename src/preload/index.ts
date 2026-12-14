@@ -46,6 +46,8 @@ const desktop = {
     onQuitBlocked: subscribe("app:quit-blocked", quitBlocked),
   },
   files: {
+    retained: method(filesApi.retained),
+    review: method(filesApi.review),
     list: method(filesApi.list),
     search: method(filesApi.search),
     cancel: method(filesApi.cancel),

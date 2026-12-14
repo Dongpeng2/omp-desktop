@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import { type BrowserWindow, safeStorage } from "electron"
-import { type DocumentView, type EditorKey, type FileTarget, filesApi } from "../../shared/files"
+import {
+  type DocumentView,
+  type EditorKey,
+  type FileTarget,
+  filesApi,
+  type RetainedDraft,
+} from "../../shared/files"
 import { choose, confirm } from "../dialogs"
 import { type bindWindow, DesktopError } from "../ipc"
 import { within } from "../paths"
@@ -10,6 +16,7 @@ import { assertDocument, listFolder, searchFiles } from "./browse"
 import { openDocument } from "./document"
 import { EditorDrafts } from "./drafts"
 import { inspectEditor, openEditor } from "./external"
+import { retained, reviewDraft } from "./retained"
 
 type Scan = FileTarget & { scanId: string; cursor?: string }
 type Active = {
@@ -31,7 +38,7 @@ export class Files {
   private busy = false
   constructor(
     private readonly win: BrowserWindow,
-    db: DatabaseSync,
+    private readonly db: DatabaseSync,
     private readonly korean: () => boolean,
     private readonly context: (target: FileTarget, generation: string) => WorkspaceContext,
   ) {
@@ -123,6 +130,56 @@ export class Files {
       code: true,
     }
   }
+  review(
+    request: Pick<RetainedDraft, "draftId" | "revision">,
+    requireOwner: (w: FileTarget) => void,
+  ) {
+    return this.exclusive(async () => {
+      if (this.current) throw new DesktopError("busy")
+      const ko = this.korean()
+      const generation = this.generation
+      const check = () => {
+        if (this.win.isDestroyed() || this.current || generation !== this.generation)
+          throw new DesktopError("stale")
+      }
+      return reviewDraft(
+        this.db,
+        this.drafts,
+        request,
+        async (prompt) => {
+          check()
+          await confirm(this.win, ko, prompt)
+          check()
+        },
+        async (target) => {
+          check()
+          try {
+            requireOwner(target)
+            const ctx = this.context(target, generation)
+            if (ctx.root.identity !== target.rootIdentity) return false
+            const doc = await openDocument(ctx, this.drafts, target.relativePath)
+            if (!doc.view().dirty) throw new DesktopError("stale")
+            return true
+          } catch (error) {
+            if (!(error instanceof DesktopError)) throw error
+            // A different selected workspace is not a reason to bypass the ordinary editor.
+            if (error.code === "stale") throw error
+            if (
+              error.code === "notFound" ||
+              error.code === "unsupported" ||
+              error.code === "denied"
+            )
+              return false
+            throw error
+          } finally {
+            check()
+          }
+        },
+        ko,
+      )
+    })
+  }
+
   private async external({ ctx, document, revision }: Active) {
     const view = document.view()
     const ko = this.korean()
@@ -158,6 +215,7 @@ export class Files {
       scan.control.abort()
       return true
     })
+    handle(filesApi.retained, ({ cursor }) => retained(this.db, cursor))
     handle(filesApi.pending, (w) => {
       const ctx = this.context(w, this.generation)
       assertOwner(ctx)

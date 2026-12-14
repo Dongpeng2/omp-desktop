@@ -40,7 +40,26 @@ export type FileEntry = z.infer<typeof file>
 export type FilePage = z.infer<typeof page>
 export type DocumentView = z.infer<typeof document>
 export type EditorKey = z.infer<typeof key>
+export const retainedDraft = z.strictObject({
+  draftId: id,
+  revision: z.int().positive(),
+  project: path,
+  relativePath: path,
+  updatedAt: z.int().nonnegative(),
+  retired: z.boolean(),
+})
+export type RetainedDraft = z.infer<typeof retainedDraft>
 export const filesApi = {
+  retained: operation(
+    "files:retained",
+    z.strictObject({ cursor: id.optional() }),
+    z.strictObject({ items: z.array(retainedDraft).max(8), next: id.optional() }),
+  ),
+  review: operation(
+    "files:review",
+    retainedDraft.pick({ draftId: true, revision: true }),
+    z.enum(["open", "discarded"]),
+  ),
   list: operation("files:list", request.extend({ folder: z.string().max(32767) }), page),
   search: operation("files:search", request.extend({ query: z.string().min(1).max(256) }), page),
   cancel: operation("files:cancel", scan, z.boolean()),

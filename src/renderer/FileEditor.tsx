@@ -12,6 +12,7 @@ import {
 } from "react"
 import type { DocumentView, FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode } from "../shared/ipc"
+import { displayPath } from "./file-name"
 import { Close, Modal } from "./Palette"
 import "./file-editor.css"
 
@@ -198,6 +199,10 @@ function issue(ko: boolean, { step, code }: { step: Step; code: ErrorCode }) {
   }
   if (code === "cancelled") return ko ? "취소했습니다." : "Cancelled."
   if (step === "read") {
+    if (code === "disconnected")
+      return ko
+        ? "편집본을 해독하지 못했습니다. 원래 PC와 Windows 사용자로 다시 열거나 설정 → 업데이트에서 확인하세요."
+        : "This draft could not be decrypted. Try the original PC and Windows account, or review it in Settings → Updates."
     if (code === "unsupported")
       return ko
         ? "1 MiB 이하의 UTF-8 텍스트만 열 수 있습니다."
@@ -331,7 +336,7 @@ export function FileEditor(props: Props) {
     <Modal className="file-editor" title={ko ? "파일 편집기" : "File editor"} onClose={close}>
       <header>
         <h1>
-          <bdi>{entry.path}</bdi>
+          <bdi>{displayPath(entry.path)}</bdi>
         </h1>
         {dirty && <span>{ko ? "미저장" : "Unsaved"}</span>}
         <Close ko={ko} onClose={close} />

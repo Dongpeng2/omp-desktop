@@ -12,6 +12,8 @@ export type Consent = {
   notice?: string
   action: string
   destructive?: boolean
+  draftReview?: { text?: string }
+  draftDiscard?: true
 }
 export type ConsentPrompt = Consent & {
   id: string

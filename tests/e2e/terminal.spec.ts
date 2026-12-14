@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat } from "node:fs/promises"
+import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
 import { chooseFolder } from "../omp/actions"
@@ -89,6 +89,88 @@ async function singleShell(launch: (lang?: string) => Promise<ElectronApplicatio
   }
   return { app, page, panel, shell, tabs, live, root, open }
 }
+
+test("R08-AC4 접힌 터미널은 출력 창 8개를 넘겨도 트레이에서 정상 종료한다", async ({
+  home,
+  launch,
+}, info) => {
+  test.setTimeout(65000)
+  const { app, page, panel, root, live, open } = await singleShell(launch, home)
+  const log = join(root, "build.log")
+  await writeFile(log, "BUILD READY\r\n")
+  await open("powershell")
+  await page.keyboard.type(
+    "Get-Content build.log -Wait | % { if ($_ -eq 'EOF') { exit 23 }; [Console]::WriteLine($_) }",
+  )
+  await page.keyboard.press("Enter")
+  await expect(live.locator(".xterm-rows")).toContainText("BUILD READY")
+  await panel.getByRole("button", { name: "터미널 숨기기" }).click()
+  await expect(panel).toBeHidden()
+  await expect(page.locator(".terminal-pane")).toBeHidden()
+
+  // 실제 출력만 집계한다. 수신 확인이나 표시 상태는 앱이 처리한다.
+  const stream = await page.evaluateHandle(() => {
+    const observed = { chunks: 0, lost: false }
+    const stop = window.desktop.terminal.onOutput((event) => {
+      if (event.type !== "data") return
+      observed.chunks++
+      if (event.delivery === "lost") observed.lost = true
+    })
+    return { observed, stop }
+  })
+  const lines = Array.from(
+    { length: 1600 },
+    (_, i) =>
+      `PASS module-${i} checked dependencies, generated declarations and verified local build artifacts\r\n`,
+  )
+  await appendFile(log, lines.join(""))
+  await expect
+    .poll(() => stream.evaluate(({ observed }) => observed.chunks), { timeout: 12000 })
+    .toBeGreaterThan(8)
+
+  const main = await app.browserWindow(page)
+  await main.evaluate((w) => w.close())
+  // Playwright의 Chromium 시작 옵션은 문서 가시성을 유지한다. Windows 창 자체가 숨었는지 확인한다.
+  await expect.poll(() => main.evaluate((w) => w.isVisible())).toBe(false)
+  await appendFile(log, "BUILD FINISHED\r\nEOF\r\n")
+  const status = page.locator(".term-deck [role=status]")
+  await expect(status).toHaveText("셸 종료 · 코드 23", { timeout: 14000 })
+  expect(await stream.evaluate(({ observed }) => observed.lost)).toBe(false)
+  await stream.evaluate(({ stop }) => stop())
+  await main.evaluate((w) => w.show())
+  await expect.poll(() => main.evaluate((w) => w.isVisible())).toBe(true)
+  await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe("visible")
+  await expect(panel).toBeHidden()
+  await page.keyboard.press("Control+Backquote")
+  await expect(panel.getByRole("status")).toHaveText("셸 종료 · 코드 23")
+  await expect(live.locator(".xterm-rows")).toContainText("BUILD FINISHED")
+  await expect(live.locator(".xterm-rows")).toContainText("PASS module-1599")
+  await expect(live).toHaveAttribute("aria-busy", "false")
+  await page.screenshot({ path: info.outputPath("terminal-hidden-exit.png") })
+  const finish = live.locator(".xterm-rows > div").filter({ hasText: "BUILD FINISHED" })
+  await expect(finish).toBeInViewport({ ratio: 0.94 })
+  const visibleText = () =>
+    finish.evaluate((row) => {
+      const pane = row.closest("[role=tabpanel]")
+      if (!pane) return false
+      const rect = pane.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(row)
+      const text = range.getBoundingClientRect()
+      return (
+        text.height > 0 &&
+        text.width > 0 &&
+        text.top >= rect.top &&
+        text.bottom <= rect.top + pane.clientHeight &&
+        text.left >= rect.left &&
+        text.right <= rect.left + pane.clientWidth
+      )
+    })
+  await expect.poll(visibleText).toBe(true)
+  await main.evaluate((w) => w.setSize(800, 530))
+  await expect.poll(visibleText).toBe(true)
+  await page.screenshot({ path: info.outputPath("terminal-final-compact.png") })
+})
 
 test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료 승인을 섞지 않는다", async ({
   home,
