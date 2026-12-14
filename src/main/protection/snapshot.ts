@@ -132,7 +132,7 @@ function unchanged(ctx: Context, snapshot: Manifest) {
   }
 }
 
-async function verifyIndex(ctx: Context, index: IndexRef) {
+export async function verifyIndex(ctx: Context, index: IndexRef) {
   if (!index.git) return
   const repository = ctx.repository
   check(repository)
