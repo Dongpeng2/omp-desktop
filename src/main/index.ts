@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { app, BrowserWindow, Menu, nativeTheme, screen, session } from "electron"
+import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from "electron"
 import { appApi } from "../shared/ipc"
 import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
@@ -13,12 +13,19 @@ import { bindReports } from "./report"
 import { Runtime } from "./runtime"
 import { Sessions } from "./sessions"
 import { transfer } from "./transfer"
+import { bindUpdates } from "./updates"
+import { launch } from "./updates/launch"
+import { copySlot } from "./updates/slot"
+import { idle } from "./updates/startup"
 
-function createWindow() {
+function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   Menu.setApplicationMenu(null)
-  const userData = app.getPath("userData")
-  const diagnostics = new Diagnostics(userData)
-  const preferences = new Preferences(join(userData, "settings.json"))
+  const checking = boot?.mode === "check"
+  const shared = boot?.profile ?? userData
+  const diagnostics = new Diagnostics(shared)
+  const preferences = new Preferences(join(userData, "settings.json"), (channel) =>
+    updates.desktop.channelChanged(channel),
+  )
   const ko = () => korean(preferences.current.settings)
   if (preferences.current.readOnly) diagnostics.record("io", "settings")
   let db: ReturnType<typeof openDatabase> | undefined
@@ -27,11 +34,13 @@ function createWindow() {
   } catch {
     diagnostics.record("io", "storage")
   }
+  if (checking && (!db || preferences.current.readOnly)) throw new DesktopError("io")
   const { bounds } = preferences.current.settings.layout
   const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea
   const width = Math.min(area.width, Math.max(640, bounds?.width ?? 1536))
   const height = Math.min(area.height, Math.max(440, bounds?.height ?? 960))
   const win = new BrowserWindow({
+    show: !checking,
     width,
     height,
     ...(bounds && {
@@ -44,6 +53,7 @@ function createWindow() {
     titleBarOverlay: { height: 49 },
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
+      backgroundThrottling: !checking,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -64,19 +74,88 @@ function createWindow() {
   updateFrame()
   nativeTheme.on("updated", updateFrame)
   win.once("closed", () => nativeTheme.removeListener("updated", updateFrame))
-  const handle = bindWindow(win, url, (code, op) => {
-    diagnostics.record(
-      code,
-      op.startsWith("session:")
-        ? "chat"
-        : op.startsWith("project:")
-          ? "project"
-          : op.startsWith("runtime:")
-            ? "runtime"
-            : "settings",
-    )
-  })
-  const runtime = new Runtime(win, db, userData, ko)
+  let pending = 0
+  let reserved = false
+  let restart = false
+  const distribution = checking
+    ? undefined
+    : boot?.distribution(
+        async () => {
+          const available = () =>
+            db &&
+            !preferences.current.readOnly &&
+            !win.isDestroyed() &&
+            !win.webContents.isDestroyed() &&
+            win.webContents.mainFrame.url === url &&
+            pending === 1 &&
+            !runtime.active &&
+            idle(db)
+          if (reserved || !available()) throw new DesktopError("busy")
+          reserved = true
+          try {
+            await runtime.exclusive(() => runtime.release())
+            if (runtime.pids.length || !available()) throw new DesktopError("busy")
+            const { revision, settings } = preferences.current
+            if (
+              preferences.update(revision, {
+                layout: { ...settings.layout, bounds: win.getNormalBounds() },
+              })
+            )
+              throw new DesktopError("io")
+            return () => {
+              reserved = false
+            }
+          } catch (error) {
+            reserved = false
+            throw error
+          }
+        },
+        () => {
+          if (
+            win.isDestroyed() ||
+            win.webContents.isDestroyed() ||
+            win.webContents.mainFrame.url !== url
+          )
+            throw new DesktopError("cancelled")
+          restart = true
+          win.close()
+        },
+      )
+  const handle = bindWindow(
+    win,
+    url,
+    (code, op) => {
+      diagnostics.record(
+        code,
+        op.startsWith("session:")
+          ? "chat"
+          : op.startsWith("project:")
+            ? "project"
+            : op.startsWith("runtime:")
+              ? "runtime"
+              : "settings",
+      )
+    },
+    (channel) => {
+      if (reserved || (checking && channel !== appApi.snapshot.channel))
+        throw new DesktopError("busy")
+      pending++
+      return () => {
+        pending--
+      }
+    },
+  )
+  const updates = bindUpdates(
+    win,
+    url,
+    handle,
+    ko,
+    preferences,
+    app.getVersion(),
+    checking ? undefined : shared,
+    distribution,
+  )
+  const runtime = new Runtime(win, db, shared, ko, updates.omp)
   const projects = db ? new Projects(db) : undefined
   const sessions = db && projects ? new Sessions(win, db, projects, runtime, ko) : undefined
   runtime.bind(handle, sessions)
@@ -97,6 +176,11 @@ function createWindow() {
     return preferences.current
   })
   win.on("close", (event) => {
+    if (reserved && !restart) {
+      event.preventDefault()
+      return
+    }
+    if (checking || restart) return
     if (runtime.idle) {
       event.preventDefault()
       void runtime.idle.then(() => {
@@ -134,12 +218,36 @@ function createWindow() {
     win.show()
     win.focus()
   })
+  if (boot) {
+    const painted = (event: Electron.IpcMainEvent) => {
+      if (
+        win.isDestroyed() ||
+        event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame ||
+        event.senderFrame?.url !== url
+      )
+        return
+      ipcMain.off("startup:painted", painted)
+      boot.ready()
+      if (checking) win.close()
+    }
+    ipcMain.on("startup:painted", painted)
+    win.once("closed", () => ipcMain.off("startup:painted", painted))
+    app.once("will-quit", boot.finish)
+  }
   return win.loadURL(url)
 }
 
-if (app.requestSingleInstanceLock()) {
-  app.whenReady().then(createWindow)
+async function main() {
+  // Windows can classify a visible window as occluded before its first compositor frame.
+  if (process.platform === "win32")
+    app.commandLine.appendSwitch("disable-backgrounding-occluded-windows")
+  const boot = app.isPackaged ? launch() : undefined
+  if (!boot && !app.requestSingleInstanceLock()) return app.quit()
   app.on("window-all-closed", () => app.quit())
-} else {
-  app.quit()
+  await app.whenReady()
+  if (boot?.mode === "check") await copySlot(boot.source, boot.data)
+  await createWindow(boot?.data ?? app.getPath("userData"), boot)
 }
+
+void main().catch(() => app.exit(1))

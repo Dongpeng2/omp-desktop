@@ -1,5 +1,5 @@
 allowBuilds:
-  node-pty: false
+  electron-winstaller: false
 minimumReleaseAgeExclude:
   - jsdom@31.3.0
   - whatwg-url@17.3.2

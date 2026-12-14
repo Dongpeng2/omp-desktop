@@ -40,7 +40,10 @@ export class Preferences {
   private revision = 0
   private readOnly = false
 
-  constructor(private readonly path: string) {
+  constructor(
+    private readonly path: string,
+    private readonly channelChanged?: (channel: Settings["updateChannel"]) => void,
+  ) {
     if (!isAbsolute(path)) throw new TypeError("Expected an absolute preferences path")
     try {
       this.original = readJson(path)
@@ -91,9 +94,11 @@ export class Preferences {
       this.readOnly = true
       return "io"
     }
+    const previous = this.settings.updateChannel
     this.original = json
     this.settings = next.data
     this.revision++
+    if (previous !== next.data.updateChannel) this.channelChanged?.(next.data.updateChannel)
   }
 }
 
