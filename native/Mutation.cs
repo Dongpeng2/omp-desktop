@@ -219,6 +219,9 @@ static partial class Mutation
                     else
                     {
                         location.Rename(old, target);
+#if FAULT_AFTER_RENAME
+                        Go("RENAMED");
+#endif
                         // NTFS still allows a new link while we hash the renamed handle.
                         VerifyBytes(old, oldHash);
                         location.CheckBoundary();
