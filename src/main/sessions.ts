@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import type { BrowserWindow } from "electron"
-import { chatApi, type Send, type SessionKey } from "../shared/chat"
+import { chatApi, type Receipt, type Send, type SessionKey } from "../shared/chat"
 import type { ApprovalMode } from "../shared/runtime"
 import {
   type Edit,
@@ -22,6 +22,7 @@ import type { Projects } from "./projects"
 import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
+import { idle } from "./updates/startup"
 import { Worktrees } from "./worktrees"
 
 type Location = Pick<Workspace, "projectId" | "workspaceId">
@@ -47,10 +48,22 @@ export class Sessions {
   private readonly blocked = new Set<string>()
   private readonly sending = new Set<string>()
   private closing = false
-  private pendingFlush?: { id: string; done: (ok: boolean) => void }
-  private opened = false
+  private editor?: SessionKey
+  private pendingFlush?: { id: string; done: (proof: Receipt | null | false) => void }
   get needsFlush() {
-    return this.opened
+    return this.editor !== undefined
+  }
+
+  requireUpdate() {
+    if (
+      this.closing ||
+      this.sending.size ||
+      this.blocked.size ||
+      this.pendingFlush ||
+      !idle(this.db)
+    )
+      throw new DesktopError("busy")
+    this.requireIdle()
   }
 
   requireIdle(projectId?: string) {
@@ -62,6 +75,7 @@ export class Sessions {
 
   deselect() {
     this.current = undefined
+    this.editor = undefined
   }
 
   private require(s: SessionKey) {
@@ -194,21 +208,57 @@ export class Sessions {
     }
   }
 
+  async freeze() {
+    const key = this.editor
+    if (!key) return
+    if (this.pendingFlush || this.win.isDestroyed() || !this.win.isEnabled())
+      throw new DesktopError("busy")
+    const id = randomUUID()
+    const { promise, resolve } = Promise.withResolvers<Receipt | null | false>()
+    this.pendingFlush = { id, done: resolve }
+    const timer = setTimeout(() => resolve(false), 10000)
+    const thaw = () => {
+      if (this.win.isDestroyed()) return
+      this.win.setEnabled(true)
+      if (!this.win.webContents.isDestroyed())
+        this.win.webContents.send("chat:flush", { id, release: true })
+    }
+    try {
+      this.win.setEnabled(false)
+      this.win.webContents.send("chat:flush", { id, release: false })
+      const proof = await promise
+      if (proof === false || this.editor !== key) throw new DesktopError("busy")
+      const selected = this.db
+        .prepare(`SELECT 1 FROM appState a JOIN projects p ON a.selectedProjectId=p.id
+       WHERE p.id=? AND p.retiredAt IS NULL AND p.trustedIdentity IS NOT NULL AND a.selectedSessionId=?`)
+        .get(key.projectId, key.sessionId)
+      if (
+        proof
+          ? !selected ||
+            proof.sessionId !== key.sessionId ||
+            proof.workspaceId !== key.workspaceId ||
+            proof.projectId !== key.projectId ||
+            proof.generation !== key.generation ||
+            this.index.draft(key).revision !== proof.revision
+          : !!selected
+      )
+        throw new DesktopError("stale")
+      return thaw
+    } catch (error) {
+      thaw()
+      throw error
+    } finally {
+      clearTimeout(timer)
+      this.pendingFlush = undefined
+    }
+  }
+
   async beforeClose() {
     if (this.closing) throw new DesktopError("busy")
     this.closing = true
+    let thaw: (() => void) | undefined
     try {
-      const id = randomUUID()
-      const { promise, resolve } = Promise.withResolvers<boolean>()
-      this.pendingFlush = { id, done: resolve }
-      const timer = setTimeout(() => resolve(false), 10000)
-      try {
-        this.win.webContents.send("chat:flush", { id })
-        if (!(await promise)) throw new DesktopError("io")
-      } finally {
-        clearTimeout(timer)
-        this.pendingFlush = undefined
-      }
+      thaw = await this.freeze()
       const entries = Array.from(this.openSessions.values())
       const active = entries.filter((s) => s.control.running)
       if (active.length) {
@@ -231,6 +281,7 @@ export class Sessions {
       await this.release()
     } catch (error) {
       this.closing = false
+      thaw?.()
       throw error
     }
   }
@@ -257,9 +308,9 @@ export class Sessions {
       const link = this.require(s)
       return link.control.resolve(s.id, s.action, s.revision, () => this.discard(link, s.id))
     })
-    handle(chatApi.flushed, ({ id, ok }) => {
+    handle(chatApi.flushed, ({ id, ok, editor }) => {
       if (!this.pendingFlush || this.pendingFlush.id !== id) throw new DesktopError("stale")
-      this.pendingFlush.done(ok)
+      this.pendingFlush.done(ok ? editor : false)
       return null
     })
     handle(sessionApi.list, ({ projectId, folder, query }) =>
@@ -446,8 +497,11 @@ export class Sessions {
     const link = await this.connect(w, s, restore)
     try {
       const page = existing?.control.running ? existing.page : await history(link.rpc)
-      const last = this.current
-      if (last && last.rpc !== link.rpc && !last.control.busy) await this.runtime.finish(last.rpc)
+      // 새 작업 화면에서는 current가 비어도 이전 원본에 대한 점유는 남아 있다.
+      for (const previous of this.openSessions.values()) {
+        if (previous.rpc !== link.rpc && !previous.control.busy)
+          await this.runtime.finish(previous.rpc)
+      }
       const { projectId, workspaceId } = w
       this.trees.require(projectId, workspaceId)
       await link.source.verify(link.original)
@@ -474,7 +528,7 @@ export class Sessions {
         )
       this.current = { ...link, ...key, control, page, cursor: page.nextCursor }
       this.openSessions.set(key.sessionId, this.current)
-      this.opened = true
+      this.editor = key
       return {
         session: { ...session, state: existing?.control.running ? "running" : session.state },
         workspace: link.workspace,

@@ -10,6 +10,8 @@ const id = z.uuid()
 const text = draft.shape.body
 const revision = draft.shape.revision
 export type Draft = z.infer<typeof draft>
+export const receipt = link.extend({ revision })
+export type Receipt = z.infer<typeof receipt>
 const kind = z.enum(["prompt", "steer", "followUp"])
 export type Delivery = z.infer<typeof kind>
 export type Finish = "completed" | "aborted" | "error"
@@ -85,7 +87,11 @@ export const chatApi = {
     link.extend({ id, revision, action: z.enum(["take", "discard"]) }),
     z.strictObject({ draft, chat: state }),
   ),
-  flushed: operation("chat:flushed", z.strictObject({ id, ok: z.boolean() }), z.null()),
+  flushed: operation(
+    "chat:flushed",
+    z.strictObject({ id, ok: z.boolean(), editor: receipt.nullable() }),
+    z.null(),
+  ),
 }
 export const chatUpdate = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("state"), chat: state }),
@@ -93,4 +99,4 @@ export const chatUpdate = z.discriminatedUnion("type", [
   link.extend({ type: z.literal("summary"), seq, state: sessionSchema.shape.state }),
 ])
 export type ChatUpdate = z.infer<typeof chatUpdate>
-export const flushRequest = z.strictObject({ id })
+export const flushRequest = z.strictObject({ id, release: z.boolean() })

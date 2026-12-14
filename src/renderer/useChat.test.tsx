@@ -167,6 +167,7 @@ test("R03-AC4·R04-AC5 현재 세대의 중복 없는 델타만 합치고 빈 �
   const page = render(<SessionView key={props.active.generation} {...props} />)
   await screen.findByRole("combobox", { name: "모델" })
   emit({ type: "state", chat: running })
+  await act(() => vi.dynamicImportSettled())
   await screen.findByText("본문")
   const delta = { type: "delta" as const, ...link, runId, seq: 2, delta: "녕" }
   emit({ ...delta, generation: crypto.randomUUID(), delta: "다른 세대" })

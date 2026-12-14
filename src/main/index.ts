@@ -1,7 +1,9 @@
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from "electron"
+import { chatApi } from "../shared/chat"
 import { appApi } from "../shared/ipc"
+import { sessionApi } from "../shared/session"
 import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
 import { bindDialogs, korean } from "./dialogs"
@@ -16,7 +18,6 @@ import { transfer } from "./transfer"
 import { bindUpdates } from "./updates"
 import { launch } from "./updates/launch"
 import { copySlot } from "./updates/slot"
-import { idle } from "./updates/startup"
 
 function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   Menu.setApplicationMenu(null)
@@ -75,26 +76,47 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   nativeTheme.on("updated", updateFrame)
   win.once("closed", () => nativeTheme.removeListener("updated", updateFrame))
   let pending = 0
+  let freezing = false
   let reserved = false
   let restart = false
+  let approved = false
+  let closing = false
+  function ready() {
+    if (
+      !db ||
+      preferences.current.readOnly ||
+      win.isDestroyed() ||
+      win.webContents.isDestroyed() ||
+      win.webContents.mainFrame.url !== url ||
+      pending !== 1 ||
+      runtime.active ||
+      closing ||
+      win.getChildWindows().length
+    )
+      throw new DesktopError("busy")
+    sessions?.requireUpdate()
+  }
   const distribution = checking
     ? undefined
     : boot?.distribution(
+        ready,
         async () => {
-          const available = () =>
-            db &&
-            !preferences.current.readOnly &&
-            !win.isDestroyed() &&
-            !win.webContents.isDestroyed() &&
-            win.webContents.mainFrame.url === url &&
-            pending === 1 &&
-            !runtime.active &&
-            idle(db)
-          if (reserved || !available()) throw new DesktopError("busy")
-          reserved = true
+          ready()
+          freezing = true
+          let thaw: (() => void) | undefined
+          const cancel = () => {
+            reserved = false
+            freezing = false
+            thaw?.()
+          }
           try {
+            thaw = await sessions?.freeze()
+            ready()
+            reserved = true
+            freezing = false
             await runtime.exclusive(() => runtime.release())
-            if (runtime.pids.length || !available()) throw new DesktopError("busy")
+            if (runtime.pids.length) throw new DesktopError("busy")
+            ready()
             const { revision, settings } = preferences.current
             if (
               preferences.update(revision, {
@@ -102,11 +124,9 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
               })
             )
               throw new DesktopError("io")
-            return () => {
-              reserved = false
-            }
+            return cancel
           } catch (error) {
-            reserved = false
+            cancel()
             throw error
           }
         },
@@ -127,7 +147,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
     (code, op) => {
       diagnostics.record(
         code,
-        op.startsWith("session:")
+        op.startsWith("session:") || op.startsWith("chat:")
           ? "chat"
           : op.startsWith("project:")
             ? "project"
@@ -137,7 +157,11 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       )
     },
     (channel) => {
-      if (reserved || (checking && channel !== appApi.snapshot.channel))
+      if (
+        reserved ||
+        (freezing && channel !== chatApi.flushed.channel && channel !== sessionApi.draft.channel) ||
+        (checking && channel !== appApi.snapshot.channel)
+      )
         throw new DesktopError("busy")
       pending++
       return () => {
@@ -175,15 +199,13 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
     if (patch.theme) updateFrame()
     return preferences.current
   })
-  let approved = false
-  let closing = false
   win.on("close", (event) => {
-    if (reserved && !restart) {
+    if (freezing || (reserved && !restart)) {
       event.preventDefault()
       return
     }
-    if (checking || restart) return
-    if (runtime.idle) {
+    if (checking || (reserved && restart)) return
+    if (!approved && (runtime.idle || runtime.pids.length || sessions?.needsFlush)) {
       event.preventDefault()
       if (closing) return
       closing = true

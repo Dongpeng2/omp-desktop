@@ -15,7 +15,7 @@ import { basename, dirname, join, parse, resolve } from "node:path"
 import { DesktopError } from "../ipc"
 import { within } from "../paths"
 
-// OMP 19.6.0 전용. 모델·역할·추론은 덮어쓰지 않고 세션의 실제 선택으로 확인한다.
+// 모델·역할·추론은 덮어쓰지 않고 인증된 세션의 실제 선택으로 확인한다.
 const config = Buffer.from(
   JSON.stringify({
     retry: { enabled: false, modelFallback: false, usageAwareFallback: false },

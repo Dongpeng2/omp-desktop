@@ -73,6 +73,16 @@ test("R04-AC6 빈 원본에서 전송 전 기준을 잡고 실제 저장된 사�
   expect(await persisted(...args, after, [prompt])).toEqual([])
 })
 
+test("R04-AC4 프리셋 메타와 사용자 입력의 저장 증거를 섞지 않는다", async () => {
+  const { args, user, append } = fixture()
+  append({ type: "model_preset", preset: "default" })
+  const before = await anchor(...args)
+  append({ type: "model_preset", preset: "secondary" })
+  expect(await persisted(...args, before, [prompt])).toEqual([])
+  user(prompt.body)
+  expect(await persisted(...args, before, [prompt])).toEqual([prompt.id])
+})
+
 test("R04-AC7 중복 본문도 소비 순서·steer 표식·횟수와 요청 ID가 일대일일 때만 확정한다", async () => {
   const { args, user, append } = fixture()
   user(prompt.body)

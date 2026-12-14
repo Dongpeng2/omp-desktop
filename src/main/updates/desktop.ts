@@ -27,6 +27,7 @@ export type Distribution = {
   target: BinaryTarget
   recovered?: boolean
   key: string
+  requireIdle(): void
   prepare(): Promise<PreparedFile>
   drop(path: string): Promise<void>
   destination(release: Candidate): string
@@ -53,7 +54,7 @@ function identity({ id, login, source, expiresAt }: Binding) {
 export class DesktopUpdates {
   private scope = new AbortController()
   private pending?: Promise<void>
-  private release?: Candidate
+  private release?: { target: Candidate; verified?: PackageIdentity }
   private status: DesktopUpdate
   private binding?: ReturnType<typeof identity>
   private choosing = false
@@ -342,8 +343,10 @@ export class DesktopUpdates {
     this.pending = this.lookup(host, signal)
       .then(({ release }) => {
         current(signal)
-        const id = isDeepStrictEqual(this.release, release) ? this.status.offer?.id : undefined
-        this.release = release
+        const id = isDeepStrictEqual(this.release?.target, release)
+          ? this.status.offer?.id
+          : undefined
+        if (!id) this.release = release && { target: release }
         this.status = {
           ...this.status,
           checkedAt: Date.now(),
@@ -372,8 +375,10 @@ export class DesktopUpdates {
 
   async update(id: string) {
     const host = this.distribution
-    const release = this.release
-    if (!host || !release || this.status.offer?.id !== id) throw new DesktopError("stale")
+    const selected = this.release
+    const offer = this.status.offer
+    if (!host || !selected || offer?.id !== id) throw new DesktopError("stale")
+    const release = selected.target
     if (this.reviewing || this.pending || this.choosing) throw new DesktopError("busy")
     this.reviewing = true
     const { signal } = this.scope
@@ -384,11 +389,16 @@ export class DesktopUpdates {
       current(signal)
       return { identity: verifiedManifest(signature, host.key, release), auth: result.auth }
     }
+    let reviewed: PackageIdentity | undefined
     try {
       const { identity } = await verify()
+      if (selected.verified && !isDeepStrictEqual(selected.verified, identity))
+        throw new DesktopError("stale")
+      reviewed = identity
       const ko = this.korean()
       const destination = host.destination(release)
       const space = await host.capacity(release.binary.size)
+      host.requireIdle()
       const bytes = (n: number) =>
         `${n.toLocaleString(ko ? "ko-KR" : "en-US")} ${ko ? "바이트" : "bytes"}`
       current(signal)
@@ -440,10 +450,12 @@ export class DesktopUpdates {
         throw new DesktopError("stale")
       await host.capacity(release.binary.size)
       current(signal)
+      host.requireIdle()
       this.status = { ...this.status, state: "downloading", offer: undefined }
       this.changed()
       const file = await host.prepare()
       try {
+        host.requireIdle()
         await download(checked.auth, release.binary, identity.sha256, file, signal)
         const final = await verify()
         if (
@@ -458,16 +470,20 @@ export class DesktopUpdates {
         throw error
       }
     } catch (error) {
-      if (
-        !signal.aborted &&
-        !(
-          error instanceof Error &&
-          "code" in error &&
-          error.code === "cancelled" &&
-          this.status.offer
-        )
-      )
-        this.failed(error)
+      if (!signal.aborted) {
+        const code = error instanceof Error && "code" in error ? error.code : undefined
+        if (code === "busy" && reviewed) {
+          // 승인과 제안 ID는 폐기한다. 새 검토도 같은 서명 대상에만 허용한다.
+          selected.verified = reviewed
+          this.status = {
+            ...this.status,
+            state: "deferred",
+            checkedAt: Date.now(),
+            offer: { ...offer, id: randomUUID() },
+          }
+          this.changed()
+        } else if (code !== "cancelled" || !this.status.offer) this.failed(error)
+      }
       throw error
     } finally {
       this.reviewing = false

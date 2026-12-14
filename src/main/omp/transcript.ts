@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto"
-import type { FileHandle } from "node:fs/promises"
 import { z } from "zod"
 import type { Delivery } from "../../shared/chat"
 import { maxReassembledFrameBytes } from "./frames"
 import { messageOf, visible } from "./history"
-import { check, type Original, parseRow, readOriginal } from "./original"
+import { check, journal, type Original, parseRow, readOriginal } from "./original"
 import { RpcError } from "./rpc"
 
 const boundary = z.strictObject({
@@ -16,6 +14,7 @@ type Compare = (text: string | undefined, steering: boolean) => void
 const metadata: Record<string, true> = {
   custom: true,
   model_change: true,
+  model_preset: true,
   thinking_level_change: true,
   service_tier_change: true,
   title_change: true,
@@ -59,37 +58,6 @@ function inspectMessage(row: Record<string, unknown>, onUser?: Compare) {
   onUser(hidden ? undefined : ordinary.text, message.steering === true)
 }
 
-// LF까지의 원시 바이트만 전달한다. readLines는 마지막 줄의 잘림과 손상된 UTF-8을 구분하지 않는다.
-async function readLines(
-  handle: FileHandle,
-  size: number,
-  visit: (bytes: Buffer, at: number) => void,
-) {
-  let buffer = Buffer.allocUnsafe(Math.min(64 * 1024, size))
-  let used = 0
-  let position = 0
-  while (position < size) {
-    if (used === buffer.length) {
-      if (used >= 8 * 1024 * 1024) throw new RpcError("unsupported")
-      const larger = Buffer.allocUnsafe(used * 2)
-      buffer.copy(larger)
-      buffer = larger
-    }
-    const { bytesRead } = await handle.read(buffer, used, buffer.length - used, position)
-    check(bytesRead && position + bytesRead <= size)
-    const data = buffer.subarray(0, used + bytesRead)
-    let start = 0
-    for (let lf = data.indexOf(10, used); lf !== -1; lf = data.indexOf(10, start)) {
-      visit(data.subarray(start, lf + 1), position - used + start)
-      start = lf + 1
-    }
-    used = data.length - start
-    if (used && start) data.copy(buffer, 0, start)
-    position += bytesRead
-  }
-  check(!used)
-}
-
 async function scan(
   original: Original,
   cwd: string,
@@ -97,48 +65,17 @@ async function scan(
   offset?: number,
   onUser?: Compare,
 ) {
-  const hash = createHash("sha256").update(original.storeKey).update("\0")
-  let length = 0
+  let result: Awaited<ReturnType<typeof journal>> | undefined
   await readOriginal(original, cwd, agent, async (handle, size) => {
-    if (size > maxReassembledFrameBytes) throw new RpcError("unsupported")
-    length = offset ?? Number(size)
-    check(length <= size)
-    let line = 0
-    const entries = new Set<string>()
-    let parent: string | null = null
-    await readLines(handle, Number(size), (bytes, at) => {
-      if (at < length) {
-        check(at + bytes.length <= length)
-        hash.update(bytes)
-      }
-      // 제목 슬롯과 헤더는 readOriginal에서 같은 핸들로 검증했다.
-      if (++line <= 2) {
-        check(at < length)
-        return
-      }
-      const row = parseRow(bytes)
-      record(row)
-      // 현재 전송 경로는 한 줄기만 추가한다. 분기나 중복은 원래 요청에 귀속할 수 없다.
-      check(
-        typeof row.id === "string" &&
-          row.id.length > 0 &&
-          row.id.length <= 128 &&
-          !entries.has(row.id),
-      )
-      check(
-        row.parentId === parent &&
-          typeof row.timestamp === "string" &&
-          Number.isFinite(Date.parse(row.timestamp)),
-      )
-      entries.add(row.id)
-      parent = row.id
-      if (row.type === "message") inspectMessage(row, at >= length ? onUser : undefined)
+    result = await journal(handle, size, original.storeKey, offset, (row, appended, linear) => {
+      check(linear)
+      if (row.type === "message") inspectMessage(row, appended ? onUser : undefined)
       else if (typeof row.type !== "string" || !Object.hasOwn(metadata, row.type))
         throw new RpcError("unsupported")
     })
-    check(line >= 2)
   })
-  return { offset: length, hash: hash.digest("hex") }
+  check(result)
+  return result
 }
 
 export async function anchor(original: Original, cwd: string, agent: string): Promise<string> {

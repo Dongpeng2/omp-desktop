@@ -229,6 +229,71 @@ test("R04-AC6 누락·잘림·잘못된 회수 결과는 성공으로 표시하�
   }
 })
 
+test.each(["지시만", "후속과 중복 지시", "사용자 메시지 시작", "첫 지시가 다른 응답"])(
+  "R04-AC6 liveSteered와 중단의 경합: %s",
+  (state) => {
+    const single = state === "지시만"
+    const started = state === "사용자 메시지 시작"
+    const turn = single ? start() : interleaved()
+    if (single) turn.register("s1", "steer", "같은 지시")
+    turn.event(
+      queue(
+        single ? ["같은 지시"] : ["같은 지시", "같은 지시"],
+        single ? [] : ["같은 지시", "후속 둘"],
+        1,
+      ),
+    )
+    turn.stopping()
+    const first = queue(single ? [] : ["같은 지시"], single ? [] : ["같은 지시", "후속 둘"])
+    if (started) apply(turn, "msg-2", user("같은 지시", true), first)
+    else turn.event(first)
+    if (!single) turn.event(queue([], []))
+    const texts =
+      single || started
+        ? ["같은 지시"]
+        : [state === "첫 지시가 다른 응답" ? "다른 문장" : "같은 지시", "같은 지시"]
+    const restore = () =>
+      turn.restored({
+        steering: texts.map(returned),
+        followUp: single ? [] : ["같은 지시", "후속 둘"].map(returned),
+      })
+    if (state === "첫 지시가 다른 응답") {
+      expect(restore).toThrow("disconnected")
+      expect(turn.done).toBe(false)
+      return
+    }
+    const ids = single ? ["s1"] : ["s1", "f1", "s2", "f2"]
+    expect(restore()).toEqual(started ? ids.slice(1) : ids)
+    expect(turn.consumed.map(({ id }) => id)).toEqual(started ? ["p", "s1"] : ["p"])
+    for (const id of ids) turn.event(result(id, "aborted"))
+    expect(turn.done).toBe(false)
+    turn.event(result("p", "aborted"))
+    expect(turn.outcome).toBe("aborted")
+  },
+)
+test.each([true, false])(
+  "R04-AC6 사용자 입력을 시작해도 원본에 반영되기 전 회수했다면 누락하지 않는다 (부분 비움 %s)",
+  (partial) => {
+    const turn = interleaved()
+    turn.event(queue(["같은 지시", "같은 지시"], ["같은 지시", "후속 둘"], 2))
+    turn.stopping()
+    turn.event({ type: "message_start", messageId: "msg-2", message: user("같은 지시", true) })
+    if (partial) turn.event(queue([], ["같은 지시", "후속 둘"]))
+    turn.event(queue([], []))
+    for (const id of ["s1", "f1", "s2", "f2", "p"]) turn.event(result(id, "aborted"))
+    expect(
+      turn.restored({
+        steering: [returned("같은 지시"), returned("같은 지시")],
+        followUp: [returned("같은 지시"), returned("후속 둘")],
+      }),
+    ).toEqual(["s1", "f1", "s2", "f2"])
+    expect(turn.consumed.map((i) => i.id)).toEqual(["p"])
+    expect(turn.done).toBe(true)
+    expect(() =>
+      turn.event({ type: "message_end", messageId: "msg-2", message: user("같은 지시", true) }),
+    ).toThrow("disconnected")
+  },
+)
 test("R04-AC6 늦은 중단은 이미 가져간 선두의 중복 지시를 회수하거나 원본 저장으로 단정하지 않는다", () => {
   const turn = interleaved()
   turn.event(queue(["같은 지시", "같은 지시"], ["같은 지시", "후속 둘"], 1))

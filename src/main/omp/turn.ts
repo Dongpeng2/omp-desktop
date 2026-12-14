@@ -78,7 +78,7 @@ export class Turn {
   private readonly pending = new Set<Input>()
   private readonly applied: Input[] = []
   private waiting: Input[] = []
-  private stop?: { items: Input[]; confirmed: boolean }
+  private stop?: { items: Input[]; withoutLive?: Input[]; confirmed: boolean }
   private readonly live = new Set<Input>()
   private removal?: { item: Input; index?: number; confirmed: boolean }
 
@@ -165,12 +165,18 @@ export class Turn {
     check(this.stop && !this.stop.confirmed && !this.waiting.length && intact(response))
     const { steering, followUp } = response
     check(Array.isArray(steering) && Array.isArray(followUp))
-    const { items } = this.stop
-    check(same(items, steering, followUp, true))
+    let { items } = this.stop
+    if (!same(items, steering, followUp, true)) {
+      const { withoutLive } = this.stop
+      check(withoutLive && same(withoutLive, steering, followUp, true))
+      this.stop.items = items = withoutLive
+    }
     const ids = items.map(({ id }) => {
       check(!this.results.has(id) || this.result(id) === "aborted")
       return id
     })
+    // 시작 신호만 있고 OMP가 그대로 반환한 입력은 메시지로 표시하지 않는다.
+    if (this.active?.input && items.includes(this.active.input)) this.active = undefined
     this.stop.confirmed = true
     return ids
   }
@@ -186,11 +192,14 @@ export class Turn {
     )
     const change = steering.length + followUp.length - this.waiting.length
     if (this.stop && this.waiting.length && !steering.length && !followUp.length) {
-      // 중단 요청과 빈 큐 사이에 실행을 시작한 문장은 회수 대상으로 세지 않는다.
-      this.stop.items = this.waiting.filter(
-        (item) => !this.live.has(item) && item !== this.active?.input,
-      )
+      // liveSteered와 message_start는 소비 확정이 아니다.
+      if (this.live.size)
+        this.stop.withoutLive = this.stop.items.filter((item) => !this.live.has(item))
       this.waiting = []
+    } else if (this.stop && this.live.size && !liveSteered && change === -this.live.size) {
+      // 중단 시 OMP는 미기록 지시를 먼저 뺀 뒤 나머지 대기를 비울 수 있다.
+      this.stop.withoutLive = this.stop.items.filter((item) => !this.live.has(item))
+      this.waiting = this.waiting.filter((item) => !this.live.has(item))
     } else if (change === 1) {
       for (const next of this.pending) {
         if (next.kind === "prompt") continue
@@ -218,6 +227,7 @@ export class Turn {
   }
 
   private starting(body: string, steering: boolean) {
+    check(!this.stop || this.stop.items === this.waiting)
     const kind = steering ? "steer" : "followUp"
     const pending = this.pending.values().next().value
     // 유휴 경합으로 바로 시작된 steer도 일반 user로 오며 큐에 들어가지 않는다.
@@ -284,6 +294,11 @@ export class Turn {
               input.body === ended.text &&
               !this.waiting.includes(input),
           )
+          if (this.stop && this.stop.items !== this.waiting) {
+            this.stop.items = this.stop.items.filter((item) => item !== input)
+            if (this.stop.withoutLive)
+              this.stop.withoutLive = this.stop.withoutLive.filter((item) => item !== input)
+          }
           this.applied.push(input)
         }
         if (ended && this.active.role && visible(frame)) {

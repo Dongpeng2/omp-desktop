@@ -32,6 +32,7 @@ import type { Sessions } from "./sessions"
 import type { OmpUpdates } from "./updates/omp"
 
 type Candidate = RuntimeStatus["candidates"][number]
+type ChatAccess = { check(): void; paths: readonly string[]; initial?: ModelChoice }
 type Pending = { offer: Offer; release: Release; previous?: Executable }
 type Verification = Pick<NonNullable<RuntimeStatus["current"]>, "protocol" | "management">
 const state = z.object({
@@ -52,6 +53,16 @@ const restricted = [
   "--no-rules",
 ]
 const inspectionModel = "openai/gpt-5.2"
+
+// 설치본 서명 검증과 별개로 실제 대화에 사용한 Windows x64 배포 파일만 고른다.
+function verifiedChatBuild(exe: Executable) {
+  return (
+    (exe.version === "19.6.0" &&
+      exe.sha256 === "691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3") ||
+    (exe.version === "19.6.1" &&
+      exe.sha256 === "1404178962e67a778da5cbb4d83a4cae92e1e5cd56214caac8cd853fc1435107")
+  )
+}
 
 // 프로필 경로·설정 외에 readProfile이 허용하는 실행 옵션만 대조한다.
 const launchSettings = [
@@ -333,15 +344,18 @@ export class Runtime {
     cwd: string,
     mode: ApprovalMode,
     args: string[],
-    session?: { onExit: (rpc: Rpc) => void; onFrame: (frame: Frame) => void },
+    target?: "permissions" | { onExit: (rpc: Rpc) => void; onFrame: (frame: Frame) => void },
   ) {
+    const session = target === "permissions" ? undefined : target
     const { fingerprint, agent, defaultModel, chatSafe, watched } = checkedProfile(cwd)
     this.checkPath(exe)
     const selected = this.selected
     const policy =
-      session && chatSafe && exe.version === "19.6.0" && selected?.protocol === 2
+      target && chatSafe && selected?.protocol === 2 && verifiedChatBuild(exe)
         ? chatPolicy(this.userData)
         : undefined
+    if (target === "permissions" && !policy)
+      throw new DesktopError(chatSafe ? "unsupported" : "profile")
     const workspace = policy && inspectRoot(cwd)
     const environment = policy && launchSettings.map((name) => process.env[name])
     if (policy) args.push(...policy.args)
@@ -365,7 +379,7 @@ export class Runtime {
     this.connections.add(rpc)
     try {
       const check = () => {
-        if (session && this.selected !== selected) throw new DesktopError("stale")
+        if (target && this.selected !== selected) throw new DesktopError("stale")
         if (!this.connections.has(rpc)) throw new DesktopError("disconnected")
         this.checkPath(exe)
         if (workspace && inspectRoot(cwd).identity !== workspace.identity)
@@ -477,10 +491,17 @@ export class Runtime {
 
   async verifyMode(project: Project, mode: ApprovalMode) {
     if (!this.selected || this.state !== "ready") throw new DesktopError("disconnected")
-    const { rpc } = await this.start(this.selected.exe, project.displayPath, mode, ["--no-session"])
+    const { rpc, chat } = await this.start(
+      this.selected.exe,
+      project.displayPath,
+      mode,
+      [...restricted, "--no-session"],
+      "permissions",
+    )
     try {
-      if (!state.safeParse(await rpc.request("get_state")).success)
-        throw new DesktopError("unsupported")
+      if (!chat) throw new DesktopError("unsupported")
+      await checkRestricted(rpc)
+      chat.check()
     } finally {
       await this.finish(rpc)
     }
@@ -511,6 +532,7 @@ export class Runtime {
   }
 
   private async apply(releaseId: string) {
+    this.sessions?.requireUpdate()
     const origin = this.pending.notice?.offer.releaseId === releaseId ? "notice" : "settings"
     const pending = this.pending[origin]
     if (
@@ -563,6 +585,7 @@ export class Runtime {
       action,
       destructive: replacing,
     })
+    this.sessions?.requireUpdate()
     const current = previous ? await this.updates.foreground() : await latest()
     if (!isDeepStrictEqual(current, release)) throw new DesktopError("stale")
     if (!this.db || this.win.isDestroyed()) throw new DesktopError("denied")

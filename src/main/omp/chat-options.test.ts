@@ -52,7 +52,7 @@ async function connect(fields: Record<string, unknown> = {}) {
       if (role !== undefined || persist !== undefined) process.exit(1)
       let data
       switch(command) {
-        case 'get_state': data = {...state, systemPrompt:'private', model:{...state.model, baseUrl:'private'}}; break
+        case 'get_state': data = {...state, systemPrompt:'private', model:{api:'openai-completions',...state.model, baseUrl:'private'}}; break
         case 'get_available_models': data = {models:models.map(m => ({...m, headers:{key:'private'}}))}; break
         case 'get_available_thinking_levels':
           data = {levels:state.model.reasoning ? levels : ['off']}
@@ -101,6 +101,20 @@ test("R04-AC4 실제 후보·추론만 표시하며 같은 ID의 다른 제공�
   })
   expect((await options(rpc, { ...gamma, provider: "other" })).confirmed).toBe(false)
   expect((await options(rpc)).confirmed).toBe(false)
+})
+
+test("R04-AC4 송신 경로가 불명확하거나 고정 설정과 달리 모델을 바꿀 수 있으면 보내지 않는다", async () => {
+  const initial = { ...alpha, name: "Alpha", reasoning: false }
+  for (const target of [
+    { ...initial, api: "unverified-api" },
+    { ...initial, api: null },
+    { ...initial, provider: "fireworks", id: "accounts/fireworks/models/example-fast" },
+  ]) {
+    const rpc = await connect({ model: target })
+    await expect(checkChat(rpc, target, undefined, false)).rejects.toMatchObject({
+      code: "unsupported",
+    })
+  }
 })
 
 test("R04-AC4 자동 추론이나 지원하지 않는 실효값으로는 보내지 않되 재선택은 허용한다", async () => {

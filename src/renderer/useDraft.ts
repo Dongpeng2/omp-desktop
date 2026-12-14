@@ -10,6 +10,12 @@ function editor(
   update: () => void,
 ) {
   let body = initial.body
+  let edits = 0
+  let composing = false
+  function composition(active: boolean) {
+    composing = active
+    edits++
+  }
   let saved = initial
   let pending: Promise<void> | undefined
   let error: ErrorCode | undefined
@@ -54,6 +60,7 @@ function editor(
 
   function change(next: string) {
     if (next === body) return
+    edits++
     if (reservation) reservation.edited = true
     body = next
     update()
@@ -108,12 +115,20 @@ function editor(
     return saved
   }
 
+  async function handoff() {
+    if (composing || reservation) throw new Error("busy")
+    const before = edits
+    const { revision } = await flush()
+    if (before !== edits || reservation || pending || body !== saved.body) throw new Error("busy")
+    return { projectId, workspaceId, sessionId, generation, revision }
+  }
+
   return {
     projectId,
     workspaceId,
     sessionId,
     generation,
-    view: () => ({ body, change, flush, reserve, ack, reject, error }),
+    view: () => ({ body, change, flush, reserve, ack, reject, error, composition, handoff }),
   }
 }
 

@@ -11,7 +11,7 @@ const level = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max",
 const selector = z.union([level, z.literal("auto")])
 const available = z.object({ levels: z.array(level).min(1).max(64) })
 const state = z.object({
-  model,
+  model: model.extend({ api: z.string() }),
   thinkingLevel: level.optional(),
   configuredThinkingLevel: selector.optional(),
   thinkingLevels: z.array(selector).max(64),
@@ -66,6 +66,10 @@ export async function prepareChat(rpc: Rpc): Promise<void> {
   idle(await readState(rpc))
 }
 
+function supported(s: State) {
+  return s.model.api === "openai-completions" && s.model.provider === "vllm"
+}
+
 function fixed(s: State) {
   const thinking = s.thinkingLevel
   if (thinking !== s.configuredThinkingLevel) return false
@@ -97,6 +101,7 @@ async function describe(
     thinking,
     confirmed:
       same(current, confirmed) &&
+      supported(s) &&
       candidate?.reasoning === current.reasoning &&
       fixed(s) &&
       levels.includes(thinking ?? "off"),
@@ -108,7 +113,7 @@ export async function options(rpc: Rpc, confirmed?: ModelChoice): Promise<Option
   return describe(rpc, models, confirmed)
 }
 
-async function switchModel(rpc: Rpc, target: State["model"]) {
+async function switchModel(rpc: Rpc, target: z.infer<typeof model>) {
   const result = model.safeParse(
     await rpc.request("set_model", { provider: target.provider, modelId: target.id }),
   )
@@ -123,6 +128,7 @@ async function switchModel(rpc: Rpc, target: State["model"]) {
 function matches(s: State, before: State) {
   return (
     same(s.model, before.model) &&
+    s.model.api === before.model.api &&
     s.model.reasoning === before.model.reasoning &&
     s.thinkingLevel === before.thinkingLevel &&
     s.configuredThinkingLevel === before.configuredThinkingLevel
@@ -156,6 +162,7 @@ export async function chooseModel(
   let mutating = !same(before.model, target)
   try {
     const selected = mutating ? await switchModel(rpc, target) : before
+    if (!supported(selected)) throw new RpcError("unsupported")
     const current = await describe(rpc, models, target, selected)
     if (thinking === undefined) return current
     if (!current.levels.includes(thinking)) throw new RpcError("unsupported")
@@ -165,6 +172,7 @@ export async function chooseModel(
     const applied = idle(await readState(rpc))
     if (
       !same(applied.model, target) ||
+      !supported(applied) ||
       applied.model.reasoning !== target.reasoning ||
       !fixed(applied) ||
       applied.thinkingLevel !== thinking
@@ -185,6 +193,7 @@ export async function checkChat(
   streaming: boolean,
 ): Promise<unknown> {
   const s = await readState(rpc)
+  if (!supported(s)) throw new RpcError("unsupported")
   if (streaming) {
     if (!s.isStreaming || s.isSettled) throw new RpcError("busy")
   } else idle(s)

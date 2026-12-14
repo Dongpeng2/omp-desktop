@@ -438,6 +438,9 @@ export class Chat {
         if (!this.closed) this.uncertain()
         throw error
       }
+    }).then(async () => {
+      // 중단 응답보다 늦게 온 prompt_result가 등록한 정산까지 끝나야 연결을 해제할 수 있다.
+      await this.tail
       return this.state()
     })
   }

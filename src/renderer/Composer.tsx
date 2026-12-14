@@ -9,6 +9,7 @@ type Props = {
   ko: boolean
   body: string
   onBody: (text: string) => void
+  onComposition?: (active: boolean) => void
   options?: Options
   chat: ChatState
   pending: boolean
@@ -96,6 +97,7 @@ export function Composer({
   ko,
   body,
   onBody,
+  onComposition,
   onSend,
   pending,
   connected,
@@ -268,8 +270,14 @@ export function Composer({
           readOnly={readOnly}
           value={body}
           onChange={(e) => onBody(e.currentTarget.value)}
-          onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={() => setComposing(false)}
+          onCompositionStart={() => {
+            onComposition?.(true)
+            setComposing(true)
+          }}
+          onCompositionEnd={() => {
+            onComposition?.(false)
+            setComposing(false)
+          }}
           onKeyDown={(e) => {
             if (
               e.key !== "Enter" ||
@@ -404,8 +412,8 @@ export function Composer({
         </span>
         <span>
           {ko
-            ? "대화 이력과 작업 경로도 모델에 전송될 수 있습니다."
-            : "The model may also receive chat history and the folder path."}
+            ? "대화 이력·작업 경로도 전송될 수 있습니다. 통신 오류 시 같은 모델로 최대 6회 시도합니다."
+            : "Chat history and the folder path may be sent. Up to 6 attempts with the same model on network errors."}
         </span>
         {ready && (
           <span className="ml-auto">

@@ -1,4 +1,5 @@
 import { type RefObject, useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
+import { receipt } from "../shared/chat"
 import { type ErrorCode, errorCode } from "../shared/ipc"
 import type { Edit, Folder, Scope, Session, Snapshot, Workspace } from "../shared/session"
 import type { ProjectControls } from "./ProjectControls"
@@ -68,7 +69,7 @@ function scope({ projectId, workspaceId, sessionId }: Scope): Scope {
 export function useSessions(
   ko: boolean,
   projects: ProjectControls,
-  flush: RefObject<(() => Promise<unknown>) | null>,
+  flush: RefObject<((final?: boolean) => Promise<unknown>) | null>,
 ) {
   const api = window.desktop.session
   const { current, selection } = projects
@@ -117,20 +118,32 @@ export function useSessions(
       }),
     [],
   )
-  useEffect(
-    () =>
-      window.desktop.chat.onFlush(async ({ id }) => {
-        let ok = false
-        try {
-          await flush.current?.()
-          ok = true
-        } catch (reason) {
-          setProblem(failure(reason))
-        }
-        await window.desktop.chat.flushed({ id, ok })
-      }),
-    [flush],
-  )
+  const frozen = useRef<{ id: string; focus: Element | null } | null>(null)
+  const handoff = useEffectEvent(async ({ id, release }: { id: string; release: boolean }) => {
+    if (release) {
+      if (frozen.current?.id !== id) return
+      const { focus } = frozen.current
+      frozen.current = null
+      document.body.inert = false
+      if (focus instanceof HTMLElement && focus.isConnected) focus.focus({ preventScroll: true })
+      return
+    }
+    let ok = false
+    let editor = null
+    try {
+      if (frozen.current || lock.current || projects.pending) throw new Error("busy")
+      const save = flush.current
+      frozen.current = { id, focus: document.activeElement }
+      const write = save?.(true)
+      document.body.inert = true
+      editor = write ? receipt.parse(await write) : null
+      ok = save === flush.current && frozen.current?.id === id
+    } catch (error) {
+      setProblem(failure(error))
+    }
+    await window.desktop.chat.flushed({ id, ok, editor })
+  })
+  useEffect(() => window.desktop.chat.onFlush((input) => handoff(input)), [])
   const refreshStatus = useCallback(() => {
     if (!projectId || !workspaceId) return
     const sequence = ++requested.current

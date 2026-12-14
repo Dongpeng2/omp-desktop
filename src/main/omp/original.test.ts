@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto"
 import {
+  appendFileSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -184,6 +186,68 @@ test("R03-AC7 외부에서 바뀐 실제 슬롯과 모델을 복원하고 이전
   })
   current.sessionId = randomUUID()
   await expect(active.verify(reopened)).rejects.toMatchObject({ code: "conflict" })
+})
+
+test("R03·14 다시 쓰기가 필요한 세션은 전환 전에 막고 원본을 바꾸지 않는다", async () => {
+  const base = { id: "first", parentId: null, timestamp, type: "message" }
+  const message = { role: "assistant", content: [] }
+  const ok = JSON.stringify({ ...base, message })
+  for (const data of [
+    ok,
+    ok + '\n{"type":',
+    JSON.stringify({ ...base, id: undefined, message }) + "\n",
+    ok + "\n" + ok + "\n",
+    JSON.stringify({ ...base, parentId: "unknown", message }) + "\n",
+    JSON.stringify({ ...base, type: "future_entry" }) + "\n",
+    JSON.stringify({
+      ...base,
+      message: {
+        ...message,
+        provider: "github-copilot",
+        providerPayload: { type: "openaiResponsesHistory" },
+      },
+    }) + "\n",
+  ]) {
+    const { start, changes, file } = fixture()
+    const saved = await start().open()
+    appendFileSync(file, data)
+    const before = readFileSync(file)
+    await expect(start().open(saved)).rejects.toMatchObject({
+      code: expect.stringMatching(/^(conflict|unsupported)$/),
+    })
+    expect(changes).toEqual(["new_session"])
+    expect(readFileSync(file)).toEqual(before)
+  }
+})
+
+test("R03·14 전환 도중 기존 본문이 교체되거나 활성화 외 기록이 붙으면 채택하지 않는다", async () => {
+  for (const mode of ["바이트 변경", "부모 불일치", "대화 추가", "정상 재개"]) {
+    const { start, file, trace } = fixture()
+    const saved = await start().open()
+    const first = { type: "model_preset", id: "one", parentId: null, timestamp, preset: "first" }
+    appendFileSync(file, JSON.stringify(first) + "\n")
+    trace.switchSession = () => {
+      if (mode === "바이트 변경")
+        writeFileSync(file, readFileSync(file, "utf8").replace('"first"', '"other"'))
+      const addition =
+        mode === "대화 추가"
+          ? { type: "message", message: { role: "user", content: "new" } }
+          : { type: "custom", customType: "session_activation" }
+      appendFileSync(
+        file,
+        JSON.stringify({
+          id: "two",
+          parentId: mode === "부모 불일치" ? null : "one",
+          timestamp,
+          ...addition,
+        }) + "\n",
+      )
+      return { cancelled: false }
+    }
+    const opened = start().open(saved)
+    if (mode === "정상 재개") expect((await opened).storeKey).toBe(saved.storeKey)
+    else await expect(opened).rejects.toMatchObject({ code: "conflict" })
+  }
 })
 
 test("R03-AC7 점유·누락·교체·하드링크 원본은 OMP에 전환을 요청하지 않는다", async () => {

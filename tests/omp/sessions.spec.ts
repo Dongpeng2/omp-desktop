@@ -262,6 +262,10 @@ async function verifyOccupiedSession(
   await nav.getByRole("button", { name: "새 세션", exact: true }).click()
   await expect(main.getByRole("heading", { level: 1 })).toHaveText("새 세션")
   await expect.poll(async () => (await list())[0]?.sessionId).toBe(first.sessionId)
+  await nav.getByRole("button", { name: "두 번째", exact: true }).click()
+  await expect(main.getByRole("textbox", { name: "메시지", exact: true })).toHaveValue(
+    "보존할 입력",
+  )
   const restored = await page.evaluate(async ({ projectId, workspaceId, sessionId }) => {
     return await window.desktop.session.open({ projectId, workspaceId, sessionId })
   }, second)

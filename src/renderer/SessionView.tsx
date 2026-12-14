@@ -238,7 +238,7 @@ export function SessionView({
   mode: ApprovalMode
   onPermission: (mode: ApprovalMode) => void
   connected: boolean
-  flush: RefObject<(() => Promise<unknown>) | null>
+  flush: RefObject<((final?: boolean) => Promise<unknown>) | null>
 }) {
   const { session, workspace, history, generation } = active
   const { controls, draft, problem } = useChat(active, mode, connected)
@@ -258,11 +258,11 @@ export function SessionView({
   const model = options ? undefined : active.model
   const thinking = options ? undefined : active.thinking
   useLayoutEffect(() => {
-    flush.current = draft.flush
+    flush.current = (final) => (final ? draft.handoff() : draft.flush())
     return () => {
       flush.current = null
     }
-  }, [flush, draft.flush])
+  }, [flush, draft.flush, draft.handoff])
   const [messages, setMessages] = useState(history.messages)
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
@@ -382,6 +382,7 @@ export function SessionView({
       <Composer
         ko={ko}
         {...controls}
+        onComposition={draft.composition}
         pending={controls.pending || (!!finished && reading)}
         mode={mode}
         onPermission={onPermission}

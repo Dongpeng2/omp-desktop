@@ -75,7 +75,7 @@ test("R03-AC3·4 / R16-AC5 같은 폴더에서 다섯 실제 OMP 작업의 초�
       await stop.click()
       await expect(button(page, name)).toHaveAccessibleDescription(/^중단/)
       await expect.poll(() => chat.closed(i)).toBe(true)
-      for (const [j, sibling] of names.entries()) if (j !== i) expect(chat.closed(j)).toBe(false)
+      for (const j of names.keys()) if (j !== i) expect(chat.closed(j)).toBe(false)
     }
   }
   await info.attach("session-toggle-ms", {
