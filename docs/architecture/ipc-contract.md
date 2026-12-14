@@ -14,10 +14,11 @@
 
 | 그룹 | 호출 입력 → 성공 데이터 |
 | --- | --- |
-| `app` (R01, R14–R15) | `snapshot()` → `{projects, sessions, selection, settings, revision, readOnly, recovery, seq}`. `layout`은 `settings`에 속하며 `readOnly`는 설정 원본의 보호 상태다. `preferences(revision, patch)` → `{revision, settings, readOnly}`. `close(tray\|quit\|cancel)` → `{state}`. `settingsTransfer(import\|export)` → `{changes, applied}`. `diagnostics(view\|copy\|save, reportId?)` → `{reportId, report, saved}`. 복사·저장에는 main이 발급한 미리보기 ID가 필요하다. 경로는 main의 선택 창으로 정한다. |
-| `runtime` (R02, R17) | `inspect()` → `{source, version, protocol, capabilities}`. `check(desktop\|omp)` → `{releaseId, version, notes}`. Desktop은 설정한 Stable/Beta 채널을 쓴다. `install(releaseId)` → `{state:deferred\|started}`. 기존 OMP 선택은 `select()` → `{source, version}`. 설치 전 대상·승인·유휴 상태를 검사한다. |
+| `app` (R01, R14–R15) | `snapshot()` / `preferences(revision, patch)` → `{revision, settings, readOnly}`. `layout`은 `settings`에 속하며 `readOnly`는 설정 원본의 보호 상태다. 프로젝트·세션은 각 목록에서 조회한다. `close(tray\|quit\|cancel)` → `{state}`. `settingsTransfer(import\|export, revision)` → `{revision, settings, readOnly, changes, applied}`. `diagnostics(view\|copy\|save, reportId?)` → `{reportId, report, saved}`. 복사·저장에는 main이 발급한 미리보기 ID가 필요하다. 경로는 main의 선택 창으로 정한다. |
+| `runtime` (R02) | `inspect()` / `select(candidateId?)` / `install(releaseId)` → `{state, candidates, current?}`. 검증한 선택에 출처·버전·프로토콜을 포함한다. `check(managed\|update)` → `{releaseId, version, notes, target, path, size}`. 설치 전 대상·승인·유휴 상태를 검사한다. |
+| `runtime` Desktop 갱신 (R17) | `check(desktop)` → `{releaseId, version, notes}`. 설정한 Stable/Beta 채널을 쓴다. `install(releaseId)` → `{state:deferred\|started}`. |
 | `runtime` 업데이트 인증 (R17) | `updateAccounts()` / `updateLogin()` → `{accounts}`. `selectUpdateAccount(accountId)` → `{readable}`. main이 보유한 고정된 배포 원격에 한해 접근을 검증한다. 프로젝트 계정 바인딩이나 임의 URL을 사용하지 않는다. |
-| `project` (R02–R03) | `pick()` → `{candidateId, displayPath}`. `trust(candidateId, decision)` → `{projectId?, trusted}`. `revoke(P, revision)` → `{trusted}`. `permission(P, mode, revision)` → `{mode, revision}`. `workspace(P, local\|worktree, branch?)` → `{workspaceId, conflicts}`. |
+| `project` (R02–R03) | `pick()` → `{candidateId, displayPath}`. `list()` / `select(P)` / `trust(candidateId, decision)` / `revoke(P, revision)` / `permission(P, mode, revision)` → `{projects, selectedProjectId?, storageReadOnly}`. `workspace(P, local\|worktree, branch?)` → `{workspaceId, conflicts}`. |
 | `session` (R03–R04, R14) | `list(P, query, active\|archived\|deleted, cursor?)` → `{items, nextCursor?}`. `create(W)` / `open(S)` → `{sessionId, generation, state, seq}`. `edit(S, revision, rename\|pin\|archive\|delete\|restore\|purge, value?)` → `{revision, state}`. `purge`는 [색인 영구 삭제](data-model.md)만 별도 확인한다. `history(S, cursor?)` → `{messages, nextCursor?}`. `draft(S, itemKey, revision, body, baseHash?)` → `{savedRevision}`. |
 | `chat` (R04–R05) | `options(S, query)` → `{commands, skills, models, reasoning, permissions}`. `attach(S, fileSelection\|pastedImage)` → `{attachmentId, name, size}`. `send(S, text, attachmentIds, modelId, reasoning, revision)` → `{runId, accepted}`. `interrupt(S, runId)` / `enqueue(S, runId, steer\|followUp, text)` / `dequeue(S, runId, queueId)` → `{accepted, queueId?}`. |
 | `interaction` (R05–R06) | `answer(S, generation, interactionId, choiceId\|fields\|cancel)` → `{accepted}`. `plan(S, revision, enter\|revise\|approve\|exit, feedback?)` → `{state, revision}`. `agents(S)` → `{agents}`. `messages(S, agentId, cursor?)` → `{items, nextCursor?}`. `steer(S, runId, agentId, text)` / `stop(S, runId, agentId)` → `{accepted}`. |
@@ -36,6 +37,8 @@
 파일 경로는 작업 루트 기준으로만 받는다. main이 실제 상위 디렉터리와 최종 대상을 확인해 절대 경로·상위 이탈·장치 경로·대체 스트림·심볼릭 링크와 정션을 통한 이탈을 차단한다. 외부 드롭 파일은 main에서 선택 범위를 확인한 읽기 전용 첨부로만 쓴다. 변경·실행·외부 전송에 필요한 사용자 확인은 정확한 대상과 버전에 묶고 renderer의 `approved` 같은 자기 선언을 신뢰하지 않는다. 인증 입력은 해당 인증 경로로만 일회 전달하고 상태·이벤트에 되돌려 보내지 않는다.
 
 **별도 확인이 필요한 작업**: 설치·갱신, 신뢰, 영구 삭제, 등록 명령 실행, 되돌리기·복원, 계정 연결과 외부 전송 등은 main이 소유 창에 `dialog.showMessageBox` 등 네이티브 확인을 직접 표시한다. main이 조회한 실제 대상·작업 내용·버전과 해당되는 계정·원격을 표시하고 취소를 기본값으로 둔다. 확인 직후에도 같은 소유권·신뢰·대상·버전·유휴 조건을 다시 검사한다. 취소·불일치·창 소멸 시 실행하지 않는다. 화면의 미리보기는 확인을 대신하지 않으며 응답은 다른 작업에 재사용하지 않는다.
+
+**설치·설정·진단의 확인 수명**: `runtime.inspect()`의 후보 ID 또는 네이티브 선택 창을 사용한다. `runtime.check`의 관리형 설치와 현재본 갱신은 대상을 구분한다. main이 `releaseId`를 버전·경로·해시·기존 설치본의 정체에 묶어 한 번만 사용한다. `app.settingsTransfer`는 설정 버전을 받고 가져올 항목을 main의 확인 창에서 대조한 뒤 원본과 선택한 파일을 다시 확인한다. `diagnostics`의 보고서는 창별 최신 한 건만 유효하고 이전 ID는 `stale`이다. `project.list()`와 `project.select(P)`는 선택한 프로젝트와 `storageReadOnly`를 함께 알려 DB 보호 상태를 설정 파일 보호 상태와 구분한다. 목록에서 이미 철회한 대상을 선택해도 다시 신뢰하기 전에는 실행하지 않는다.
 
 ## 이벤트 소유권과 재연결
 
