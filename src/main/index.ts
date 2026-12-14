@@ -2,11 +2,10 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from "electron"
 import { chatApi } from "../shared/chat"
-import { filesApi } from "../shared/files"
-import { appApi } from "../shared/ipc"
-import { runtimeApi } from "../shared/runtime-api"
+import { appApi, type QuitBlocked } from "../shared/ipc"
 import { sessionApi } from "../shared/session"
-import { terminalApi } from "../shared/terminal"
+import { usageApi } from "../shared/usage"
+import { background } from "./background"
 import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
 import { bindDialogs, korean } from "./dialogs"
@@ -80,6 +79,8 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   nativeTheme.on("updated", updateFrame)
   win.once("closed", () => nativeTheme.removeListener("updated", updateFrame))
   let pending = 0
+  let reads = 0
+  let drained: ((clean: boolean) => void) | undefined
   let freezing = false
   let reserved = false
   let restart = false
@@ -164,20 +165,23 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
     (channel) => {
       if (
         reserved ||
-        (freezing && channel !== chatApi.flushed.channel && channel !== sessionApi.draft.channel) ||
+        ((freezing || closing) &&
+          channel !== chatApi.flushed.channel &&
+          channel !== sessionApi.draft.channel) ||
         (checking && channel !== appApi.snapshot.channel)
       )
         throw new DesktopError("busy")
-      if (
-        (channel === filesApi.read.channel &&
-          (runtime.active || closing || win.getChildWindows().length > 0)) ||
-        (channel === runtimeApi.install.channel && terminals?.locked) ||
-        (channel === terminalApi.open.channel && (runtime.active || closing))
-      )
-        throw new DesktopError("busy")
+      const read =
+        channel === usageApi.live.channel ||
+        channel === usageApi.report.channel ||
+        channel === sessionApi.history.channel ||
+        channel === chatApi.view.channel
       pending++
+      if (read) reads++
+      else drained?.(false)
       return () => {
-        pending--
+        if (read) reads--
+        if (--pending === 0) drained?.(true)
       }
     },
   )
@@ -214,45 +218,110 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
     if (patch.theme) updateFrame()
     return preferences.current
   })
-  win.on("close", (event) => {
-    if (freezing || (reserved && !restart)) {
-      event.preventDefault()
-      return
+  if (!checking) {
+    const tray = background(win, ko, boot?.mainWindow)
+    function warn(reason: QuitBlocked) {
+      if (
+        win.isDestroyed() ||
+        (reserved && restart) ||
+        win.webContents.isDestroyed() ||
+        win.webContents.mainFrame.url !== url
+      )
+        return
+      tray.reveal()
+      win.webContents.send("app:quit-blocked", reason)
     }
-    if (checking || (reserved && restart)) return
-    if (
-      !approved &&
-      (runtime.idle || runtime.pids.length || sessions?.needsFlush || terminals?.active)
-    ) {
+    win.on("close", (event) => {
+      if (event.defaultPrevented) return
+      if (approved || (reserved && restart)) {
+        tray.unmark()
+        return
+      }
       event.preventDefault()
-      if (closing) return
+      if (!closing && !reserved && !freezing) tray.hide()
+    })
+    const beforeQuit = (event: Electron.Event) => {
+      if (approved || (reserved && restart) || win.isDestroyed()) return
+      event.preventDefault()
+      if (closing || reserved || freezing) return
+      tray.reveal()
+      if (win.getChildWindows().length) return
       closing = true
-      void (async () => {
-        try {
-          await runtime.idle
-          await runtime.exclusive(async () => {
-            if (sessions) await sessions.beforeClose(terminals && (() => terminals.shutdown()))
-            else await runtime.release()
-          })
-          if (!win.isDestroyed() && !runtime.pids.length) {
-            approved = true
-            win.close()
-          }
-        } catch (error) {
-          if (!(error instanceof DesktopError && error.code === "cancelled"))
-            diagnostics.record("disconnected", "chat")
-        } finally {
-          closing = false
-        }
-      })()
-      return
+      void quit()
     }
-    const { settings, revision, readOnly } = preferences.current
-    if (!readOnly)
-      preferences.update(revision, {
-        layout: { ...settings.layout, bounds: win.getNormalBounds() },
-      })
-  })
+    async function quit() {
+      let resume: (() => void) | undefined
+      let warning: QuitBlocked | undefined
+      try {
+        // A completed turn can still be fetching its history and usage counters.
+        if (pending && pending === reads) {
+          const done = Promise.withResolvers<boolean>()
+          drained = done.resolve
+          const timer = setTimeout(done.resolve, 10_000, false)
+          try {
+            if (!(await done.promise)) throw new DesktopError("busy")
+          } finally {
+            clearTimeout(timer)
+            drained = undefined
+          }
+        }
+        await runtime.idle
+        if (
+          pending ||
+          runtime.active ||
+          reserved ||
+          freezing ||
+          win.isDestroyed() ||
+          win.getChildWindows().length
+        )
+          throw new DesktopError("busy")
+        resume = await runtime.exclusive(async () => {
+          if (sessions) return sessions.beforeClose()
+          await runtime.release()
+        })
+        if (runtime.pids.length || pending) throw new DesktopError("busy")
+        const { settings, revision, readOnly } = preferences.current
+        if (
+          !readOnly &&
+          preferences.update(revision, {
+            layout: { ...settings.layout, bounds: win.getNormalBounds() },
+          })
+        ) {
+          warning = "save"
+          diagnostics.record("io", "settings")
+          return
+        }
+        approved = true
+        app.quit()
+      } catch (error) {
+        if (!(error instanceof DesktopError && error.code === "cancelled")) {
+          warning = "busy"
+          diagnostics.record("disconnected", "chat")
+        }
+      } finally {
+        if (!approved) resume?.()
+        closing = false
+        if (warning) warn(warning)
+      }
+    }
+    app.on("before-quit", beforeQuit)
+    win.once("closed", () => app.off("before-quit", beforeQuit))
+    win.on("query-session-end", (event) => {
+      if (approved || (reserved && restart)) return
+      if (
+        !closing &&
+        !freezing &&
+        !reserved &&
+        !pending &&
+        !sessions?.needsFlush &&
+        !runtime.active &&
+        !runtime.pids.length
+      )
+        return
+      event.preventDefault()
+      warn("system")
+    })
+  }
   session.defaultSession.setPermissionCheckHandler(() => false)
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) =>
     callback(false),
@@ -262,11 +331,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   win.webContents.on("will-navigate", (event) => event.preventDefault())
   win.webContents.on("will-frame-navigate", (event) => event.preventDefault())
   win.webContents.on("will-attach-webview", (event) => event.preventDefault())
-  app.on("second-instance", () => {
-    if (win.isMinimized()) win.restore()
-    win.show()
-    win.focus()
-  })
+
   if (boot) {
     const painted = (event: Electron.IpcMainEvent) => {
       if (

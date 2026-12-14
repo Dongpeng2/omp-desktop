@@ -5,9 +5,7 @@ import { expect, test } from "./chat-fixture"
 import { expectedRuntime } from "./environment"
 
 async function quit(app: ElectronApplication) {
-  await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0]?.close()
-  })
+  await app.evaluate(({ app }) => app.quit())
   return prompt(app, "작업을 중단하고 종료할까요?")
 }
 
@@ -37,7 +35,15 @@ for (const crash of [true, false]) {
         chat.chunk(0, "취소 전 델타")
         const log = page.getByRole("region", { name: "대화 이력" })
         await expect(log).toContainText("취소 전 델타")
+        const main = await app.browserWindow(page)
+        await main.evaluate((win) => win.close())
+        await expect.poll(() => main.evaluate((win) => win.isVisible())).toBe(false)
+        chat.chunk(0, "숨긴 뒤 델타")
         await answer(await quit(app), "중단 후 종료", false)
+        await expect(log).toContainText("숨긴 뒤 델타")
+        await expect
+          .poll(() => main.evaluate((win) => win.isEnabled() && win.isVisible()))
+          .toBe(true)
         chat.chunk(0, "취소 후 델타")
         await expect(log).toContainText("취소 후 델타")
         for (const action of ["추가 지시", "후속 요청"]) {
@@ -92,7 +98,11 @@ for (const crash of [true, false]) {
       ).toBe(true)
       chat.finish(1, "복구 후 답변")
       await expect(current.getByRole("region", { name: "대화 이력" })).toContainText("복구 후 답변")
+      await expect(current.getByRole("status").filter({ hasText: "완료" })).toBeVisible()
       expect(chat.calls).toHaveLength(2)
+      const shutdown = reopened.waitForEvent("close")
+      await reopened.evaluate(({ app }) => app.quit())
+      await shutdown
     },
   )
 }
