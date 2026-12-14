@@ -195,6 +195,7 @@ export async function bundle(options) {
     const protection = join(staged, "resources/protection")
     await mkdir(protection)
     await writeFile(join(protection, "mutation.exe"), await readFile(helper), { flag: "wx" })
+    await terminalPayload(directory, join(staged, "resources"))
     const result = join(output, "win-unpacked")
     await rename(staged, result)
     return result

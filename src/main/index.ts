@@ -190,6 +190,8 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   )
   const runtime = new Runtime(win, db, shared, ko, updates.omp)
   const projects = db ? new Projects(db) : undefined
+  const terminals = db && projects ? new Terminals(win, db, projects, ko) : undefined
+  terminals?.bind(handle)
   const sessions =
     db && projects ? new Sessions(win, db, projects, runtime, ko, userData) : undefined
   runtime.bind(handle, sessions)

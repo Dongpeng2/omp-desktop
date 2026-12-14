@@ -41,7 +41,10 @@ test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, 
   const { build } = await import("vite")
   const { resolveConfig } = await import("electron-vite")
   const index = join(options.testRoot, "index.ts")
-  await writeFile(index, "export const sha256 = __TERMINAL_JOB_SHA256__")
+  await writeFile(
+    index,
+    "export const sha256 = __TERMINAL_JOB_SHA256__, mutationHash = __MUTATION_SHA256__",
+  )
   const { config } = await resolveConfig(
     {
       envFile: false,
@@ -53,14 +56,11 @@ test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, 
   )
   await build(config.main)
   const worker = await readFile(join(directory, "main/pty.js"))
-  const { sha256 } = createRequire(import.meta.url)(join(directory, "main/index.js"))
+  const { sha256, mutationHash } = createRequire(import.meta.url)(join(directory, "main/index.js"))
   assert.equal(hash(await readFile(join(directory, "main/terminal/terminal-job.exe"))), sha256)
   await writeFile(join(directory, "main/index.js.map"), "private source map")
   const protection = join(directory, "main/protection")
-  const { stdout: mutationHash } = await promisify(execFile)(process.execPath, [
-    join(import.meta.dirname, "../build-mutation.mjs"),
-    protection,
-  ])
+  assert.equal(hash(await readFile(join(protection, "mutation.exe"))), mutationHash)
   await writeFile(join(protection, "unexpected.config"), "do not ship")
   await writeFile(join(directory, ".env"), "not app data")
   await mkdir(join(directory, "node_modules"))
@@ -75,19 +75,20 @@ test("R17-AC1 지정한 앱 파일만 검증된 ASAR에서 읽는다", windows, 
     target: "Portable",
   })
   assert.equal(result, join(output, "win-unpacked"))
-  assert.deepEqual((await readdir(join(result, "resources"))).sort(), [
+  const resources = join(result, "resources")
+  assert.deepEqual((await readdir(resources)).sort(), [
     "app.asar",
     "owner.node",
     "protection",
+    "pty",
+    "terminal",
   ])
+  assert.equal(hash(await readFile(join(resources, "terminal/terminal-job.exe"))), sha256)
+  const pty = createRequire(import.meta.url)(join(resources, "pty/lib/index.js"))
+  assert.equal(typeof pty.spawn, "function")
   const published = join(result, "resources/protection")
   assert.deepEqual(await readdir(published), ["mutation.exe"])
-  assert.equal(
-    createHash("sha256")
-      .update(await readFile(join(published, "mutation.exe")))
-      .digest("hex"),
-    mutationHash,
-  )
+  assert.equal(hash(await readFile(join(published, "mutation.exe"))), mutationHash)
   const asar = dependency("@electron/asar")
   const archive = join(result, "resources/app.asar")
   const files = asar.listPackage(archive).map((name) => name.replaceAll("\\", "/"))
