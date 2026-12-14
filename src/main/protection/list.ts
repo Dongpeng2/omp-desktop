@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import type { RecoveryList } from "../../shared/recovery"
 import { DesktopError } from "../ipc"
-import { inspectInterruption, type Observation } from "./interrupted"
+import { inspectInterruption, type Observation, recordedPath } from "./interrupted"
 import { separate } from "./objects"
 import { assertOwner, type Expected, manifest, type OwnerContext, readRef } from "./records"
 
@@ -44,13 +44,28 @@ export async function recoveryList(ctx: OwnerContext): Promise<{
     if (ctx.repository) separate(ctx.repository, ctx.objects.directory)
     const pending = new Map<string, Observation>()
     const interruptions: RecoveryList["interruptions"] = []
-    const unresolved = ctx.db.prepare(`SELECT id,state,createdAt FROM mutations
-      WHERE ($session IS NULL OR (sessionId=$session AND workspaceId=$workspace)) AND rootIdentity=$root
+    const unresolved = ctx.db.prepare(`SELECT id,state,createdAt,rootIdentity=$root AND
+      ($session IS NULL OR (sessionId=$session AND workspaceId=$workspace)) AS visible FROM mutations
+      WHERE (rootIdentity=$root OR ($session IS NOT NULL AND workspaceId=$workspace))
         AND state NOT IN ('completed','cancelled')
       ORDER BY createdAt DESC,id`)
     const open = unresolved.all(scope)
+    let workspaceBlocked = false
     for (const row of open) {
-      const seen = await inspectInterruption(ctx, id.parse(row.id))
+      if (!row.visible) {
+        workspaceBlocked = true
+        continue
+      }
+      const key = id.parse(row.id)
+      let seen: Observation
+      try {
+        seen = await inspectInterruption(ctx, key)
+      } catch (error) {
+        if (!(error instanceof DesktopError)) throw error
+        checkAccess()
+        interruptions.push({ id: key, path: recordedPath(ctx, key), state: "unavailable" })
+        continue
+      }
       checkAccess()
       pending.set(seen.id, seen)
       interruptions.push({
@@ -121,7 +136,10 @@ export async function recoveryList(ctx: OwnerContext): Promise<{
       ((open.length || rows.length) && !isDeepStrictEqual(open, unresolved.all(scope)))
     )
       throw new DesktopError("stale")
-    return { view: { items, interruptions }, pending }
+    return {
+      view: { items, interruptions, ...(workspaceBlocked && { workspaceBlocked: true as const }) },
+      pending,
+    }
   } catch (error) {
     if (error instanceof DesktopError) throw error
     if (error instanceof z.ZodError) throw new DesktopError("invalid")

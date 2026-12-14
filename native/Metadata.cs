@@ -27,13 +27,19 @@ static partial class Mutation
     static byte[] Permissions(FileStream file)
     {
         var bytes = file.GetAccessControl().GetSecurityDescriptorBinaryForm();
+        InheritedAcl(bytes);
+        return bytes;
+    }
+
+    static RawAcl InheritedAcl(byte[] bytes)
+    {
         var security = new RawSecurityDescriptor(bytes, 0);
         var acl = security.DiscretionaryAcl;
         using (var identity = WindowsIdentity.GetCurrent())
             Require(security.Owner == identity.Owner && security.Group != null, "unsupported");
         Require(acl != null && acl.Count > 0 && (security.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0, "unsupported");
         foreach (GenericAce ace in acl) Require(ace.IsInherited, "unsupported");
-        return bytes;
+        return acl;
     }
 
     static void PlainData(SafeFileHandle file)

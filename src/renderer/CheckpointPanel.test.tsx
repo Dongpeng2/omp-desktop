@@ -39,6 +39,14 @@ function setup(data: RecoveryList = { items: [source], interruptions: [] }) {
   return checkpoint
 }
 
+test("R10-AC3 다른 작업의 미결 경로를 드러내지 않고 작업 위치 복구로 안내한다", async () => {
+  setup({ items: [source], interruptions: [], workspaceBlocked: true })
+  render(<CheckpointPanel ko link={link} />)
+  const point = await screen.findByRole("button", { name: /체크포인트.*파일 2개/ })
+  expect(point.matches(":disabled")).toBe(true)
+  expect(screen.getByText(/작업 위치 복구에서 먼저/)).toBeTruthy()
+})
+
 test("R10-AC1 현재 작업의 중단 시각과 파일 수를 구분하고 새로 고치면 실제 빈 목록을 보인다", async () => {
   const api = setup()
   render(<CheckpointPanel ko link={link} />)

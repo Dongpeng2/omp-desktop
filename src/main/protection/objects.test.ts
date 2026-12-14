@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, onTestFinished, test } from "vitest"
 import { inspectRoot } from "../paths"
+import { objectHelper } from "./object-helper.fixture"
 import { Objects, safeFile, scan } from "./objects"
 
 function fixture() {
@@ -24,7 +26,13 @@ function fixture() {
   const work = join(base, "작업")
   mkdirSync(userData)
   mkdirSync(work)
-  return { base, userData, work, root: inspectRoot(work), objects: new Objects(userData) }
+  return {
+    base,
+    userData,
+    work,
+    root: inspectRoot(work),
+    objects: new Objects(userData, objectHelper),
+  }
 }
 
 test("R10-AC1 동일한 원본은 덮어쓰지 않고 재시작 후에도 해시로 검증해 읽는다", async () => {
@@ -34,7 +42,7 @@ test("R10-AC1 동일한 원본은 덮어쓰지 않고 재시작 후에도 해시
   expect(hash).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
   const path = join(userData, "checkpoint-objects", hash)
   const first = lstatSync(path, { bigint: true })
-  const reopened = new Objects(userData)
+  const reopened = new Objects(userData, objectHelper)
   expect(await reopened.put(bytes)).toBe(hash)
   expect(await reopened.get(hash)).toEqual(bytes)
   expect(lstatSync(path, { bigint: true })).toMatchObject({
@@ -58,7 +66,22 @@ test("R10-AC1 같은 객체 폴더가 교체된 사용자 데이터 아래로 �
   await expect(objects.put(bytes)).rejects.toThrow("conflict")
   const alias = join(base, "alias")
   symlinkSync(userData, alias, "junction")
-  expect(() => new Objects(alias)).toThrow()
+  expect(() => new Objects(alias, objectHelper)).toThrow()
+})
+
+test("R10·R17 보호 중 내용이 바뀌어도 확정 폴더에는 불완전한 파일이나 별칭이 남지 않는다", async () => {
+  const { objects, userData } = fixture()
+  const bytes = Buffer.from("original")
+  const interrupted = objects.put(bytes)
+  bytes.fill(0)
+  await expect(interrupted).rejects.toThrow("conflict")
+  expect(readdirSync(objects.directory)).toEqual([])
+  const reopened = new Objects(userData, objectHelper)
+  const [a, b] = await Promise.all([objects.put(bytes), reopened.put(bytes)])
+  expect(a).toBe(b)
+  expect(readdirSync(reopened.directory)).toEqual([a])
+  expect(lstatSync(join(reopened.directory, a)).nlink).toBe(1)
+  expect(await reopened.get(a)).toEqual(bytes)
 })
 
 test("R10-AC1 게시 도중 선점된 이름을 덮지 않고 손상·별칭 원본을 거절한다", async () => {

@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
-// One parent, one journal entry. Only ASCII status tokens ever leave this process.
+// One parent, one protocol. Only ASCII status tokens ever leave this process.
 static partial class Mutation
 {
     sealed class Failure : Exception
@@ -160,6 +160,18 @@ static partial class Mutation
     static void Run()
     {
         string[] request = Line(180000).Split(' ');
+        if (request[0] == "P1")
+        {
+            for (;;)
+            {
+                PublishObject(request);
+                Barrier();
+                Send("OK");
+                string line = Line(180000);
+                if (line == "QUIT") { Barrier(); return; }
+                request = line.Split(' ');
+            }
+        }
         Guid intent;
         long count;
         Require(request.Length == 11 && request[0] == "M1", "invalid");

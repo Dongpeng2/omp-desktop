@@ -17,12 +17,12 @@ import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { Projects } from "../projects"
 import { captureIndex } from "./git-index"
+import { objectHelper as helper } from "./object-helper.fixture"
 import { Objects, scan } from "./objects"
 import { type Context, type Manifest, saveRef, type Write } from "./records"
 import { publish } from "./writer"
 
 let suite: string
-let helper: Context["helper"]
 
 function setup() {
   const dir = mkdtempSync(join(suite, "case-"))
@@ -37,7 +37,7 @@ function setup() {
   const sessionId = randomUUID()
   db.prepare("INSERT INTO sessions VALUES (?,?)").run(sessionId, workspaceId)
   const root = inspectRoot(cwd)
-  const objects = new Objects(data)
+  const objects = new Objects(data, helper)
   let permitted = true
   const ctx: Context = {
     db,
@@ -123,12 +123,6 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
   () => {
     beforeAll(() => {
       suite = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-writer-")))
-      const bin = join(suite, "도우미")
-      const sha256 = execFileSync(process.execPath, ["scripts/build-mutation.mjs", bin], {
-        encoding: "utf8",
-        windowsHide: true,
-      }).trim()
-      helper = { path: join(bin, "mutation.exe"), sha256 }
     })
     afterAll(() => rmSync(suite, { recursive: true, force: true }))
 

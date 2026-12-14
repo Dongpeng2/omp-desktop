@@ -1,8 +1,15 @@
-import { execFileSync } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
@@ -10,13 +17,13 @@ import { inspectRoot } from "../paths"
 import { history } from "./history"
 import { acknowledge } from "./interrupted"
 import { recoveryList } from "./list"
+import { objectHelper as helper } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import type { Context, OwnerContext, Write } from "./records"
 import { checkpoint, finishCheckpoint } from "./snapshot"
 import { publish } from "./writer"
 
 let suite: string
-let helper: Context["helper"]
 
 function setup() {
   const base = mkdtempSync(join(suite, "case-"))
@@ -38,7 +45,7 @@ function setup() {
     db,
     root,
     repository: undefined,
-    objects: new Objects(data),
+    objects: new Objects(data, helper),
     helper,
     projectId: "p",
     workspaceId: "w",
@@ -77,7 +84,7 @@ function setup() {
       {
         actor,
         relativePath,
-        parentIdentity: root.identity,
+        parentIdentity: inspectRoot(dirname(join(work, relativePath))).identity,
         before: await owner.objects.capture(root, relativePath),
         after,
         index: { git: false },
@@ -92,12 +99,6 @@ function setup() {
 describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · 복구 목록", () => {
   beforeAll(() => {
     suite = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-list-")))
-    const bin = join(suite, "bin")
-    const sha256 = execFileSync(process.execPath, ["scripts/build-mutation.mjs", bin], {
-      encoding: "utf8",
-      windowsHide: true,
-    }).trim()
-    helper = { path: join(bin, "mutation.exe"), sha256 }
   })
   afterAll(() => rmSync(suite, { recursive: true, force: true }))
 
@@ -219,6 +220,48 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     })
     expect((await recoveryList(ctx)).view.items).toEqual([checkpoint])
     expect(readFileSync(join(work, path), "utf8")).toBe("changed")
+  })
+
+  test("다른 작업의 경로는 세션에 노출하지 않고 옮겨진 상위 폴더만 잠근다", async () => {
+    const { ctx, work, db, write } = setup()
+    const w = { ...ctx, sessionId: null }
+    mkdirSync(join(work, "folder"))
+    const ids: string[] = []
+    for (const file of ["folder/note.txt", "other"]) {
+      writeFileSync(join(work, file), "old")
+      ids.push(
+        await write(
+          file,
+          Buffer.from("new"),
+          { kind: "editor-save", draftId: randomUUID(), revision: 1 },
+          w,
+        ),
+      )
+    }
+    db.exec("UPDATE mutations SET state='published',observedRef=NULL")
+    renameSync(join(work, "folder"), join(work, "elsewhere"))
+    const session = await recoveryList(ctx)
+    expect(session.view.interruptions).toEqual([])
+    expect(session.view.workspaceBlocked).toBe(true)
+    expect(session.pending.size).toBe(0)
+    const all = await recoveryList(w)
+    expect(all.view.interruptions).toContainEqual({
+      id: ids[0],
+      path: "folder/note.txt",
+      state: "unavailable",
+    })
+    expect([...all.pending.keys()]).toEqual([ids[1]])
+    const available = all.pending.get(ids[1] ?? "")
+    if (!available) throw Error("missing receipt")
+    await acknowledge(w, available)
+    expect(readFileSync(join(work, "elsewhere/note.txt"), "utf8")).toBe("new")
+    expect((await recoveryList(w)).view.interruptions).toEqual([
+      { id: ids[0], path: "folder/note.txt", state: "unavailable" },
+    ])
+    renameSync(join(work, "elsewhere"), join(work, "folder"))
+    expect((await recoveryList(w)).view.interruptions).toMatchObject([
+      { id: ids[0], state: "after" },
+    ])
   })
 
   test("중단 원장은 실제 파일·잔여물과 대조하고 마지막 관찰을 확인 전까지 보존한다", async () => {

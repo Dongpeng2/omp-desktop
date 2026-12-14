@@ -25,7 +25,7 @@ export type Mutation = {
   next: { sha256: string; bytes: Buffer } | null
 }
 export type Phase = "ready" | "prepared" | "detached" | "published"
-type Helper = { path: string; sha256: string }
+export type Helper = { path: string; sha256: string }
 const timeoutMs = 30_000
 
 function checkLocation(path: string, targetParent: string) {
@@ -179,22 +179,50 @@ function command(m: Mutation) {
   return `${line}\n`
 }
 
+export function startHelper(helper: Helper, parentIdentity: string) {
+  const drive = process.env.SystemDrive
+  const windows = `${drive}\\Windows`
+  if (
+    process.platform !== "win32" ||
+    process.arch !== "x64" ||
+    !drive ||
+    !/^[A-Z]:$/i.test(drive) ||
+    process.env.SystemRoot?.toLowerCase() !== windows.toLowerCase()
+  )
+    throw new DesktopError("unsupported")
+  const { path, sha256 } = helper
+  const verifyStarted = verify({ path, sha256 }, parentIdentity)
+  const child = spawn(path, [], {
+    cwd: dirname(path),
+    stdio: "pipe",
+    windowsHide: true,
+    shell: false,
+    detached: false,
+    // Windows libuv는 생략한 필수 환경 변수를 부모에서 복원한다.
+    env: {
+      SystemRoot: windows,
+      WINDIR: windows,
+      SYSTEMDRIVE: drive,
+      PATH: `${windows}\\System32`,
+      HOMEDRIVE: "",
+      HOMEPATH: "",
+      LOGONSERVER: "",
+      TEMP: "",
+      USERDOMAIN: "",
+      USERNAME: "",
+      USERPROFILE: "",
+      NODE_V8_COVERAGE: "",
+    },
+  })
+  return { child, verifyStarted }
+}
+
 export async function mutate(
   helper: Helper,
   input: Mutation,
   advance: (step: Phase, identity?: string) => Promise<void>,
 ): Promise<void> {
   try {
-    const drive = process.env.SystemDrive
-    const windows = `${drive}\\Windows`
-    if (
-      process.platform !== "win32" ||
-      process.arch !== "x64" ||
-      !drive ||
-      !/^[A-Z]:$/i.test(drive) ||
-      process.env.SystemRoot?.toLowerCase() !== windows.toLowerCase()
-    )
-      throw new DesktopError("unsupported")
     const request = command(input)
     const phases: Phase[] =
       input.kind === "write"
@@ -204,30 +232,7 @@ export async function mutate(
     const digest = input.next?.sha256
     const previousId = input.previous?.identity
     const { rootIdentity, parentIdentity } = input
-    const { path, sha256 } = helper
-    const verifyStarted = verify({ path, sha256 }, parentIdentity)
-    const child = spawn(path, [], {
-      cwd: dirname(path),
-      stdio: "pipe",
-      windowsHide: true,
-      shell: false,
-      detached: false,
-      // Windows libuv는 생략한 필수 환경 변수를 부모에서 복원한다.
-      env: {
-        SystemRoot: windows,
-        WINDIR: windows,
-        SYSTEMDRIVE: drive,
-        PATH: `${windows}\\System32`,
-        HOMEDRIVE: "",
-        HOMEPATH: "",
-        LOGONSERVER: "",
-        TEMP: "",
-        USERDOMAIN: "",
-        USERNAME: "",
-        USERPROFILE: "",
-        NODE_V8_COVERAGE: "",
-      },
-    })
+    const { child, verifyStarted } = startHelper(helper, parentIdentity)
     const closed = Promise.withResolvers<number | null>()
     let failure: DesktopError | undefined
     let line = ""

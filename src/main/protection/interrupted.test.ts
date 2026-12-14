@@ -22,6 +22,7 @@ import { inspectRoot } from "../paths"
 import { captureIndex } from "./git-index"
 import { acknowledge, inspectInterruption, reattach } from "./interrupted"
 import { mutate, type Phase } from "./mutation"
+import { objectHelper as helper } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { type Context, readRef, saveRef } from "./records"
 import { checkpoint, finishCheckpoint } from "./snapshot"
@@ -31,7 +32,6 @@ const original = Buffer.from("원본\r\n")
 const changed = Buffer.from([0, 13, 10, 255])
 const relativePath = "하위/한글-e\u0301.txt"
 let base: string
-let helper: Context["helper"]
 
 function setup() {
   const directory = mkdtempSync(join(base, "격리-"))
@@ -56,7 +56,7 @@ function setup() {
     root,
     helper,
     repository: undefined,
-    objects: new Objects(data),
+    objects: new Objects(data, helper),
     sessionId: "s",
     workspaceId: "w",
     projectId: "p",
@@ -221,13 +221,6 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
   () => {
     beforeAll(() => {
       base = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-gap-")))
-      const bin = join(base, "도우미")
-      const sha256 = execFileSync(process.execPath, ["scripts/build-mutation.mjs", bin], {
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 15_000,
-      })
-      helper = { path: join(bin, "mutation.exe"), sha256 }
     })
     afterAll(() => rmSync(base, { recursive: true, force: true }))
 

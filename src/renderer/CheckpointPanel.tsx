@@ -33,7 +33,13 @@ const reasons = {
   special: ["특수 파일", "Special file"],
 } as const
 
-function Versions({ ko, file }: { ko: boolean; file: Change | Interrupted }) {
+function Versions({
+  ko,
+  file,
+}: {
+  ko: boolean
+  file: Change | Exclude<Interrupted, { state: "unavailable" }>
+}) {
   const [expanded, setExpanded] = useState(false)
   const interrupted = "expected" in file
   const versions = [
@@ -294,6 +300,19 @@ function Interruptions({
         {ko ? "중단된 작업을 먼저 확인하세요." : "Review interrupted operations first."}
       </p>
       {items.map((item) => {
+        if (item.state === "unavailable")
+          return (
+            <article key={item.id}>
+              <header className="actions">
+                <bdi>{item.path}</bdi>
+              </header>
+              <p className="checkpoint-warning">
+                {ko
+                  ? "파일을 확인할 수 없습니다. 원래 경로와 접근 권한을 확인한 뒤 새로 고치세요."
+                  : "Cannot check this file. Check the original path and access, then refresh."}
+              </p>
+            </article>
+          )
         const detached = item.state === "detached"
         const action = detached
           ? ko
@@ -564,6 +583,13 @@ function Recovery({ ko, link }: Props) {
       )}
       {view && "interruptions" in view && (
         <div className="checkpoint-scroll">
+          {"items" in view && view.workspaceBlocked && (
+            <p className="checkpoint-warning">
+              {ko
+                ? "다른 작업이 중단됐습니다. 작업 위치 복구에서 먼저 확인하세요."
+                : "Another operation was interrupted. Open Workspace recovery to review it first."}
+            </p>
+          )}
           <Interruptions
             ko={ko}
             items={view.interruptions}
@@ -584,7 +610,7 @@ function Recovery({ ko, link }: Props) {
                 type="button"
                 className="checkpoint-source"
                 ref={query.returnTo === item.id ? focusOnEntry : undefined}
-                disabled={view.interruptions.length > 0}
+                disabled={view.workspaceBlocked || view.interruptions.length > 0}
                 key={item.id}
                 onClick={() => load({ source: item })}
               >

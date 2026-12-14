@@ -75,8 +75,9 @@ async function stagedEdit(home: string, work: string, path: string, body: string
       throw Error("selection")
     const { projectId, sessionId, workspaceId } = row
     const root = inspectRoot(work)
-    const objects = new Objects(home)
     const helperPath = resolve("out/main/protection/mutation.exe")
+    const helper = { path: helperPath, sha256: hash("sha256", await readFile(helperPath)) }
+    const objects = new Objects(home, helper)
     const ctx = {
       projectId,
       sessionId,
@@ -86,7 +87,7 @@ async function stagedEdit(home: string, work: string, path: string, body: string
       repository: root,
       objects,
       db,
-      helper: { path: helperPath, sha256: hash("sha256", await readFile(helperPath)) },
+      helper,
       assertAccess() {
         if (
           !db

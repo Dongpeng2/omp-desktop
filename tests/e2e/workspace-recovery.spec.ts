@@ -1,7 +1,7 @@
 import { hash, randomUUID } from "node:crypto"
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { openDatabase } from "../../src/main/database"
 import { inspectRoot } from "../../src/main/paths"
 import { Objects } from "../../src/main/protection/objects"
@@ -20,9 +20,9 @@ async function interrupt(home: string, work: string, relativePath: string) {
     if (typeof row?.projectId !== "string" || typeof row.workspaceId !== "string")
       throw Error("project not found")
     const root = inspectRoot(work)
-    const objects = new Objects(home)
     const path = resolve("out/main/protection/mutation.exe")
     const helper = { path, sha256: hash("sha256", await readFile(path)) }
+    const objects = new Objects(home, helper)
     db.exec(`CREATE TEMP TRIGGER lose_receipt BEFORE UPDATE OF state ON mutations
   WHEN new.state='completed' BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END`)
     await expect(
@@ -45,7 +45,7 @@ async function interrupt(home: string, work: string, relativePath: string) {
           {
             actor: { kind: "editor-save", draftId: randomUUID(), revision: 1 },
             relativePath,
-            parentIdentity: root.identity,
+            parentIdentity: inspectRoot(dirname(join(work, relativePath))).identity,
             before: await objects.capture(root, relativePath),
             after: Buffer.from("new"),
             index: { git: false },
@@ -69,7 +69,8 @@ test("R08·R10·R14 대화가 없어도 중단한 편집을 확인하고 승인�
   test.setTimeout(60000)
   const work = await mkdtemp(join(await realpath(tmpdir()), "desk-files-"))
   try {
-    const file = "편집 결과.txt"
+    const file = "folder/편집 결과.txt"
+    await mkdir(join(work, "folder"))
     await writeFile(join(work, file), "old")
     const first = await launch()
     const original = await first.firstWindow()
@@ -92,6 +93,20 @@ test("R08·R10·R14 대화가 없어도 중단한 편집을 확인하고 승인�
     await expect(panel).toContainText("적용됨")
     await page.screenshot({ path: info.outputPath("recovery-file.png") })
     const inspect = panel.getByRole("button", { name: `현재 상태 검토: ${file}` })
+    await rename(join(work, "folder"), join(work, "elsewhere"))
+    await app.evaluate(({ nativeTheme }) => {
+      nativeTheme.themeSource = "dark"
+    })
+    const refresh = panel.getByRole("button", { name: "새로 고침" })
+    await refresh.click()
+    await page.screenshot({ path: info.outputPath("recovery-missing.png") })
+    await expect(panel).toContainText("파일을 확인할 수 없습니다")
+    await expect(panel).toContainText(file)
+    await expect(inspect).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath("recovery-locked.png") })
+    await rename(join(work, "elsewhere"), join(work, "folder"))
+    await refresh.click()
+    await expect(inspect).toBeEnabled()
     await inspect.press("Enter")
     const approval = await prompt(app, "현재 파일 상태를 유지할까요?")
     await expect(field(approval, "대상")).toHaveText(file)
@@ -99,7 +114,6 @@ test("R08·R10·R14 대화가 없어도 중단한 편집을 확인하고 승인�
     await approval.screenshot({ path: info.outputPath("recovery-keep.png") })
     await answer(approval, "현재 상태 유지", false)
     await expect(inspect).toBeDisabled()
-    const refresh = panel.getByRole("button", { name: "새로 고침" })
     await refresh.press("Enter")
     await expect(inspect).toBeEnabled()
     await inspect.click()

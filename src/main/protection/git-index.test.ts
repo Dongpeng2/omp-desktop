@@ -18,6 +18,7 @@ import { join } from "node:path"
 import { expect, onTestFinished, test } from "vitest"
 import { inspectRoot } from "../paths"
 import { captureIndex } from "./git-index"
+import { objectHelper } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { indexRef } from "./types"
 
@@ -49,7 +50,7 @@ function setup() {
   const data = join(dir, "private")
   mkdirSync(cwd)
   mkdirSync(data)
-  return { dir, cwd, root: inspectRoot(cwd), objects: new Objects(data) }
+  return { dir, cwd, root: inspectRoot(cwd), objects: new Objects(data, objectHelper) }
 }
 
 test("R10-AC1 상위 저장소를 추론하지 않고 루트에 Git이 생기면 비Git 기준을 거절한다", async () => {
@@ -281,9 +282,9 @@ test("R10-AC3 보존 중 인덱스를 바꾸고 같은 바이트로 되돌려도
       return hash
     }
   }
-  await expect(captureIndex(root, root, new ConcurrentEdit(join(dir, "private")))).rejects.toThrow(
-    "conflict",
-  )
+  await expect(
+    captureIndex(root, root, new ConcurrentEdit(join(dir, "private"), objectHelper)),
+  ).rejects.toThrow("conflict")
   expect(readFileSync(path)).toEqual(before)
 })
 
@@ -313,7 +314,7 @@ test("R10-AC1 보호 저장소와 겹치는 Git 루트는 보호 쓰기 전 거�
   git(cwd, "init", "-q")
   const data = join(cwd, "profile")
   mkdirSync(data)
-  await expect(captureIndex(root, root, new Objects(data))).rejects.toThrow("denied")
+  await expect(captureIndex(root, root, new Objects(data, objectHelper))).rejects.toThrow("denied")
 })
 
 test("R10-AC1 빈 저장소라도 HEAD가 비정상 참조이면 보호하지 않는다", async () => {

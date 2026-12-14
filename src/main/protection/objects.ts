@@ -1,10 +1,12 @@
 import { isUtf8 } from "node:buffer"
 import { createHash, randomUUID } from "node:crypto"
-import { type BigIntStats, linkSync, lstatSync, mkdirSync, realpathSync, unlinkSync } from "node:fs"
+import { type BigIntStats, lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { type FileHandle, open, readdir } from "node:fs/promises"
 import { dirname, join, parse, sep } from "node:path"
 import { DesktopError } from "../ipc"
 import { inspectRoot, type Root } from "../paths"
+import type { Helper } from "./mutation"
+import { ObjectPublisher } from "./object-publisher"
 import type { FileRef, Tree } from "./types"
 
 function failure(error: unknown): never {
@@ -100,9 +102,9 @@ export async function safeFile(
   }
 }
 
-function regular(path: string, links = 1n) {
+function regular(path: string) {
   const stat = lstatSync(path, { bigint: true })
-  if (!stat.isFile() || stat.nlink !== links || realpathSync.native(path) !== path)
+  if (!stat.isFile() || stat.nlink !== 1n || realpathSync.native(path) !== path)
     throw new DesktopError("denied")
   return stat
 }
@@ -153,14 +155,31 @@ export function separate(root: Root, directory: string) {
 export class Objects {
   private readonly location: string
   private readonly custody: string[]
+  private readonly staging: string
+  private readonly stageIdentity: string
+  private readonly command: string
+  private readonly publisher: ObjectPublisher
 
-  constructor(userData: string) {
+  constructor(userData: string, helper: Helper) {
     try {
       this.custody = directoryChain(userData)
       this.location = join(userData, "checkpoint-objects")
       if (!lstatSync(this.location, { throwIfNoEntry: false }))
         mkdirSync(this.location, { mode: 0o700 })
-      this.custody.push(identity(lstatSync(this.location, { bigint: true })))
+      this.staging = join(userData, "checkpoint-staging")
+      if (!lstatSync(this.staging, { throwIfNoEntry: false }))
+        mkdirSync(this.staging, { mode: 0o700 })
+      this.stageIdentity = identity(lstatSync(this.staging, { bigint: true }))
+      const objectsId = identity(lstatSync(this.location, { bigint: true }))
+      this.command = [
+        "P1",
+        Buffer.from(userData).toString("base64"),
+        this.custody.join(","),
+        this.stageIdentity,
+        objectsId,
+      ].join(" ")
+      this.custody.push(objectsId)
+      this.publisher = new ObjectPublisher(helper, objectsId)
       this.guard()
     } catch (error) {
       failure(error)
@@ -179,6 +198,12 @@ export class Objects {
   private guard() {
     const ids = directoryChain(this.location)
     check(ids.length === this.custody.length && ids.every((id, i) => id === this.custody[i]))
+    const stage = lstatSync(this.staging, { bigint: true })
+    check(
+      stage.isDirectory() &&
+        identity(stage) === this.stageIdentity &&
+        realpathSync.native(this.staging) === this.staging,
+    )
   }
 
   private async verify(hash: string, load: boolean, published?: string) {
@@ -255,10 +280,13 @@ export class Objects {
     const dest = join(directory, hash)
     let published: string | undefined
     if (!lstatSync(dest, { throwIfNoEntry: false })) {
-      const temp = join(directory, `${randomUUID()}.tmp`)
+      const ticket = randomUUID()
+      const temp = join(this.staging, `${hash}.${ticket}.tmp`)
+      let createdId: string
       const file = await open(temp, "wx+", 0o600)
       try {
         const created = await file.stat({ bigint: true })
+        createdId = identity(created)
         this.guard()
         unchanged(created, regular(temp))
         await copy(file)
@@ -267,18 +295,12 @@ export class Objects {
         check(written.size === size && (await read(file, written)) === hash)
         this.guard()
         unchanged(written, regular(temp))
-        // link() is no-replace. Keep an uncertain temporary object rather than unlink a stranger.
-        linkSync(temp, dest)
-        check(
-          identity(regular(dest, 2n)) === identity(created) &&
-            identity(regular(temp, 2n)) === identity(created),
-        )
-        unlinkSync(temp)
-        published = identity(created)
-        check(identity(regular(dest)) === published)
       } finally {
         await file.close()
       }
+      // Interrupted copies stay isolated. Only the helper can publish, without a two-link interval.
+      const line = [this.command, ticket, hash, size, createdId].join(" ")
+      published = await this.publisher.publish(line, () => this.guard())
     }
     await this.verify(hash, false, published)
   }

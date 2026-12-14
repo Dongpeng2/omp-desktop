@@ -8,7 +8,7 @@ import { transaction } from "../database"
 import { DesktopError } from "../ipc"
 import { captureIndex } from "./git-index"
 import { mutate } from "./mutation"
-import { safeFile, separate } from "./objects"
+import { safeFile, separate, validateName } from "./objects"
 import {
   actor,
   assertOwner,
@@ -203,6 +203,13 @@ async function residue(path: string, identity: string | null, ref: Expected): Pr
 async function verifyBytes(ctx: OwnerContext, ref: Expected) {
   if (ref.exists && (await ctx.objects.get(ref.sha256)).length !== ref.size)
     throw new DesktopError("conflict")
+}
+
+// 파일을 관찰하지 못한 경우에도 현재 권한으로 확인한 원장의 상대 경로만 알린다.
+export function recordedPath(ctx: OwnerContext, id: string) {
+  const { relativePath } = pending(ctx, id)
+  for (const part of relativePath.split("/")) validateName(part)
+  return relativePath
 }
 
 export async function inspectInterruption(ctx: OwnerContext, id: string): Promise<Observation> {

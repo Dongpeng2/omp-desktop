@@ -18,6 +18,7 @@ import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { gitCommand } from "../worktrees"
+import { objectHelper } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { type Context, readRef, saveRef } from "./records"
 import { checkpoint, finishCheckpoint, loadCheckpoint } from "./snapshot"
@@ -45,12 +46,12 @@ function setup() {
     db,
     root,
     repository: undefined,
-    objects: new Objects(data),
+    objects: new Objects(data, objectHelper),
     projectId: "p",
     workspaceId: "w",
     sessionId: "s",
     generation: "initial",
-    helper: { path: "", sha256: "" },
+    helper: objectHelper,
     assertAccess() {},
   }
   return { ctx, cwd, db, data }

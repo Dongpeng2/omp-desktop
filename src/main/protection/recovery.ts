@@ -122,7 +122,12 @@ export class Recovery {
     const unselected = new Set(view.changes.map((c) => c.path))
     for (const path of applied) unselected.delete(path)
     for (const path of view.conflicts) unselected.delete(path)
-    return { applied, skipped: [...unselected], conflicts: view.conflicts }
+    const done = new Set(applied)
+    return {
+      applied,
+      skipped: [...unselected],
+      conflicts: view.conflicts.filter((path) => !done.has(path)),
+    }
   }
   async acknowledge(ctx: OwnerContext, id: string) {
     const saved = this.take(ctx)

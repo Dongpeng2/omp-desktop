@@ -10,6 +10,7 @@ import { inspectRoot } from "../paths"
 import { gitCommand } from "../worktrees"
 import { compareBlocks, restoreBlocks } from "./blocks"
 import { history } from "./history"
+import { objectHelper as helper } from "./object-helper.fixture"
 import { Objects, safeFile } from "./objects"
 import { type Context, saveRef, type Write } from "./records"
 import { Recovery } from "./recovery"
@@ -17,7 +18,6 @@ import { checkpoint, finishCheckpoint } from "./snapshot"
 import { publish } from "./writer"
 
 let suite: string
-let helper: Context["helper"]
 
 function setup() {
   const base = mkdtempSync(join(suite, "case-"))
@@ -40,7 +40,7 @@ function setup() {
     db,
     root,
     repository: undefined,
-    objects: new Objects(data),
+    objects: new Objects(data, helper),
     helper,
     projectId: "p",
     workspaceId: "w",
@@ -87,12 +87,6 @@ function setup() {
 describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · 복원 근거", () => {
   beforeAll(() => {
     suite = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-history-")))
-    const bin = join(suite, "도우미")
-    const sha256 = execFileSync(process.execPath, ["scripts/build-mutation.mjs", bin], {
-      encoding: "utf8",
-      windowsHide: true,
-    }).trim()
-    helper = { path: join(bin, "mutation.exe"), sha256 }
   })
   afterAll(() => rmSync(suite, { recursive: true, force: true }))
 
@@ -246,6 +240,23 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
         eligible.map((b) => b.id),
       )?.toString(),
     ).toBe("외부1\nsep1\ntwo\nsep2\n외부3\nsep3\nfour\nsep4\n외부5")
+    const recovery = new Recovery(
+      async (content) => {
+        expect(content.destructive).toBe(true)
+      },
+      () => true,
+    )
+    const preview = await recovery.preview(ctx, id)
+    const selected = preview.changes.flatMap((c) => c.blocks.flatMap((b) => (b.id ? [b.id] : [])))
+    expect(preview.conflicts).toEqual(["edit"])
+    expect(await recovery.restore(ctx, preview.previewId, selected)).toEqual({
+      applied: ["edit"],
+      skipped: [],
+      conflicts: [],
+    })
+    expect(readFileSync(path, "utf8")).toBe(
+      "외부1\nsep1\ntwo\nsep2\n외부3\nsep3\nfour\nsep4\n외부5",
+    )
   })
 
   test("빈 파일 생성·삭제를 구별하고 원래대로 돌아온 경로는 보호한다", async () => {

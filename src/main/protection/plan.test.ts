@@ -20,6 +20,7 @@ import { inspectRoot } from "../paths"
 import { gitCommand } from "../worktrees"
 import { captureIndex } from "./git-index"
 import type { History } from "./history"
+import { objectHelper } from "./object-helper.fixture"
 import { Objects, safeFile } from "./objects"
 import { plan, selectedWrites } from "./plan"
 import { type Context, saveRef } from "./records"
@@ -41,7 +42,7 @@ function setup() {
   db.prepare(`INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
     VALUES('w','p','local',?,?,?)`).run(root.rootKey, cwd, root.identity)
   db.exec("INSERT INTO sessions VALUES('s','w')")
-  const objects = new Objects(data)
+  const objects = new Objects(data, objectHelper)
   const ctx: Context = {
     root,
     db,
@@ -51,7 +52,7 @@ function setup() {
     workspaceId: "w",
     sessionId: "s",
     generation: randomUUID(),
-    helper: { path: "", sha256: "" },
+    helper: objectHelper,
     assertAccess() {},
   }
   const checkpointId = randomUUID()

@@ -345,21 +345,18 @@ export class Sessions {
     assertAccess()
     const w = this.trees.require(s.projectId, s.workspaceId)
     const project = this.projects.require(s.projectId)
-    this.objects ??= new Objects(this.userData)
+    const helper = {
+      path: join(app.isPackaged ? process.resourcesPath : __dirname, "protection", "mutation.exe"),
+      sha256: __MUTATION_SHA256__,
+    }
+    this.objects ??= new Objects(this.userData, helper)
     const root = inspectRoot(w.displayPath)
     return {
       projectId: s.projectId,
       workspaceId: s.workspaceId,
       db: this.db,
       objects: this.objects,
-      helper: {
-        path: join(
-          app.isPackaged ? process.resourcesPath : __dirname,
-          "protection",
-          "mutation.exe",
-        ),
-        sha256: __MUTATION_SHA256__,
-      },
+      helper,
       root,
       repository:
         w.kind === "worktree"

@@ -24,6 +24,7 @@ test("R04-AC1·4·5 실제 한글 조각, 접수와 완료, 실행 전 선택과
   await input.pressSequentially("markdown")
   await expect(input).toHaveValue("한글\nmarkdown")
   expect(chat.calls).toHaveLength(0)
+  await expect(button(page, "전송")).toBeEnabled()
   await input.press("Enter")
   await expect.poll(() => chat.calls.length).toBe(1)
   const call = chat.calls[0]
@@ -71,6 +72,7 @@ test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 �
   await page.keyboard.press("Escape")
   const input = main.getByRole("textbox", { name: "Message", exact: true })
   await input.fill("First question")
+  await expect(button(page, "Send")).toBeEnabled()
   await input.press("Enter")
   await expect.poll(() => chat.calls.length).toBe(1)
   chat.chunk(0, "Partial answer / 한글 조각")

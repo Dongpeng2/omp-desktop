@@ -51,16 +51,23 @@ const preview = z.strictObject({
   conflicts: z.array(path),
   excluded: z.array(excluded),
 })
-const interruption = z.strictObject({
-  id,
-  path,
-  state: z.enum(["before", "after", "detached", "conflict"]),
-  before: revision,
-  expected: revision,
-  current: revision,
-  unknownResidue: z.boolean(),
+const interruption = z.discriminatedUnion("state", [
+  z.strictObject({ id, path, state: z.literal("unavailable") }),
+  z.strictObject({
+    id,
+    path,
+    state: z.enum(["before", "after", "detached", "conflict"]),
+    before: revision,
+    expected: revision,
+    current: revision,
+    unknownResidue: z.boolean(),
+  }),
+])
+const listing = z.strictObject({
+  items: z.array(source),
+  interruptions: z.array(interruption),
+  workspaceBlocked: z.literal(true).optional(),
 })
-const listing = z.strictObject({ items: z.array(source), interruptions: z.array(interruption) })
 const location = scopeSchema.omit({ sessionId: true })
 const workspaceReview = z.strictObject({ generation: id, interruptions: z.array(interruption) })
 export type WorkspaceReview = z.infer<typeof workspaceReview>

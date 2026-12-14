@@ -39,6 +39,7 @@ const allowed: Record<string, true> = {
   [shared]: true,
   [settings]: true,
   [objects]: true,
+  "checkpoint-staging": true,
   // 이전 단일 프로필에 함께 있던 자료. 이름만 분류하고 실제 내용은 열지 않는다.
   "desktop-update.bin": true,
   "diagnostics.json": true,

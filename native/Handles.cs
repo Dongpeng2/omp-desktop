@@ -51,7 +51,7 @@ static partial class Mutation
     }
 
     // No string-based operation below the volume root. Keep every ancestor open without DELETE sharing.
-    sealed class Location : IDisposable
+    sealed partial class Location : IDisposable
     {
         readonly List<SafeFileHandle> directories = new List<SafeFileHandle>();
         SafeFileHandle Directory { get { return directories[directories.Count - 1]; } }
@@ -64,10 +64,11 @@ static partial class Mutation
         const uint ReadDirectory = 0x1000a1; // synchronize, attributes, traverse, list
         const uint ReadFile = 0x130089; // synchronize, read control, delete, attributes, EA, data
 
-        public Location(string root, string relative, string rootId, string parentId, string cleanPrefix)
+        public Location(string root, string relative, string rootId, string parentId, string cleanPrefix, string[] chainIds = null)
         {
             Require(Regex.IsMatch(root, @"^[A-Z]:\\.") && root.Length + relative.Length < 32767, "invalid");
             string[] chain = root.Substring(3).Split('\\');
+            Require(chainIds == null || chainIds.Length == chain.Length, "invalid");
             string[] parts = relative.Split('/');
             Leaf = parts[parts.Length - 1];
             foreach (string part in chain) Validate(part);
@@ -86,10 +87,15 @@ static partial class Mutation
                 volume = LocalVolume(Directory);
                 Check(Directory, current, volume);
                 current = current.TrimEnd('\\');
-                foreach (string name in chain) Descend(name);
+                for (int i = 0; i < chain.Length; ++i)
+                {
+                    string id = Descend(chain[i], ReadDirectory);
+                    Require(chainIds == null || id == chainIds[i], "conflict");
+                }
                 Require(Check(Directory, current, volume) == rootId, "conflict");
                 rootIndex = directories.Count - 1;
-                for (int i = 0; i < parts.Length - 1; ++i) Descend(parts[i]);
+                for (int i = 0; i < parts.Length - 1; ++i)
+                    Descend(parts[i], chainIds == null ? ReadDirectory : ReadDirectory | 0x20000); // READ_CONTROL
                 Require(Check(Directory, current, volume) == parentId, "conflict");
                 CheckBoundary();
             }
@@ -102,11 +108,11 @@ static partial class Mutation
             Require(!Regex.IsMatch(value, @"^(?:con|conin\$|conout\$|prn|aux|nul|(?:com|lpt)[0-9\u00b9\u00b2\u00b3]) *(?:\.|$)|^\.git$|^\.omp-desktop-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.(stage|held)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "denied");
         }
 
-        void Descend(string name)
+        string Descend(string name, uint access)
         {
-            directories.Add(Open(name, ReadDirectory, 3, 1, 1));
+            directories.Add(Open(name, access, 3, 1, 1));
             current += "\\" + name;
-            Check(Directory, current, volume);
+            return Check(Directory, current, volume);
         }
 
         public void CheckBoundary()
@@ -121,7 +127,8 @@ static partial class Mutation
             }
         }
 
-        SafeFileHandle Open(string name, uint access, uint share, uint disposition, uint kind, SafeFileHandle directory = null)
+        SafeFileHandle Open(string name, uint access, uint share, uint disposition, uint kind, SafeFileHandle directory = null,
+            bool waitForPublisher = false)
         {
             var unicode = new UnicodeName {
                 Length = (ushort)(2 * name.Length), Maximum = (ushort)(2 * name.Length + 2),
@@ -138,12 +145,22 @@ static partial class Mutation
                 Marshal.StructureToPtr(unicode, attributes.Name, false);
                 SafeFileHandle handle;
                 IoStatus io;
-                Alive();
-                uint result = NtCreateFile(out handle, access, ref attributes, out io, IntPtr.Zero, disposition == 2 ? indexing : 0, share,
-                    disposition, 0x200020 | kind, IntPtr.Zero, 0); // open reparse point itself, synchronous
-                if (kind == 0 && result == 0xc0000034) return null;
-                CheckStatus(result);
-                return handle;
+                for (int attempt = 0; ; ++attempt)
+                {
+                    Alive();
+                    uint result = NtCreateFile(out handle, access, ref attributes, out io, IntPtr.Zero, disposition == 2 ? indexing : 0, share,
+                        disposition, 0x200020 | kind, IntPtr.Zero, 0); // open reparse point itself, synchronous
+                    if (kind == 0 && result == 0xc0000034) return null;
+                    // A winning P1 publisher holds the renamed file exclusively until its final GO.
+                    if (waitForPublisher && result == 0xc0000043 && attempt < 100)
+                    {
+                        Barrier();
+                        System.Threading.Thread.Sleep(10);
+                        continue;
+                    }
+                    CheckStatus(result);
+                    return handle;
+                }
             }
             finally
             {
@@ -194,6 +211,11 @@ static partial class Mutation
 
         public void Rename(FileStream source, string name)
         {
+            Require(TryRename(source, name), "conflict");
+        }
+
+        bool TryRename(FileStream source, string name)
+        {
             // x64 FILE_RENAME_INFORMATION. ReplaceIfExists remains FALSE.
             int length = name.Length * 2;
             var info = new byte[24 + length];
@@ -202,8 +224,11 @@ static partial class Mutation
             Encoding.Unicode.GetBytes(name, 0, name.Length, info, 20);
             IoStatus io;
             Barrier();
-            CheckStatus(NtSetInformationFile(source.SafeFileHandle, out io, info, info.Length, 10));
+            uint result = NtSetInformationFile(source.SafeFileHandle, out io, info, info.Length, 10);
             GC.KeepAlive(this);
+            if (result == 0xc0000035) return false;
+            CheckStatus(result);
+            return true;
         }
 
         public void Dispose()
