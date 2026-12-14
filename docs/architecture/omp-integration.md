@@ -20,13 +20,25 @@
 | 시작 | 실행 중인 Desktop 세션당 OMP 자식 하나를 고정한다. `cwd`는 확인한 Local/Worktree다. `omp --mode rpc-ui`를 셸 없이 시작하고 연결 세대별로 stdin 쓰기 순서, stdout 파서, 요청 ID 대조표와 대기 UI 요청을 분리한다. stderr를 프로토콜에 섞지 않는다. |
 | 협상 | `ready`를 기다린다. 실측 기본 v1, 지원 `[1, 2]`. `rpc_chunk` 재조립을 검증했고 상대도 지원할 때만 `negotiate_protocol`로 v2를 선택한다. UTF-8과 JSONL 경계가 파이프 청크와 다를 수 있다. 불완전한 줄은 보관하고, 크기·대기 시간 상한을 넘거나 잘못된 프레임으로 동기화를 잃으면 해당 연결만 실패 처리한다. |
 | 생성·재개 | 새 작업은 `new_session`, 기존 작업은 저장한 ID로 `get_session_lease`를 먼저 확인한다. 점유·확인 불가·원본 부재 시 열지 않는다. [추가 실측](../guides/omp-rpc-ui.md)에 따라 19.6.0은 원본 파일로 `switch_session`하고 `get_state`의 ID와 실제 파일을 모두 대조한다. `session-persistence` 경고나 다른 ID로 전환되면 쓰기를 중지하고 기존 연결을 보존한다. 확인 후에만 [세션 색인](data-model.md)을 갱신한다. `list_sessions`·`get_sessions`는 19.6.0에서 지원하지 않는다. |
-| 실행 | 요청별 `id`로 응답을 연결한다. `prompt` 성공은 접수다. `data.agentInvoked: false`인 로컬 처리 외에는 `message_update`의 `text_delta`를 누적하고 `prompt_result`로 해당 턴을 끝낸다. 한 연결에서 사용자 전송을 임의 병렬 실행하지 않는다. 진행 중 입력은 `steer`·`follow_up`, 대기 제거는 `remove_queued_message`, 중단은 `abort`다. 접수와 실제 적용·중단 결과를 구분한다. |
+| 실행 | 요청별 `id`로 응답을 연결한다. `prompt` 성공은 접수다. `data.agentInvoked: false`인 로컬 처리 외에는 `message_update`의 `text_delta`를 누적하고 `prompt_result`로 해당 턴을 끝낸다. 한 연결에서 사용자 전송을 임의 병렬 실행하지 않는다. 진행 중 입력은 `steer`·`follow_up` 종류로 나누며 대기 제거는 `remove_queued_message`, 미소비 입력을 보존하는 중단은 `abort_and_restore_queue`다. 접수와 실제 적용·중단 결과를 구분한다. |
 | 개입 | `tool_execution_start/update/end`와 `extension_ui_request`를 독립 처리한다. 시작은 승인 증거가 아니며 폼이 도구 시작보다 먼저 올 수 있다. 연결 세대와 요청 `id`에 묶인 `select` 선택지 또는 `form`의 허용 필드만 렌더링한다. `extension_ui_response`로 해당 선택·입력만 한 번 전달한다. 취소·지원하지 않는 UI는 `cancelled: true`로 끝낸다. 도구 오류와 턴의 `completed`는 공존할 수 있다. |
 | 자식·유휴 | `set_subagent_subscription`의 `events`와 `get_subagents`로 상태를 맞추고 상세 이력은 `get_subagent_messages`로 읽는다. `steer_subagent` 수락은 지시 반영 증거가 아니다. `cancel_subagent` 이후에도 종료 상태를 확인한다. `prompt_result`가 `completed`여도 `sessionSettled: false`면 계속 추적한다. `session_settled` 또는 `get_state.isSettled`와 미결 입력·대기열 해소를 확인한 뒤에만 전체 완료와 유휴를 알린다. |
 | 이력 | `get_messages_page`의 `session_busy`는 스트리밍을 유지하고 유휴 후 다시 읽는다. `stale_cursor`면 기존 페이지를 버리고 처음부터 읽는다. `get_tree`·`get_session_stats`를 보조 조회한다. 재개 후 OMP 이력을 기준으로 다시 그리며 중단된 부분 응답의 영속성을 가정하지 않는다. |
 | 해제·장애 | 유휴 회수나 실제 종료 시 stdin을 닫은 뒤에도 stdout을 EOF까지 소비하고 종료 코드를 확인한다. 중단이 필요한 작업은 사용자 확인을 먼저 받는다. 응답 시간 초과·파이프 단절·비정상 종료 시 해당 세대의 요청과 승인만 만료시키고 결과 불명으로 보존한다. 소유한 프로세스의 종료·점유 해소를 확인하기 전에는 같은 세션을 다시 쓰지 않는다. 재연결은 새 세대로 상태를 조회할 뿐 프롬프트·도구·승인을 재생하지 않는다. |
 
 **권한 예외:** `--approval-mode always-ask`와 도구 제한에도 호스트 RPC `bash`는 승인 없이 실행됐다. 앱의 터미널·설치·Git·설정·브라우저 작업을 이 요청으로 우회하지 않는다.
+
+### 생성과 복구의 대조 순서
+
+- 실제 모드·실행본·신뢰한 작업 위치를 확인하고 임시 난수 `--session-id`로 새 프로세스를 연다. 첫 상태의 난수 ID와 빈 이력을 대조한 뒤 생성 또는 재개한다. `new_session` 직후 실제 원본과 부모 저장소를 대조한다. `autoResume`에 의존하지 않는다. 기존 세션을 전환하는 대신 새 후보를 검증한 뒤 승격한다.
+- `get_session_lease`의 `held`·`unknown` 또는 미확인 응답은 열기와 영구 삭제를 막는다. 삭제는 해당 유휴 자식을 정상 종료한 뒤 중립 경로에서 `--no-session --no-tools --no-extensions`로 점유만 확인한다. 실행 파일 교체와 모드 변경 전에 사용 중인 프로세스를 확인하고 진행·전환 중이면 거부한다. 신뢰 철회 시 기존 권한을 무효화한다.
+- 기존 원본은 `switch_session` 직전과 직후 헤더의 ID·cwd, 원본 및 부모의 정체를 다시 대조한다. 빈 파일·누락·경로 교체·장치·스트림·네트워크 경로·링크·다중 하드링크·승인하지 않은 추가 경로를 받지 않는다. 별도 저장 경고·취소·불일치 세대는 채택하거나 자동 재시도하지 않는다. 제목은 응답·상태와 저장한 실제 제목 슬롯까지 대조한다. lease와 전환은 원자적 예약이 아니며 다른 데몬의 점유는 보장하지 못한다.
+
+### 도구를 열기 전의 대화
+
+- 실제 기동 전에 프로필·설정 원본과 명령형 값의 안전성을 검증한다. `--offline --no-tools --no-extensions --no-title` 등으로 도구·보조 실행을 제한하고 실제 `get_state.dumpTools`가 빈 배열인지 시작·전환·전송 때 대조한다. 지정한 역할과 실제 모델, 대체 체인·문맥 승격 등 대체 가능성을 확인한다. 다른 모델로 보낼 수 있는 구성은 확정 전 전송을 막는다. `model_change`·응답 모델·실제 상태의 불일치는 표시하고 다음 전송을 차단한다. 기본·큐·재전송 모두 같은 main 검사로 선행 공백 뒤 `/`, `!`, `$`, 자동 `@` 참조, 모델 치환·템플릿을 거부한다. 이 단계에서 별도 허용하는 명령은 없다.
+- 실행 의도부터 세션 전체 유휴까지 하나의 run으로 관리한다. 지원을 확인한 설치본에서 대기 요청은 `prompt`와 `streamingBehavior`로 요청별 결과를 맞춘다. 추가·제거·중단은 직렬화하고 중단 의도 이후 새 항목은 거부한다. 같은 종류·내용이면 첫 미소비 항목만 제거하며 `removed:true`와 사후 목록을 모두 확인한다. 중단 시 일반 `abort` 대신 `abort_and_restore_queue`를 호출한다. 회수된 문장은 [보낸 입력 복구 목록](data-model.md)에 보존한다. 미지원이면 대기열 기능을 열지 않으며 반환·종료가 불명확하면 중단 성공으로 표시하지 않고 연결을 정리한다.
+- 관리 조회는 도구·확장·세션 저장 없는 별도 연결에서 한다. 정상 기본 모델 없이 시작할 수 없는 경우 해당 설치본에서 확인한 카탈로그 모델로 **조회만** 할 수 있다. 사용자 설정·인증을 변경하지 않으며 이 연결에 대화·도구·원본 재개 요청을 보내지 않는다. `get_login_providers`, `get_available_models`, `get_model_picker`의 표시 필드만 채택한다.
 
 ## 구현 전에 실제 OMP로 판별할 경로
 
