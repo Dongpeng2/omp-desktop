@@ -98,6 +98,7 @@ for (const crash of [true, false]) {
       ).toBe(true)
       chat.finish(1, "복구 후 답변")
       await expect(current.getByRole("region", { name: "대화 이력" })).toContainText("복구 후 답변")
+      await expect(current.getByRole("status").filter({ hasText: "완료" })).toBeVisible()
       expect(chat.calls).toHaveLength(2)
     },
   )
