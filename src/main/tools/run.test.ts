@@ -56,6 +56,7 @@ test("R05-AC3·4 먼저 대기한 두 질문에 역순으로 답해도 소유한
   const { run, notify, expire } = setup()
   run.event(first)
   run.event(second)
+  expect(run.waiting).toBe("question")
   const [a, b] = run.view().requests
   if (!a || !b) throw Error("missing")
   expect(a.id).not.toEqual(first.id)
@@ -130,6 +131,7 @@ test.each(["allow", "deny", "withdraw", "close"])(
     run.event(permission)
     const prompt = run.view().requests[0]
     if (!prompt) throw Error("missing approval")
+    expect(run.waiting).toBe("approval")
     await run.answer(prompt.id, "Approve")
     expect(notify).toHaveBeenCalledWith({
       type: "extension_ui_response",
@@ -141,6 +143,7 @@ test.each(["allow", "deny", "withdraw", "close"])(
     await shown.promise
     const review = run.view().requests[0]
     if (review?.kind !== "write") throw Error("missing file consent")
+    expect(run.waiting).toBe("approval")
     expect(writes).toBe(0)
     if (action === "withdraw") run.event({ type: "host_tool_cancel", id: "cancel", targetId: "H" })
     else if (action === "close") run.revoke()
@@ -153,6 +156,7 @@ test.each(["allow", "deny", "withdraw", "close"])(
     else expect(hostResult).not.toHaveBeenCalled()
     expect(run.view().requests).toEqual([])
     await expect(run.answer(review.id, "Approve")).rejects.toThrow("stale")
+    expect(run.waiting).toBeUndefined()
   },
 )
 

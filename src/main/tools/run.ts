@@ -63,6 +63,10 @@ export class ToolRun {
     this.holds = new Interactions(mode, tools)
     this.evidence = new ToolEvidence(tools)
   }
+  get waiting(): "question" | "approval" | undefined {
+    const first = this.tickets.values().next().value
+    return first ? (first.request.kind === "question" ? "question" : "approval") : undefined
+  }
   view() {
     return {
       calls: [...this.calls.values()],
