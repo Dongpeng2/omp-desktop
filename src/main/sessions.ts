@@ -298,8 +298,40 @@ export class Sessions {
     this.trees = new Worktrees(db, projects)
   }
 
+  // Opening chat options and paging a just-finished turn may still be in flight
+  // when the user picks another session. Never queue a write behind another write.
+  private reads = new Set<Promise<unknown>>()
+  private waiting = false
+  private async observe<T>(read: () => Promise<T>, waitable = true) {
+    if (this.waiting) throw new DesktopError("busy")
+    if (!waitable) return read()
+    const result = read()
+    this.reads.add(result)
+    try {
+      return await result
+    } finally {
+      this.reads.delete(result)
+    }
+  }
+  private async change<T>(run: () => Promise<T>) {
+    if (this.waiting || this.closing || this.blocked.size) throw new DesktopError("busy")
+    if (this.reads.size) {
+      this.waiting = true
+      try {
+        await Promise.allSettled(this.reads)
+      } finally {
+        this.waiting = false
+      }
+    }
+    if (this.closing || this.blocked.size) throw new DesktopError("busy")
+    return this.runtime.exclusive(run)
+  }
+
   bind(handle: ReturnType<typeof bindWindow>) {
-    handle(chatApi.view, (s) => this.require(s).control.view())
+    handle(chatApi.view, (s) => {
+      const { control } = this.require(s)
+      return this.observe(() => control.view(), !control.busy)
+    })
     handle(chatApi.choose, (s) => this.require(s).control.choose(s.model, s.thinking))
     handle(chatApi.send, (s) => this.submit(s))
     handle(chatApi.remove, (s) => this.require(s).control.remove(s.runId, s.id))
@@ -322,29 +354,31 @@ export class Sessions {
             : s,
         ),
     )
-    handle(sessionApi.create, (w) => this.runtime.exclusive(() => this.open(w)))
-    handle(sessionApi.open, (s) => this.runtime.exclusive(() => this.open(s, s)))
-    handle(sessionApi.edit, (e) => this.runtime.exclusive(() => this.edit(e)))
+    handle(sessionApi.create, (w) => this.change(() => this.open(w)))
+    handle(sessionApi.open, (s) => this.change(() => this.open(s, s)))
+    handle(sessionApi.edit, (e) => this.change(() => this.edit(e)))
     handle(sessionApi.draft, (s) => {
       this.trees.require(s.projectId, s.workspaceId)
       if (this.index.require(s).session.folder !== "active") throw new DesktopError("conflict")
       return this.index.saveDraft(s, s.revision, s.body)
     })
     handle(sessionApi.history, (s) =>
-      this.runtime.exclusive(async () => {
-        const current = this.require(s)
-        if (s.cursor && s.cursor !== current.cursor) throw new DesktopError("stale")
-        if (current.control.running) {
-          if (!s.cursor) return current.page
-          throw new DesktopError("busy")
-        }
-        const saved = this.saved(s)
-        await this.check(current, saved)
-        const page = await history(current.rpc, s.cursor)
-        current.cursor = page.nextCursor
-        if (!s.cursor) current.page = page
-        return page
-      }),
+      this.observe(() =>
+        this.runtime.exclusive(async () => {
+          const current = this.require(s)
+          if (s.cursor && s.cursor !== current.cursor) throw new DesktopError("stale")
+          if (current.control.running) {
+            if (!s.cursor) return current.page
+            throw new DesktopError("busy")
+          }
+          const saved = this.saved(s)
+          await this.check(current, saved)
+          const page = await history(current.rpc, s.cursor)
+          current.cursor = page.nextCursor
+          if (!s.cursor) current.page = page
+          return page
+        }),
+      ),
     )
     handle(sessionApi.status, async ({ projectId, workspaceId }) => {
       const git = await this.trees.status(projectId, workspaceId)
