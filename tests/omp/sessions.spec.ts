@@ -193,7 +193,7 @@ async function verifyOccupiedSession(
   await expect(editor).toHaveValue(tooLong)
   await expect(editor).toBeFocused()
   await expect(editor).toHaveAccessibleDescription(/짧게/)
-  await expect(main.getByRole("heading")).toHaveText("새 세션")
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText("새 세션")
   await button(page, "새 작업").click()
   await expect(editor).not.toBeVisible()
   await expect(page.getByRole("alert")).not.toBeVisible()
@@ -203,7 +203,7 @@ async function verifyOccupiedSession(
   if (!second) throw Error("No second session")
   expect(second.sessionId).not.toBe(first.sessionId)
   await renameFirst("두 번째")
-  await expect(main.getByRole("heading")).toHaveText("두 번째")
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText("두 번째")
   await expect(button(page, "새 세션 메뉴")).toHaveCount(1)
   const current = await page.evaluate(async ({ projectId, workspaceId, sessionId }) => {
     return await window.desktop.session.draft({
@@ -247,7 +247,7 @@ async function verifyOccupiedSession(
       })
     await nav.getByRole("button", { name: "새 세션", exact: true }).click()
     await expect(page.getByRole("alert")).toContainText("점유")
-    await expect(main.getByRole("heading")).toHaveText("두 번째")
+    await expect(main.getByRole("heading", { level: 1 })).toHaveText("두 번째")
   } finally {
     await other.close()
   }
@@ -255,12 +255,12 @@ async function verifyOccupiedSession(
   await rename(path, `${path}.moved`)
   await nav.getByRole("button", { name: "새 세션", exact: true }).click()
   await expect(page.getByRole("alert")).toContainText("찾을 수 없")
-  await expect(main.getByRole("heading")).toHaveText("두 번째")
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText("두 번째")
   await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" })
   expect(await readFile(`${path}.moved`)).toEqual(before)
   await rename(`${path}.moved`, path)
   await nav.getByRole("button", { name: "새 세션", exact: true }).click()
-  await expect(main.getByRole("heading")).toHaveText("새 세션")
+  await expect(main.getByRole("heading", { level: 1 })).toHaveText("새 세션")
   await expect.poll(async () => (await list())[0]?.sessionId).toBe(first.sessionId)
   const restored = await page.evaluate(async ({ projectId, workspaceId, sessionId }) => {
     return await window.desktop.session.open({ projectId, workspaceId, sessionId })
