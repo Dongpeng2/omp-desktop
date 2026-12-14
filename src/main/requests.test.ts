@@ -160,6 +160,56 @@ test("R05-AC4 확인 입력과 도구 이력의 끝 경계는 함께 확정하�
   requests.finish(s, another.runId, "unknown", [])
   expect(requests.boundary(s)).toEqual(proof)
 })
+
+test("R07-AC3 종료와 알림이 함께 확정되며 결과 연결에 실패하면 요청과 진행 중 상태를 모두 보존한다", () => {
+  const { db, index, requests, s } = setup()
+  const input = { ...prompt(), ...index.saveDraft(s, 0, "요청") }
+  requests.prepare(s, input)
+  requests.ack(s, input.id)
+  const anchor = { startOffset: 300, endOffset: 480, digest: "9".repeat(64) }
+  const store = new NotificationStore(db)
+  db.exec(
+    "CREATE TEMP TRIGGER failed_result BEFORE INSERT ON notificationResult BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+  )
+  expect(() =>
+    requests.finish(s, input.runId, "completed", [input.id], undefined, { anchor }),
+  ).toThrow("blocked")
+  expect(requests.record(s, input.id).body).toBe("요청")
+  expect(db.prepare("SELECT endedAt FROM runs WHERE id=?").get(input.runId)?.endedAt).toBeNull()
+  expect(store.inbox().items).toEqual([])
+  db.exec("DROP TRIGGER failed_result")
+  const event = requests.finish(s, input.runId, "completed", [input.id], undefined, { anchor })
+  if (!event) throw new Error("missing completion")
+  expect(event).toMatchObject({ sessionId: s.sessionId, runId: input.runId, kind: "completed" })
+  expect(store.detail(event.id).anchor).toEqual(anchor)
+  expect(() => requests.record(s, input.id)).toThrow("notFound")
+  expect(() =>
+    requests.finish(s, input.runId, "completed", [input.id], undefined, { anchor }),
+  ).toThrow("stale")
+  expect(store.inbox().items).toEqual([event])
+})
+
+test("R07-AC3 유휴를 확인한 오류와 근거 없는 완료에는 본문을 연결하지 않고 중단은 발행하지 않는다", () => {
+  const { db, index, requests, session } = setup()
+  const store = new NotificationStore(db)
+  for (const state of ["completed", "error", "aborted", "unknown"] as const) {
+    const s = session()
+    const input = { ...prompt(), ...index.saveDraft(s, 0, "입력") }
+    requests.prepare(s, input)
+    requests.ack(s, input.id)
+    const event = requests.finish(s, input.runId, state, [], undefined, {})
+    if (state === "error" || state === "completed") {
+      expect(event?.kind).toBe(state)
+      expect(event && store.detail(event.id).anchor).toBeNull()
+    } else expect(event).toBeUndefined()
+  }
+  expect(
+    store
+      .inbox()
+      .items.map((item) => item.kind)
+      .sort(),
+  ).toEqual(["completed", "error"])
+})
 test("R04-AC6 R17-AC4 종료 기록의 결과 불명은 보존하고 마지막 미확인 입력을 해소한 뒤에만 업데이트한다", () => {
   const { db, index, requests, s, session } = setup()
   const second = session()

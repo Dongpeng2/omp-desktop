@@ -279,6 +279,10 @@ export class Sessions {
           this.win.webContents.send("chat:update", event)
       },
       displayed: () => this.current?.generation === key.generation,
+      notice: (id) => {
+        if (!this.win.isDestroyed() && !this.win.webContents.isDestroyed())
+          this.win.webContents.send("notifications:changed", id)
+      },
     })
     link.listen(control)
     return control

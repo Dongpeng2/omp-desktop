@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import type { Delivery } from "../../shared/chat"
+import type { Message } from "../../shared/session"
 import type { TodoPhases } from "../../shared/todo"
+import type { ResultAnchor } from "../notifications/store"
 import { type ToolEvidence, toolMessage } from "../tools/evidence"
 import { maxReassembledFrameBytes } from "./frames"
 import { messageOf, visible } from "./history"
@@ -99,7 +101,7 @@ async function scan(
         if (appended) reader?.message(row.message)
         inspectMessage(row, appended ? onUser : undefined, tool)
       },
-      prior ?? (reader ? null : undefined),
+      prior ?? (offset !== undefined ? null : undefined),
     )
   })
   check(result)
@@ -178,7 +180,7 @@ export async function persisted(
   consumed: readonly Consumed[],
   live?: ToolEvidence,
   approvedEdit?: Record<string, unknown>,
-): Promise<{ ids: string[]; proof?: JournalBoundary }> {
+): Promise<{ ids: string[]; proof?: JournalBoundary; anchor?: ResultAnchor }> {
   const before = decodeMark(mark)
   let appended = 0
   const ids = new Set<string>()
@@ -231,5 +233,45 @@ export async function persisted(
     (reader && !reader.complete())
   )
     return { ids: [] }
-  return { ids: [...ids], proof: after.proof }
+  check(after.proof)
+  return {
+    ids: [...ids],
+    proof: live ? after.proof : undefined,
+    anchor: { startOffset: before.offset, endOffset: after.proof.offset, digest: after.proof.hash },
+  }
+}
+
+// 대화 전체를 검사하되 알림을 만든 실행 밖의 내용은 화면에 보내지 않는다.
+export async function readResult(
+  original: Original,
+  cwd: string,
+  agent: string,
+  receipt: ResultAnchor,
+) {
+  const messages: Message[] = []
+  const { startOffset, endOffset, digest } = receipt
+  await readOriginal(original, cwd, agent, async (handle, size) => {
+    await journal(
+      handle,
+      size,
+      original.storeKey,
+      startOffset,
+      (row, appended, linear, end) => {
+        check(linear)
+        if (row.type !== "message") {
+          if (typeof row.type !== "string" || !Object.hasOwn(metadata, row.type))
+            throw new RpcError("unsupported")
+          return
+        }
+        inspectMessage(row, undefined, toolMessage(row.message))
+        if (!appended || end > endOffset || !visible(row)) return
+        const message = messageOf(row.message)
+        if (!message || message.role === "tool" || !message.text) return
+        if (messages.length >= 256) throw new RpcError("unsupported")
+        messages.push(message)
+      },
+      { offset: endOffset, hash: digest },
+    )
+  })
+  return messages
 }

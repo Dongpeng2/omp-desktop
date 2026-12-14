@@ -21,6 +21,7 @@ function setup(mode: "always-ask" | "yolo" = "always-ask") {
   const hostResult = vi.fn(async (_id: string, _result: string, _failed: boolean) => {})
   const execute = vi.fn(async (_host: Host, _effect: Effect) => "complete")
   const fail = vi.fn()
+  const notice = vi.fn()
   const review = vi.fn(
     async (_request: ToolRequest, _remember: boolean, _signal: AbortSignal) => {},
   )
@@ -32,6 +33,7 @@ function setup(mode: "always-ask" | "yolo" = "always-ask") {
     {
       execute,
       reviewFile: review,
+      notice,
       update: () => {},
       fail,
       check() {
@@ -43,6 +45,7 @@ function setup(mode: "always-ask" | "yolo" = "always-ask") {
     run,
     notify,
     execute,
+    notice,
     hostResult,
     review,
     fail,
@@ -53,7 +56,7 @@ function setup(mode: "always-ask" | "yolo" = "always-ask") {
 }
 
 test("R05-AC3·4 먼저 대기한 두 질문에 역순으로 답해도 소유한 한 번의 답변만 보낸다", async () => {
-  const { run, notify, expire } = setup()
+  const { run, notify, expire, notice } = setup()
   run.event(first)
   run.event(second)
   expect(run.waiting).toBe("question")
@@ -74,6 +77,10 @@ test("R05-AC3·4 먼저 대기한 두 질문에 역순으로 답해도 소유한
   run.revoke()
   await run.drain()
   expect(run.view().requests).toEqual([])
+  expect(notice.mock.calls).toEqual([
+    ["question", a.id],
+    ["question", b.id],
+  ])
 })
 
 test("R05-AC4 표시할 수 없는 폼과 철회한 요청은 답을 만들지 않는다", async () => {
@@ -216,7 +223,7 @@ test("R05-AC4 생략한 부분만 다른 보호 요청과 일반 요청의 승�
 test.each(["allow", "deny", "withdraw", "close"])(
   "R05-AC2 OMP에서 허용해도 파일 권한과 취소 결과는 별개다: %s",
   async (action) => {
-    const { run, notify, execute, hostResult } = setup()
+    const { run, notify, execute, hostResult, notice } = setup()
     const shown = Promise.withResolvers<void>()
     let writes = 0
     execute.mockImplementation(async (_, effect) => {
@@ -244,6 +251,10 @@ test.each(["allow", "deny", "withdraw", "close"])(
     await shown.promise
     const review = run.view().requests[0]
     if (review?.kind !== "write") throw Error("missing file consent")
+    expect(notice.mock.calls).toEqual([
+      ["approval", prompt.id],
+      ["approval", review.id],
+    ])
     expect(run.waiting).toBe("approval")
     expect(writes).toBe(0)
     if (action === "withdraw") run.event({ type: "host_tool_cancel", id: "cancel", targetId: "H" })
