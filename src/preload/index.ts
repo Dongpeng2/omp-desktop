@@ -2,6 +2,7 @@ import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
+import { filesApi } from "../shared/files"
 import { appApi, type Operation } from "../shared/ipc"
 import { checkpointApi } from "../shared/recovery"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
@@ -42,6 +43,18 @@ const desktop = {
     preferences: method(appApi.preferences),
     settingsTransfer: method(appApi.settingsTransfer),
     diagnostics: method(diagnosticsApi),
+  },
+  files: {
+    list: method(filesApi.list),
+    search: method(filesApi.search),
+    cancel: method(filesApi.cancel),
+    pending: method(filesApi.pending),
+    read: method(filesApi.read),
+    draft: method(filesApi.draft),
+    save: method(filesApi.save),
+    editor: method(filesApi.editor),
+    discard: method(filesApi.discard),
+    close: method(filesApi.close),
   },
   terminal: {
     target: method(terminalApi.target),

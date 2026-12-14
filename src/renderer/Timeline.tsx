@@ -92,22 +92,46 @@ const Highlight = memo(function Highlight({ lang, text }: { lang: Language; text
   return <code>{painted?.text === text && painted.lang === lang ? painted.content : text}</code>
 })
 
+function Code({ name, children }: { name?: string; children: ReactNode }) {
+  const lang = name && Object.hasOwn(aliases, name) ? aliases[name] : name
+  if (
+    lang &&
+    Object.hasOwn(grammars, lang) &&
+    typeof children === "string" &&
+    children.length <= 32768
+  )
+    return <Highlight lang={lang as Language} text={children} />
+  return <code>{children}</code>
+}
+
 const components: Components = {
   a: ({ children }) => <>{children}</>,
   img: ({ alt }) => <>{alt}</>,
-  code: ({ className, children }) => {
-    const name = className?.slice("language-".length).toLowerCase()
-    const lang = name && Object.hasOwn(aliases, name) ? aliases[name] : name
-    if (
-      lang &&
-      Object.hasOwn(grammars, lang) &&
-      typeof children === "string" &&
-      children.length <= 32768
-    )
-      return <Highlight lang={lang as Language} text={children} />
-    return <code>{children}</code>
-  },
+  code: ({ className, children }) => (
+    <Code name={className?.slice("language-".length).toLowerCase()}>{children}</Code>
+  ),
 }
+
+export const Preview = memo(function Preview({
+  text,
+  language,
+}: {
+  text: string
+  language: string
+}) {
+  if (language === "md" || language === "markdown") {
+    return (
+      <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>
+        {text}
+      </Markdown>
+    )
+  }
+  return (
+    <pre>
+      <Code name={language}>{text}</Code>
+    </pre>
+  )
+})
 
 const Turn = memo(function Turn({
   ko,
@@ -129,9 +153,7 @@ const Turn = memo(function Turn({
       </header>
       <div>
         {role === "assistant" ? (
-          <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>
-            {text}
-          </Markdown>
+          <Preview text={text} language="md" />
         ) : role === "tool" && !text ? (
           ko ? (
             "저장된 이력에서는 결과 내용을 표시하지 않습니다."

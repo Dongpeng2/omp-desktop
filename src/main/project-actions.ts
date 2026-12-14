@@ -76,6 +76,7 @@ export function bindProjects(
     }
   }
   function select(projectId: string) {
+    sessions?.requireFilesClosed()
     if (!db) throw new DesktopError("io")
     db.prepare("UPDATE appState SET selectedProjectId=?, selectedSessionId=NULL WHERE id=1").run(
       projectId,
@@ -96,6 +97,7 @@ export function bindProjects(
             : "OMP settings, extensions, MCP servers, tools, commands and Git hooks in this folder may run with your user permissions. Their access is not confined to this folder. Trust only sources you know.",
           action: ko ? "폴더 신뢰" : "Trust folder",
         })
+      sessions?.requireFilesClosed()
       return select(projects().accept(candidateId).projectId)
     } finally {
       store?.cancel(candidateId)
@@ -133,6 +135,7 @@ export function bindProjects(
     if (!project || project.revision !== revision) throw new DesktopError("stale")
     const ko = korean()
     if (!sessions) throw new DesktopError("io")
+    sessions.requireFilesClosed()
     return runtime.exclusive(async () => {
       await sessions.revoke(projectId, async (running, recovered) => {
         await confirm(win, ko, {

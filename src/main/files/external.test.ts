@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { renameSync, symlinkSync } from "node:fs"
 import {
@@ -18,26 +17,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { DesktopError } from "../ipc"
 import { inspectEditor, openEditor } from "./external"
 
-// The private GUI-subsystem probe never opens a window or reads the document.
-const probe = `
-#include <windows.h>
-#include <stdio.h>
-#include <wchar.h>
-int wmain(int argc, wchar_t **argv) {
-  wchar_t cwd[32768];
-  if (!GetCurrentDirectoryW(32768, cwd)) return 1;
-  FILE *out = _wfopen(L"REPORT", L"wb");
-  if (!out) return 1;
-  for (int i = 0; i < argc; ++i) fwrite(argv[i], sizeof(wchar_t), wcslen(argv[i])+1, out);
-  fwrite(cwd, sizeof(wchar_t), wcslen(cwd)+1, out);
-  const wchar_t *keys[] = {L"PATH", L"SystemRoot", L"APPDATA", L"OMP_TEST_CANARY", L"NODE_OPTIONS", L"NODE_V8_COVERAGE"};
-  for (size_t i = 0; i < sizeof(keys)/sizeof(*keys); ++i) {
-    wchar_t *s = _wgetenv(keys[i]);
-    if (!s) s = L"";
-    fwrite(s, sizeof(wchar_t), wcslen(s)+1, out);
-  }
-  return fclose(out);
-}`
+import { editorProbe } from "./external.fixture"
 
 describe.runIf(process.platform === "win32")("explicit external editor", () => {
   let dir: string
@@ -47,16 +27,9 @@ describe.runIf(process.platform === "win32")("explicit external editor", () => {
 
   beforeAll(async () => {
     dir = await realpath(await mkdtemp(join(tmpdir(), "editor test ")))
-    exe = join(dir, "Local Editor.exe")
+    ;({ exe, report } = editorProbe(dir))
     file = join(dir, "-한 글 & %OMP_TEST_CANARY% $(echo).txt")
-    report = join(dir, "argv.bin")
     await writeFile(file, "selected")
-    execFileSync("gcc", ["-municode", "-mwindows", "-x", "c", "-", "-o", exe], {
-      cwd: dir,
-      input: probe.replace('"REPORT"', () => JSON.stringify(report)),
-      windowsHide: true,
-      timeout: 5000,
-    })
   })
   afterAll(async () => {
     if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 5 })

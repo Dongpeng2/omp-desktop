@@ -11,18 +11,7 @@ import type { DraftKey, EditorContent, EditorDrafts } from "./drafts"
 
 const limit = 1024 * 1024
 
-export type DocumentView = {
-  handle: string
-  relativePath: string
-  revision: number
-  original: string
-  edited: string
-  current: string
-  bom: boolean
-  currentBom: boolean
-  dirty: boolean
-  conflict: boolean
-}
+import type { DocumentView } from "../../shared/files"
 
 export async function openDocument(
   ctx: WorkspaceContext,
@@ -185,5 +174,11 @@ export async function openDocument(
     return complete(current)
   }
 
-  return { view, draft, text, save }
+  function discard(expected: number) {
+    guard(expected)
+    if (!key.revision) throw new DesktopError("stale")
+    drafts.complete(key)
+  }
+
+  return { view, draft, text, save, discard }
 }

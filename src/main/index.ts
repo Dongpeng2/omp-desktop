@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from "electron"
 import { chatApi } from "../shared/chat"
+import { filesApi } from "../shared/files"
 import { appApi } from "../shared/ipc"
 import { runtimeApi } from "../shared/runtime-api"
 import { sessionApi } from "../shared/session"
@@ -168,6 +169,8 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       )
         throw new DesktopError("busy")
       if (
+        (channel === filesApi.read.channel &&
+          (runtime.active || closing || win.getChildWindows().length > 0)) ||
         (channel === runtimeApi.install.channel && terminals?.locked) ||
         (channel === terminalApi.open.channel && (runtime.active || closing))
       )

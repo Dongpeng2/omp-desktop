@@ -115,6 +115,7 @@ export function idle(db: DatabaseSync) {
     EXISTS (SELECT 1 FROM worktreeIntents) OR
     EXISTS (SELECT 1 FROM mutations WHERE state NOT IN ('completed','cancelled')) OR
     EXISTS (SELECT 1 FROM terminalLeases) OR
+    EXISTS (SELECT 1 FROM editorDrafts) OR
     EXISTS (SELECT 1 FROM restores WHERE state NOT IN ('completed','cancelled')) OR
     EXISTS (SELECT 1 FROM checkpoints WHERE state NOT IN ('completed','interrupted','cancelled'))`)
       .get()

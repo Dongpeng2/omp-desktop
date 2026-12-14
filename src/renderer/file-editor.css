@@ -1,0 +1,179 @@
+.file-editor[open] {
+  --inset: clamp(12px, 2vw, 20px);
+  display: flex;
+  flex-direction: column;
+  width: min(1040px, calc(100vw - 32px));
+  height: min(720px, var(--available-height));
+  max-height: none;
+  overflow: auto;
+}
+.file-editor > header,
+.file-editor > footer,
+.file-notice,
+.file-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 8px var(--inset);
+  gap: 8px;
+}
+.file-editor > header {
+  padding-block: 12px 4px;
+}
+.file-editor > header h1 {
+  flex: 1;
+  min-width: 0;
+  max-height: 3em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  text-wrap: wrap;
+  user-select: text;
+}
+.file-editor > header h1 bdi {
+  white-space: pre-wrap;
+}
+.file-editor > header span,
+.file-notice,
+.file-editor > footer span,
+.file-panes h2 {
+  color: var(--muted);
+  font-size: var(--meta);
+}
+.file-editor > header span,
+.file-notice[role="alert"] {
+  color: var(--warning);
+}
+.file-notice.feedback[role="alert"] {
+  color: var(--error);
+}
+.file-notice {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.file-notice button {
+  flex: none;
+  margin-left: auto;
+}
+.file-toolbar {
+  padding-block: 4px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  gap: 4px;
+}
+.file-toolbar button[aria-pressed] {
+  position: relative;
+}
+.file-toolbar button[aria-pressed="true"] {
+  color: var(--fg);
+  font-weight: 600;
+}
+.file-toolbar button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px -5px;
+  height: 2px;
+  background: var(--accent);
+}
+.file-toolbar button:last-child {
+  margin-left: auto;
+}
+.file-panes {
+  display: flex;
+  flex: 1;
+  min-height: 64px;
+  overflow: auto;
+  gap: 1px;
+  background: var(--line);
+}
+.file-panes > div {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.file-panes h2 {
+  flex: none;
+  padding: 4px var(--inset);
+  background: var(--tool);
+}
+.file-panes textarea,
+.file-panes > div > pre,
+.file-prefix {
+  font: 14px / 1.5 var(--mono);
+  white-space: pre;
+  tab-size: 4;
+}
+.file-prefix {
+  position: absolute;
+  visibility: hidden;
+  width: max-content;
+}
+.file-panes textarea,
+.file-panes > div > pre,
+.file-preview {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 16px var(--inset);
+  resize: none;
+  overflow: auto;
+  user-select: text;
+}
+.file-panes textarea {
+  background: var(--input);
+  border-radius: 0;
+  border-inline: 0;
+}
+.file-preview.turns {
+  max-width: none;
+  margin-inline: 0;
+  font-size: 16px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.file-preview article {
+  max-width: 80ch;
+}
+.file-editor > footer {
+  justify-content: end;
+  background: var(--tool);
+}
+.file-editor > footer span {
+  flex: 1;
+  margin-right: auto;
+}
+.file-editor kbd {
+  color: inherit;
+}
+@media (width < 760px) {
+  .file-panes {
+    flex-direction: column;
+  }
+  .file-panes > div {
+    flex: 1 0 76px;
+  }
+  .file-editor kbd {
+    display: none;
+  }
+}
+@media (height < 520px), (width < 520px) {
+  .file-editor > header,
+  .file-editor > footer,
+  .file-notice {
+    padding-block: 4px;
+  }
+  .file-panes textarea,
+  .file-panes > div > pre,
+  .file-preview {
+    padding-block: 8px;
+  }
+  .file-editor > footer,
+  .file-toolbar {
+    gap: 4px;
+  }
+  .file-editor button:not(.icon-button) {
+    padding-inline: 8px;
+  }
+}

@@ -19,6 +19,7 @@ import { Projects } from "../projects"
 import { objectHelper as helper } from "../protection/object-helper.fixture"
 import { Objects } from "../protection/objects"
 import type { WorkspaceContext } from "../protection/records"
+import { idle } from "../updates/startup"
 import { openDocument } from "./document"
 import { EditorDrafts } from "./drafts"
 
@@ -73,6 +74,22 @@ function setup() {
   return { ctx, open, file, db, drafts, storage, objects, cwd }
 }
 
+test("R08-AC3 현재 암호문만 버릴 수 있고 미저장본이 있으면 제품 업데이트를 보류한다", async () => {
+  const { open, db, file, drafts, ctx } = setup()
+  const original = readFileSync(file)
+  expect(idle(db)).toBe(true)
+  const doc = await open()
+  const revision = doc.draft(0, "편집 중").revision
+  expect(idle(db)).toBe(false)
+  const next = doc.draft(revision, "최근 편집").revision
+  expect(() => doc.discard(revision)).toThrow("stale")
+  expect((await open()).view().edited).toBe("최근 편집")
+  expect(drafts.dirty(ctx.root.identity, relativePath)).toBe(true)
+  doc.discard(next)
+  expect(idle(db)).toBe(true)
+  expect((await open()).view().dirty).toBe(false)
+  expect(readFileSync(file)).toEqual(original)
+})
 test("R08-AC3 승인 도중 더 최근 편집 또는 작업 세대 전환 시 이전 요청을 버리고 암호문을 남긴다", async () => {
   const { open, ctx, objects, file, db } = setup()
   const doc = await open()
