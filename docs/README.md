@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태: T01 진행 중.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거로, 제품 인수 결과가 아니다.
+**현재 상태: T01 셸 리뷰, T05 Plan 경로 차단.** [RPC-UI 실측](guides/omp-rpc-ui.md)은 OMP 19.6.0과 로컬 테스트 제공자에서 얻은 근거로, 제품 인수 결과가 아니다.
 
-**다음 행동**: [자율 개발 규칙](development/autonomous-development.md)과 [작업 추적표](development/task-tracker.md)에서 T01의 검증 지점을 확인한다. [최근 작업 기록](work-log/2026-12-14.md#t01-시작) · [새 세션 시작 프롬프트](development/start.md)
+**다음 행동**: [작업 추적표](development/task-tracker.md)에서 T01 부분 PR 확인 후 T02·T15를 진행한다. [최근 작업 기록](work-log/2026-12-14.md#t01-셸-검증) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
