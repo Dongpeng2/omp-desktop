@@ -14,7 +14,7 @@
 
 | 그룹 | 호출 입력 → 성공 데이터 |
 | --- | --- |
-| `app` (R01, R14–R15) | `snapshot()` → `{projects, sessions, selection, layout, settings, recovery, seq}`. `preferences(revision, patch)` → `{revision, settings}`. `close(tray\|quit\|cancel)` → `{state}`. `settingsTransfer(import\|export)` → `{changes, applied}`. `diagnostics(view\|copy\|save)` → `{report, saved}`. 경로는 main의 선택 창으로 정한다. |
+| `app` (R01, R14–R15) | `snapshot()` → `{projects, sessions, selection, settings, revision, readOnly, recovery, seq}`. `layout`은 `settings`에 속하며 `readOnly`는 설정 원본의 보호 상태다. `preferences(revision, patch)` → `{revision, settings, readOnly}`. `close(tray\|quit\|cancel)` → `{state}`. `settingsTransfer(import\|export)` → `{changes, applied}`. `diagnostics(view\|copy\|save, reportId?)` → `{reportId, report, saved}`. 복사·저장에는 main이 발급한 미리보기 ID가 필요하다. 경로는 main의 선택 창으로 정한다. |
 | `runtime` (R02, R17) | `inspect()` → `{source, version, protocol, capabilities}`. `check(desktop\|omp)` → `{releaseId, version, notes}`. Desktop은 설정한 Stable/Beta 채널을 쓴다. `install(releaseId)` → `{state:deferred\|started}`. 기존 OMP 선택은 `select()` → `{source, version}`. 설치 전 대상·승인·유휴 상태를 검사한다. |
 | `runtime` 업데이트 인증 (R17) | `updateAccounts()` / `updateLogin()` → `{accounts}`. `selectUpdateAccount(accountId)` → `{readable}`. main이 보유한 고정된 배포 원격에 한해 접근을 검증한다. 프로젝트 계정 바인딩이나 임의 URL을 사용하지 않는다. |
 | `project` (R02–R03) | `pick()` → `{candidateId, displayPath}`. `trust(candidateId, decision)` → `{projectId?, trusted}`. `revoke(P, revision)` → `{trusted}`. `permission(P, mode, revision)` → `{mode, revision}`. `workspace(P, local\|worktree, branch?)` → `{workspaceId, conflicts}`. |
