@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -7,6 +7,23 @@ import { expect, test } from "./desktop"
 test("R14-AC1 X는 창만 숨기고 다시 열어도 같은 작업 화면을 보여준다", async ({ home }, info) => {
   const system = process.env.SystemRoot ?? "C:\\Windows"
   const stage = info.outputPath("visibility-step.txt")
+  const show = join(home, "reopen.exe")
+  if (process.platform === "win32") {
+    // Do not start PowerShell or a compiler inside the hidden Chromium process.
+    execFileSync("gcc.exe", ["-mwindows", "-m64", "-x", "c", "-", "-o", show], {
+      input: `#include <windows.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+  if (argc != 3) return 1;
+  HWND hwnd = (HWND)(UINT_PTR)strtoull(argv[1], NULL, 10);
+  DWORD pid;
+  if (!GetWindowThreadProcessId(hwnd,&pid) || pid != strtoul(argv[2],NULL,10)) return 2;
+  return ShowWindowAsync(hwnd,SW_SHOW) ? 0 : 3;
+}`,
+      timeout: 5000,
+      windowsHide: true,
+    })
+  }
   const { stdout } = await promisify(execFile)(
     require("electron"),
     ["tests/e2e/visibility.cjs", `--user-data-dir=${home}`, "--lang=ko"],
@@ -24,6 +41,7 @@ test("R14-AC1 X는 창만 숨기고 다시 열어도 같은 작업 화면을 보
         TMP: home,
         PI_CODING_AGENT_DIR: join(home, ".omp", "agent"),
         TRAY_STEP: stage,
+        TRAY_SHOW: show,
         LIVE: info.outputPath("live.png"),
         REOPENED: info.outputPath("reopened.png"),
         EXTERNAL: info.outputPath("external.png"),

@@ -60,27 +60,14 @@ async function observe() {
     await hidden
     assert.equal(await visibility(true), true, "Renderer stayed visible after relaunch")
     step("external-show")
-    await promisify(execFile)(
-      require("node:path").join(
-        process.env.SystemRoot,
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe",
-      ),
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `
-      Add-Type -Name Win -Namespace Tray -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd,int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint id);'
-      $handle=[IntPtr]::new([long]${hwnd}); $owner=[uint32]0
-      if(![Tray.Win]::GetWindowThreadProcessId($handle,[ref]$owner) -or $owner -ne ${process.pid} -or ![Tray.Win]::ShowWindowAsync($handle,5)){exit 1}
-    `,
-      ],
-    )
+    await promisify(execFile)(process.env.TRAY_SHOW, [String(hwnd), String(process.pid)], {
+      timeout: 5000,
+      windowsHide: true,
+    })
+    step("external-visibility")
     assert.equal(await visibility(false), true, "Native relaunch left the renderer hidden")
     assert.equal(win.isVisible(), true)
+    step("external-capture")
     await shot(process.env.EXTERNAL)
   }
   step("quit")
