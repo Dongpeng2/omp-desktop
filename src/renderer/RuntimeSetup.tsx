@@ -160,8 +160,8 @@ export function RuntimeSetup({
   const cancelled = progress?.code === "cancelled" && progress.step
   const connectionError = state === "profile" || state === "failed" || state === "incompatible"
   const verification = ko
-    ? "시스템 확인 창에서 승인한 뒤 다운로드하고 서명, 무결성, RPC-UI 연결을 검사합니다."
-    : "After system confirmation, Desktop downloads OMP and checks the signature, integrity and RPC-UI connection."
+    ? "다음 창에서 승인하면 OMP를 다운로드하고 서명, 무결성, RPC-UI 연결을 검사합니다."
+    : "After you confirm, Desktop downloads OMP and checks the signature, integrity and RPC-UI connection."
   const source = {
     existing: ko ? "기존 설치본" : "Existing installation",
     managed: ko ? "관리형 설치본" : "Managed installation",

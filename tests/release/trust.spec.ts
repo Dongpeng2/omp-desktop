@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { promptPath } from "../../src/main/prompt-path"
+import { answer, field, prompt } from "../e2e/consent"
 import { expect, test } from "../omp/environment"
 
 // Electron 런처가 아니라 앱 창의 실제 소유 팝업만 조작한다.
@@ -27,7 +27,6 @@ public static class Dialog {
 }'
 $main=[IntPtr][int64]$env:APP_WINDOW
 $owner=$A::FromHandle($main).Current.ProcessId
-function ByName($name){ New-Object System.Windows.Automation.PropertyCondition($A::NameProperty,$name) }
 function ById($id){ New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty,$id) }
 function Click($button){
   if (!$button -or !$button.Current.IsEnabled -or $button.Current.ProcessId -ne $owner) {throw 'Native button unavailable'}
@@ -69,14 +68,7 @@ if (@($select).Count -ne 1 -or $field.Current.ProcessId -ne $owner -or
   throw 'Unconfirmed folder selection'
 }
 Click $select
-$confirm=FindDialog (ByName $env:ACCEPT_LABEL)
-$labels=$confirm.FindAll($desc,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }
-$text=$labels -join ' '
-$nativeField=$env:PROJECT_FIELD.Replace([string][char]10,[Environment]::NewLine)
-if ((!$text.Contains($env:PROJECT_FIELD) -and !$text.Contains($nativeField)) -or !$text.Contains('MCP')) {throw 'Unverified target or missing risk notice'}
-$choice=if ($env:APPROVE -eq 'yes'){$env:ACCEPT_LABEL}else{$env:CANCEL_LABEL}
-Click ($confirm.FindFirst($desc,(ByName $choice)))
-'owner+path+warning verified'
+'owner+path verified'
 `
 
 test("AT02 실제 Windows 폴더·신뢰 대화상자에서 취소한 다음 같은 대상을 승인한다", async ({
@@ -89,17 +81,11 @@ test("AT02 실제 Windows 폴더·신뢰 대화상자에서 취소한 다음 같
     BrowserWindow.getAllWindows()[0]?.getNativeWindowHandle().readUInt32LE(),
   )
   expect(handle).toBeTruthy()
-  const shown = promptPath(workspace)
-  expect(shown.replaceAll("\n", "")).toBe(workspace)
   for (const allow of [false, true]) {
     const env = {
       SystemRoot: process.env.SystemRoot,
       APP_WINDOW: `${handle}`,
       TRIAL_ROOT: workspace,
-      PROJECT_FIELD: `프로젝트 경로:\n${shown}\n\n`,
-      ACCEPT_LABEL: "폴더 신뢰",
-      CANCEL_LABEL: "취소",
-      APPROVE: allow ? "yes" : "no",
     }
     const [, result] = await Promise.all([
       page.getByRole("button", { name: "폴더 열기", exact: true }).click(),
@@ -115,7 +101,11 @@ test("AT02 실제 Windows 폴더·신뢰 대화상자에서 취소한 다음 같
         { env, windowsHide: true, timeout: 30_000 },
       ),
     ])
-    expect(result.stdout).toContain("owner+path+warning verified")
+    expect(result.stdout).toContain("owner+path verified")
+    const panel = await prompt(app, "이 폴더를 신뢰할까요?")
+    await expect(field(panel, "프로젝트 경로")).toHaveText(workspace)
+    await expect(panel.getByRole("alertdialog")).toContainText("MCP")
+    await answer(panel, "폴더 신뢰", allow)
     const item = page.getByRole("navigation").getByText("workspace", { exact: true })
     if (allow) await expect(item).toBeVisible()
     else await expect(item).toBeHidden()

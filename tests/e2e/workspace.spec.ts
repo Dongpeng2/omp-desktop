@@ -46,9 +46,11 @@ test("R01-AC1 빈 프로젝트의 초기 배치와 각 도구 패널을 열고 �
     await tab.click()
     await expect(tab).toHaveAttribute("aria-selected", "true")
     await expect(page.getByRole("tabpanel", { name })).toBeVisible()
+    await expect(page.getByRole("tabpanel", { name })).toContainText("폴더를 열어")
   }
   await page.keyboard.press("Control+Backquote")
   await expect(page.getByRole("region", { name: "터미널" })).toBeVisible()
+  await expect(page.getByRole("region", { name: "터미널" })).toContainText("폴더를 열어")
   await page.screenshot({ path: info.outputPath("panels.png") })
   await page.keyboard.press("Control+Backquote")
   await page.keyboard.press("Control+Shift+b")

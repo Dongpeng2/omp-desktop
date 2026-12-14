@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+    <title>OMP Desktop</title>
+    <style></style>
+  </head>
+  <body role="alertdialog" aria-modal="true" aria-labelledby="title" aria-describedby="notice">
+    <header>
+      <h1 id="title">OMP Desktop</h1>
+      <button class="icon-button" id="close" type="button">
+        <svg class="lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <main aria-labelledby="title">
+      <dl></dl>
+      <p id="notice"></p>
+    </main>
+    <footer>
+      <span id="hint" role="status"></span>
+      <button class="secondary" type="button" id="cancel"></button>
+      <button class="primary" type="button" id="accept" aria-describedby="hint" disabled></button>
+    </footer>
+  </body>
+</html>

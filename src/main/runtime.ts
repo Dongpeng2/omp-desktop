@@ -24,7 +24,6 @@ import {
 } from "./omp/install"
 import { readProfile } from "./omp/profile"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
-import { promptPath } from "./prompt-path"
 import type { Sessions } from "./sessions"
 
 type Candidate = RuntimeStatus["candidates"][number]
@@ -47,6 +46,39 @@ const restricted = [
   "--no-rules",
 ]
 const inspectionModel = "openai/gpt-5.2"
+
+function installationFields(
+  ko: boolean,
+  current: Executable | undefined,
+  target: Omit<Executable, "identity">,
+) {
+  const existing = target.source === "existing"
+  const fields = [
+    {
+      label: ko ? "설치 방식" : "Installation type",
+      value: existing
+        ? ko
+          ? "기존 설치본"
+          : "Existing installation"
+        : ko
+          ? "관리형 설치본"
+          : "Managed installation",
+    },
+    {
+      label: ko ? "현재 버전" : "Current version",
+      value: current?.version ?? (ko ? "선택 안 함" : "None selected"),
+      code: !!current,
+    },
+  ]
+  if (current && current.path !== target.path)
+    fields.push({ label: ko ? "현재 경로" : "Current path", value: current.path, code: true })
+  fields.push(
+    { label: ko ? "대상 버전" : "Target version", value: target.version, code: true },
+    { label: ko ? "대상 경로" : "Target path", value: target.path, code: true },
+    { label: "SHA-256", value: target.sha256, code: true },
+  )
+  return fields
+}
 
 function checkedProfile(cwd: string) {
   try {
@@ -146,13 +178,20 @@ export class Runtime {
           }
         }
         const ko = this.korean()
-        await confirm(
-          this.win,
-          ko,
-          ko ? "이 설치본으로 OMP에 연결할까요?" : "Connect using this installation?",
-          `OMP ${exe.version}\n\n${ko ? "대상 경로" : "Target path"}:\n${promptPath(exe.path)}\n\n${ko ? "기존 OMP 설정과 인증을 사용합니다." : "Uses your existing OMP configuration and credentials."}`,
-          ko ? "연결" : "Connect",
-        )
+        await confirm(this.win, ko, {
+          title: ko ? "이 설치본으로 OMP에 연결할까요?" : "Connect using this installation?",
+          fields: [
+            {
+              label: ko ? "출처" : "Source",
+              value: ko ? "서명된 로컬 실행 파일" : "Signed local executable",
+            },
+            ...installationFields(ko, this.selected?.exe, exe),
+          ],
+          notice: ko
+            ? "승인하면 열려 있는 세션의 연결을 끊고 이 설치본을 실행합니다. 기존 OMP 설정과 인증을 사용합니다."
+            : "Connecting closes any open session connection and runs this executable. Uses your existing OMP configuration and credentials.",
+          action: ko ? "연결" : "Connect",
+        })
         await this.release()
         return this.activate(exe)
       }),
@@ -403,19 +442,39 @@ export class Runtime {
       throw new DesktopError("unsupported")
     const ko = this.korean()
     const updating = offer.target === "update"
+    const replacing = updating && previous?.source === "existing"
     const action = updating ? (ko ? "업데이트" : "Update") : ko ? "설치" : "Install"
-    await confirm(
-      this.win,
-      ko,
-      `OMP ${action}`,
-      [
-        `${ko ? "출처" : "Source"}: can1357/oh-my-pi · GitHub Releases`,
-        `${ko ? "버전" : "Version"}: ${previous?.version ?? "—"} → ${release.version}`,
-        `${ko ? "대상 경로" : "Target path"}:\n${promptPath(offer.path)}`,
-        `SHA-256: ${release.sha256}`,
-      ].join("\n\n"),
+    await confirm(this.win, ko, {
+      title: ko ? `OMP를 ${action}할까요?` : `${action} OMP?`,
+      fields: [
+        { label: ko ? "출처" : "Source", value: "can1357/oh-my-pi · GitHub Releases" },
+        ...installationFields(ko, previous, {
+          source: replacing ? "existing" : "managed",
+          version: release.version,
+          path: offer.path,
+          sha256: release.sha256,
+        }),
+        {
+          label: ko ? "파일 크기" : "File size",
+          value: `${release.size.toLocaleString(ko ? "ko-KR" : "en-US")} ${ko ? "바이트" : "bytes"}`,
+        },
+        {
+          label: ko ? "변경 범위" : "Impact",
+          value: replacing
+            ? ko
+              ? "이전 파일을 보관하고 선택한 경로의 실행 파일만 교체합니다."
+              : "Backs up the current file and replaces only the selected executable."
+            : ko
+              ? "기존 설치본과 설정을 덮어쓰지 않고 별도로 설치합니다."
+              : "Installs separately without replacing existing installations or settings.",
+        },
+      ],
+      notice: ko
+        ? "승인하면 열려 있는 세션의 연결을 끊고 필요한 경우 파일을 내려받습니다. 서명과 무결성, RPC-UI 연결을 확인한 뒤 이 설치본을 선택합니다."
+        : "Approval disconnects any open session and downloads the file if needed. Desktop checks the signature, integrity and RPC-UI connection before selecting this installation.",
       action,
-    )
+      destructive: replacing,
+    })
     if (!this.db || this.win.isDestroyed()) throw new DesktopError("denied")
     await this.release()
     if (previous) this.checkPath(previous)
