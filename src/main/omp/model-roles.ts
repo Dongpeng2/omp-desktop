@@ -3,7 +3,7 @@ import { isMap, isScalar, type YAMLMap } from "yaml"
 import { catalogSchema, type Model } from "../../shared/catalog"
 import type { ModelChoice } from "../../shared/chat"
 import { DesktopError } from "../ipc"
-import { parseConfig } from "./profile"
+import { parseConfig, readProfile } from "./profile"
 
 const roles = ["default", "smol", "slow", "plan", "advisor"] as const
 const selector = /^([\w.-]+)\/([\w.-]+(?:\/[\w.-]+)*)(:low)?$/
@@ -45,20 +45,36 @@ function project(models: readonly Model[], get?: (role: Role) => unknown) {
   return result
 }
 
+export function readRecordedRoles(
+  cwd: string,
+  expectedFingerprint: string,
+  models: readonly Model[],
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const recorded: Partial<Record<keyof Layers, unknown>> = {}
+  const profile = readProfile(cwd, env, recorded)
+  if (profile.fingerprint !== expectedFingerprint) throw new DesktopError("conflict")
+
+  function layer(map: unknown) {
+    const result = {} as Record<Role, Selection | "unknown" | "unset">
+    const values = models.length && isMap(map) ? map : undefined
+    const absent = models.length && map === undefined ? "unset" : "unknown"
+    for (const role of roles) {
+      const value = values ? selection(values.get(role), models) : absent
+      result[role] = value === "unavailable" ? "unknown" : value
+    }
+    return result
+  }
+  return { global: layer(recorded.global), project: layer(recorded.project) }
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
 }
 
 function parseLayer(bytes: Buffer, names: Set<string>) {
   if (bytes.length > 1024 * 1024) throw new DesktopError("unsupported")
-  const parsed = parseConfig(bytes, "config.yml", names)
-  const root = parsed.doc.contents
-  if (
-    isMap(root) &&
-    root.items.some(({ key }) => isScalar(key) && String(key.value).startsWith("modelRoles."))
-  )
-    throw new DesktopError("unsupported")
-  return parsed
+  return parseConfig(bytes, "config.yml", names, true)
 }
 
 export function projectModelRoles(
