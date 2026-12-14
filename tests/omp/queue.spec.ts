@@ -12,9 +12,16 @@ async function begin(
   app: ElectronApplication,
   workspace: string,
   chat: { calls: unknown[]; chunk(n: number, text: string): void },
+  plan = false,
 ) {
   const page = await connect(app, workspace)
   await button(page, "Local 세션 시작").click()
+  if (plan) {
+    const mode = page.getByRole("combobox", { name: "도구 모드" })
+    await mode.selectOption("plan")
+    await answer(await prompt(app, "이 세션에서 계획 도구를 켤까요?"), "계획 도구 켜기")
+    await expect(mode).toHaveValue("plan")
+  }
   const main = page.getByRole("main")
   const input = main.getByRole("textbox", { name: "메시지", exact: true })
   const history = main.getByRole("region", { name: "대화 이력" })
@@ -263,6 +270,32 @@ test("R04-AC7 신뢰 철회 취소: 확인 전에 회수하고 새 등록은 막
   expect(chat.calls).toHaveLength(1)
 })
 
+test("R04·R05 설정 변경 회수: 도구 대화는 두 대기를 회수한 뒤 응답도 중단한다", async ({
+  launch,
+  workspace,
+  ompEnv,
+  chat,
+  agent,
+}) => {
+  const { input, held, queue, status, pair } = await begin(
+    await launch("ko", ompEnv),
+    workspace,
+    chat,
+    true,
+  )
+  await pair()
+  await input.fill("전송하지 않은 초안")
+  await writeFile(
+    join(agent, "config.yml"),
+    "mcp: { shared: false }\nmodelRoles: { default: vllm/gamma }\n",
+  )
+  await expect.poll(() => chat.closed(0)).toBe(true)
+  await expect(held).toHaveText([/요청 · 전달 미확인\s*시작 질문/, ...returnedPair])
+  await expect(queue).toHaveCount(0)
+  await expect(status("결과 미확인")).toBeVisible()
+  await expect(input).toHaveValue("전송하지 않은 초안")
+  expect(chat.calls).toHaveLength(1)
+})
 test("R04-AC7 설정 변경 회수: 대기한 두 종류는 전송하지 않고 새 입력을 보존한다", async ({
   launch,
   workspace,

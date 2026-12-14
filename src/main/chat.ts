@@ -485,9 +485,9 @@ export class Chat {
     this.tools.revoke()
     this.update()
     void this.serialize(async () => {
+      await this.reclaimQueue()
       if ((reason !== "profile" || this.tools.mode) && this.active && !this.active.turn.done)
-        if (reason !== "profile" && this.active && !this.active.turn.done)
-          await this.abort(this.active)
+        await this.abort(this.active)
     }).catch(() => {
       if (!this.closed) this.uncertain()
     })
