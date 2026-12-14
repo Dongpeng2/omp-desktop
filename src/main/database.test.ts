@@ -12,6 +12,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { expect, onTestFinished, test } from "vitest"
+import { legacyNotifications } from "../../tests/fixtures/legacy-notifications"
 import { openDatabase, transaction } from "./database"
 
 function directory() {
@@ -30,6 +31,10 @@ const project = `
     VALUES('s', 'store', 'external', '제목', 1, 2, 100);
 `
 
+const notificationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+const ticket = "bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb"
+const requestId = "cccccccc-cccc-4ccc-accc-cccccccccccc"
+
 test("R15-AC1 · R14-AC3 재시작 후 프로젝트, 세션 색인, 사용량, 알림과 복구 상태를 유지한다", () => {
   const dir = directory()
   using db = openDatabase(dir)
@@ -39,8 +44,8 @@ test("R15-AC1 · R14-AC3 재시작 후 프로젝트, 세션 색인, 사용량, �
     INSERT INTO recovery(sessionId, kind, itemKey, revision, body, updatedAt)
       VALUES('s', 'composer', 'draft', 4, '초안', 102);
     INSERT INTO usage(sessionId, sourceKey, measuredAt, outputTokens) VALUES('s', 'r', 103, 9);
-    INSERT INTO notifications(id, sessionId, runId, kind, createdAt)
-      VALUES('n', 's', 'r', 'question', 104);
+    INSERT INTO notifications(id, sessionId, runId, kind, targetKey, createdAt)
+      VALUES('${notificationId}', 's', 'r', 'question', '${ticket}', 104);
     UPDATE appState SET cleanExit=0, selectedProjectId='p', selectedSessionId='s', openItems='["s"]',
       runtimePath='runtime', runtimeIdentity='build';
   `),
@@ -52,7 +57,7 @@ test("R15-AC1 · R14-AC3 재시작 후 프로젝트, 세션 색인, 사용량, �
     reopened
       .prepare(`
     SELECT name, p.sortOrder AS projectOrder, i.title, i.pinned, i.sortOrder, u.outputTokens,
-      u.cost, n.kind, r.state, d.body, a.cleanExit, a.openItems, a.runtimePath, a.runtimeIdentity
+      u.cost, n.kind, n.targetKey, r.state, d.body, a.cleanExit, a.openItems, a.runtimePath, a.runtimeIdentity
     FROM appState a JOIN projects p ON a.selectedProjectId=p.id
     JOIN workspaces w ON w.projectId=p.id JOIN sessions s ON s.workspaceId=w.id AND s.id=a.selectedSessionId
     JOIN sessionIndex i ON i.sessionId=s.id JOIN usage u ON u.sessionId=s.id
@@ -69,6 +74,7 @@ test("R15-AC1 · R14-AC3 재시작 후 프로젝트, 세션 색인, 사용량, �
     outputTokens: 9,
     cost: null,
     kind: "question",
+    targetKey: ticket,
     state: "running",
     body: "초안",
     cleanExit: 0,
@@ -108,6 +114,12 @@ test.each([
   ["복구 상태 소실", "DELETE FROM appState;"],
   ["신뢰 제약 소실", "DROP INDEX activeProject;"],
   [
+    "숨은 문자가 붙은 알림 대상",
+    `PRAGMA ignore_check_constraints=ON;
+    INSERT INTO runs(id, sessionId, state, startedAt) VALUES('r', 's', 'running', 100);
+    INSERT INTO notifications VALUES('${notificationId}', 's', 'r', 'question', '${ticket}'||char(0), 101, NULL);`,
+  ],
+  [
     "거절한 초안도 잠그는 미배포 요청 원장",
     `DROP TABLE requests; CREATE TABLE requests (
     id TEXT PRIMARY KEY,
@@ -139,10 +151,116 @@ test.each([
   expectProtected(dir)
 })
 
+const legacyInbox = `${legacyNotifications}
+  PRAGMA user_version=4;
+  ${project}
+  INSERT INTO runs(id, sessionId, state, startedAt) VALUES('r', 's', 'completed', 100);
+  INSERT INTO notifications VALUES('${notificationId}', 's', 'r', 'completed', NULL, 104, 105);
+`
+
+test.each([
+  ["실행 누락", "NULL, 'error', NULL", /NOT NULL/],
+  ["질문 대상 누락", "'r', 'question', NULL", /CHECK/],
+  ["원문 대상", "'r', 'approval', 'text'", /CHECK/],
+  ["종료 중복", "'r', 'completed', NULL", /UNIQUE/],
+  ["종료 결과 충돌", "'r', 'error', NULL", /UNIQUE/],
+] as const)("R07-AC3 v4 알림 %s 시 변환을 취소하고 원본과 백업을 보존한다", (_, row, failure) => {
+  const dir = directory()
+  using old = openDatabase(dir)
+  old.exec(`${legacyInbox}
+    INSERT INTO notifications VALUES('${requestId}', 's', ${row}, 106, NULL);`)
+  const rows = old.prepare("SELECT * FROM notifications ORDER BY id").all()
+  old.close()
+
+  expectProtected(dir, failure)
+  const backup = readdirSync(dir).find((name) => name.startsWith("desktop-v4-"))
+  expect(backup).toBeDefined()
+  using saved = new DatabaseSync(join(dir, String(backup), "desktop.sqlite"), { readOnly: true })
+  expect(saved.prepare("PRAGMA user_version").get()?.user_version).toBe(4)
+  expect(saved.prepare("SELECT * FROM notifications ORDER BY id").all()).toEqual(rows)
+})
+
+test("R07-AC3 알림에는 정확한 v4 UUID·종류별 대상·유효한 시각만 저장한다", () => {
+  using db = openDatabase(directory())
+  db.exec(`${project}
+    INSERT INTO runs(id, sessionId, state, startedAt) VALUES('r', 's', 'running', 100);`)
+  const insert = db.prepare("INSERT INTO notifications VALUES(?, 's', 'r', ?, ?, ?, ?)")
+  for (const invalid of [
+    "not-a-uuid",
+    ticket.toUpperCase(),
+    ticket.replace("-4", "-1"),
+    ticket.replace("-9", "-7"),
+    ticket.replace("-", "a"),
+    `${ticket}\0tail`,
+  ]) {
+    expect(() => insert.run(invalid, "completed", null, 101, null)).toThrow(/CHECK/)
+    expect(() => insert.run(notificationId, "question", invalid, 101, null)).toThrow(/CHECK/)
+  }
+  expect(() => insert.run(notificationId, "unknown", null, 101, null)).toThrow(/CHECK/)
+  expect(() => insert.run(notificationId, "error", ticket, 101, null)).toThrow(/CHECK/)
+  expect(() => insert.run(notificationId, "approval", null, 101, null)).toThrow(/CHECK/)
+  for (const [created, read] of [
+    [-1, null],
+    [101.5, null],
+    [101, 100],
+    [101, 101.5],
+    [101, 8640000000000001],
+    [8640000000000001, null],
+  ] as const) {
+    expect(() => insert.run(notificationId, "question", ticket, created, read)).toThrow(
+      /CHECK|INTEGER/,
+    )
+  }
+  insert.run(notificationId, "question", ticket, 101, null)
+  for (const kind of ["question", "approval"]) {
+    expect(() => insert.run(requestId, kind, ticket, 102, null)).toThrow(/UNIQUE/)
+  }
+  insert.run(requestId, "approval", notificationId, 103, null)
+})
+
+test("R07-AC4 v4의 읽음·안 읽음 알림을 보존하고 원래 대상에 읽음 시각만 한 번 기록한다", () => {
+  const dir = directory()
+  using old = openDatabase(dir)
+  old.exec(`${legacyInbox}
+    INSERT INTO notifications VALUES('${requestId}', 's', 'r', 'approval', '${ticket}', 102, NULL);`)
+  const rows = old.prepare("SELECT * FROM notifications ORDER BY id").all()
+  old.close()
+
+  using db = openDatabase(dir)
+  expect(db.prepare("SELECT * FROM notifications ORDER BY id").all()).toEqual(rows)
+  db.exec(`INSERT INTO sessions VALUES('other', 'w');
+    INSERT INTO runs(id, sessionId, state, startedAt) VALUES('r2','s','completed',100),('r3','other','completed',100);`)
+  for (const change of [
+    `id='${ticket}'`,
+    "runId='r2'",
+    "sessionId='other', runId='r3'",
+    "kind='question'",
+    `targetKey='${notificationId}'`,
+    "createdAt=103",
+  ]) {
+    expect(() => db.exec(`UPDATE notifications SET ${change} WHERE readAt IS NULL`)).toThrow(
+      /immutable/,
+    )
+  }
+  expect(() => db.exec("UPDATE notifications SET readAt=101 WHERE readAt IS NULL")).toThrow(/CHECK/)
+  db.exec("UPDATE notifications SET readAt=102 WHERE readAt IS NULL")
+  expect(() => db.exec("UPDATE notifications SET readAt=NULL")).toThrow(/immutable/)
+  expect(() => db.exec("UPDATE notifications SET readAt=106")).toThrow(/immutable/)
+  expect(() => db.exec("DELETE FROM runs WHERE id='r'")).toThrow(/FOREIGN KEY/)
+  db.close()
+
+  using reopened = openDatabase(dir)
+  expect(reopened.prepare("SELECT id, readAt FROM notifications ORDER BY id").all()).toEqual([
+    { id: notificationId, readAt: 105 },
+    { id: requestId, readAt: 102 },
+  ])
+})
+
 test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기존 세션을 함께 찾는다", () => {
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
+    ${legacyNotifications}
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     PRAGMA user_version=2;
@@ -167,6 +285,7 @@ test("R04-AC6 v3의 기존 초안과 전송 도중 끊긴 입력을 별도로 �
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
+    ${legacyNotifications}
     DROP TABLE IF EXISTS requests;
     PRAGMA user_version=3;
     INSERT INTO recovery(sessionId,kind,itemKey,revision,body,updatedAt)
@@ -191,6 +310,7 @@ function versionOne(dir: string) {
   using db = openDatabase(dir)
   db.exec(`${project}
     UPDATE appState SET selectedSessionId='s', cleanExit=0;
+    ${legacyNotifications}
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     ALTER TABLE appState DROP COLUMN runtimeIdentity;
@@ -226,7 +346,7 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   })
 
   using upgraded = openDatabase(dir)
-  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(4)
+  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5)
   expect(
     upgraded
       .prepare(`SELECT i.title, i.revision, a.cleanExit FROM appState a
@@ -385,7 +505,7 @@ test("R15-AC1 · R14-AC3 중복 사용량·다른 세션의 알림을 거부하�
   ).toThrow(/UNIQUE/)
   expect(() =>
     db.exec(`INSERT INTO notifications(id, sessionId, runId, kind, createdAt)
-    VALUES('n', 'other', 'r', 'error', 113)`),
+    VALUES('${notificationId}', 'other', 'r', 'error', 113)`),
   ).toThrow(/FOREIGN KEY/)
   expect(() =>
     db.exec(`INSERT INTO sessionIndex(sessionId, storeKey, ompSessionId, title, pinned, sortOrder, lastOpenedAt)

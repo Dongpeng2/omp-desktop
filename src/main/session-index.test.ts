@@ -206,9 +206,10 @@ test("R03-AC9 현재 휴지통 항목만 지우고 미신뢰·비활성 프로�
   db.prepare(
     "INSERT INTO runs(id, sessionId, state, startedAt, endedAt) VALUES ('r', ?, 'completed', 1, 2)",
   ).run(first.sessionId)
+  const notificationId = randomUUID()
   db.exec(`INSERT INTO checkpoints(id, runId, state, createdAt) VALUES ('cp', 'r', 'ready', 1);
     INSERT INTO notifications(id, sessionId, runId, kind, createdAt)
-      SELECT 'n', sessionId, id, 'completed', 2 FROM runs WHERE id = 'r';`)
+      SELECT '${notificationId}', sessionId, id, 'completed', 2 FROM runs WHERE id = 'r';`)
   expect(() => index.edit({ ...purge, projectId: b.projectId })).toThrow("notFound")
   expect(() => index.checkPurge(first, 2)).toThrow("stale")
   expect(() => index.edit({ ...purge, revision: 2 })).toThrow("stale")
@@ -222,8 +223,8 @@ test("R03-AC9 현재 휴지통 항목만 지우고 미신뢰·비활성 프로�
     db
       .prepare(`SELECT s.id FROM sessions s JOIN runs r ON r.sessionId = s.id
     JOIN notifications n ON n.runId = r.id JOIN checkpoints c ON c.runId = r.id
-    WHERE n.id = 'n' AND c.id = 'cp'`)
-      .get()?.id,
+    WHERE n.id = ? AND c.id = 'cp'`)
+      .get(notificationId)?.id,
   ).toBe(first.sessionId)
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([])
 })
