@@ -77,6 +77,29 @@ function directory(ctx: OwnerContext, folder: string) {
   return { path, stat }
 }
 
+function failure(error: unknown): never {
+  if (error instanceof DesktopError) throw error
+  if (error instanceof Error && "code" in error) {
+    if (error.code === "ENOENT") throw new DesktopError("notFound")
+    if (error.code === "EPERM" || error.code === "EACCES") throw new DesktopError("denied")
+  }
+  throw new DesktopError("io")
+}
+
+// 게시 중에는 대상이 분리될 수 있다. 파일 자체는 읽기·게시 담당자가 검증한다.
+export function assertDocument(ctx: OwnerContext, path: string): void {
+  try {
+    authorize(ctx)
+    const slash = path.lastIndexOf("/")
+    if (slash === 0) throw new DesktopError("invalid")
+    const parent = directory(ctx, slash < 0 ? "" : path.slice(0, slash))
+    const name = path.slice(slash + 1)
+    checkName(name, join(parent.path, name))
+  } catch (error) {
+    failure(error)
+  }
+}
+
 type Item = { path: string; directory: boolean; text?: string; line?: number; column?: number }
 
 async function content(ctx: OwnerContext, path: string, parent: BigIntStats, file: BigIntStats) {
@@ -239,12 +262,7 @@ async function browse(
     }
     return { items, skipped, unsupported, truncated, next }
   } catch (error) {
-    if (error instanceof DesktopError) throw error
-    if (error instanceof Error && "code" in error) {
-      if (error.code === "ENOENT") throw new DesktopError("notFound")
-      if (error.code === "EPERM" || error.code === "EACCES") throw new DesktopError("denied")
-    }
-    throw new DesktopError("io")
+    failure(error)
   }
 }
 

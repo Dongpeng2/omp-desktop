@@ -243,6 +243,24 @@ const migrations = [
      hash TEXT NOT NULL CHECK (length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
      readAt INTEGER NOT NULL CHECK (readAt BETWEEN 0 AND 8640000000000000)
    ) STRICT;`,
+
+  `CREATE TABLE terminalLeases (
+    terminalId TEXT PRIMARY KEY,
+    workspaceId TEXT NOT NULL REFERENCES workspaces(id),
+    generation TEXT NOT NULL,
+    jobKey TEXT NOT NULL UNIQUE,
+    shellId TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('opening','bound')),
+    proof TEXT,
+    CHECK ((state='opening' AND proof IS NULL) OR (state='bound' AND proof IS NOT NULL AND json_valid(proof)))
+  ) STRICT;`,
+
+  `CREATE TABLE editorDrafts (
+    draftId TEXT PRIMARY KEY, workspaceId TEXT NOT NULL REFERENCES workspaces(id),
+    rootIdentity TEXT NOT NULL, relativePath TEXT NOT NULL, pathKey TEXT NOT NULL,
+    version TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), ciphertext BLOB NOT NULL,
+    updatedAt INTEGER NOT NULL, UNIQUE(rootIdentity,pathKey)
+  ) STRICT;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {

@@ -29,6 +29,36 @@ const project = `
   INSERT INTO sessionIndex(sessionId, storeKey, ompSessionId, title, pinned, sortOrder, lastOpenedAt)
     VALUES('s', 'store', 'external', '제목', 1, 2, 100);
 `
+test("R08-AC3 미저장본은 같은 물리 폴더의 같은 파일을 중복 선점하지 않고 소유 작업 위치에서만 복구한다", () => {
+  const dir = directory()
+  const sealed = Buffer.of(17, 240, 99)
+  {
+    using db = openDatabase(dir)
+    db.exec(project)
+    const save = db.prepare(
+      "INSERT INTO editorDrafts VALUES(?, ?, 'volume:file', ?, 'SRC/A.TXT', 'fingerprint', ?, ?, 411)",
+    )
+    expect(() => save.run("draft", "w", "src/A.txt", 0, sealed)).toThrow(/CHECK/)
+    expect(() => save.run("draft", "other", "src/A.txt", 1, sealed)).toThrow(/FOREIGN KEY/)
+    save.run("draft", "w", "src/A.txt", 1, sealed)
+    expect(() => save.run("other", "w", "src/a.txt", 1, sealed)).toThrow(/UNIQUE/)
+  }
+  using restored = openDatabase(dir)
+  expect(
+    restored
+      .prepare(
+        "SELECT draftId,relativePath,revision,ciphertext FROM editorDrafts WHERE workspaceId='w'",
+      )
+      .all(),
+  ).toEqual([
+    {
+      draftId: "draft",
+      relativePath: "src/A.txt",
+      revision: 1,
+      ciphertext: new Uint8Array(sealed),
+    },
+  ])
+})
 
 test("R15-AC1 · R14-AC3 재시작 후 프로젝트, 세션 색인, 사용량, 알림과 복구 상태를 유지한다", () => {
   const dir = directory()
@@ -140,7 +170,7 @@ test.each([
 })
 
 function versionFour(db: DatabaseSync) {
-  db.exec(`DROP TABLE mutations; DROP TABLE usageCursor;
+  db.exec(`DROP TABLE editorDrafts; DROP TABLE terminalLeases; DROP TABLE mutations; DROP TABLE usageCursor;
     ALTER TABLE usage DROP COLUMN rowHash;
     ALTER TABLE usage DROP COLUMN costReason;
     ALTER TABLE usage DROP COLUMN outcome;
@@ -160,7 +190,7 @@ test("R07-AC2 v4 백업과 미확인 사용량을 보존하고 원본 검증을 
   old.close()
 
   using db = openDatabase(dir)
-  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(6)
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(8)
   expect(
     db
       .prepare(`SELECT inputTokens, rowHash, outcome, costReason, readAt FROM usage
@@ -220,7 +250,6 @@ test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기�
   using old = openDatabase(dir)
   versionFour(old)
   old.exec(`${project}
-    DROP TABLE IF EXISTS terminalLeases;
     DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
@@ -245,9 +274,8 @@ test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기�
 test("R08-AC4 / R14-AC2 v4에서 복구한 세션에 미확인 탭만 남기고 실행 권한은 복원하지 않는다", () => {
   const dir = directory()
   using prior = openDatabase(dir)
-  prior.exec(
-    `${project} DROP TABLE IF EXISTS terminalLeases; DROP TABLE mutations; PRAGMA user_version=4;`,
-  )
+  versionFour(prior)
+  prior.exec(project)
   prior.close()
   using migrated = openDatabase(dir)
   expect(migrated.prepare("SELECT * FROM terminalLeases").get()).toBeUndefined()
@@ -271,7 +299,6 @@ test("R04-AC6 v3의 기존 초안과 전송 도중 끊긴 입력을 별도로 �
   using old = openDatabase(dir)
   versionFour(old)
   old.exec(`${project}
-    DROP TABLE IF EXISTS terminalLeases;
     DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     PRAGMA user_version=3;
@@ -298,7 +325,6 @@ function versionOne(dir: string) {
   versionFour(db)
   db.exec(`${project}
     UPDATE appState SET selectedSessionId='s', cleanExit=0;
-    DROP TABLE IF EXISTS terminalLeases;
     DROP TABLE IF EXISTS mutations;
     DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
@@ -335,7 +361,7 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   })
 
   using upgraded = openDatabase(dir)
-  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(6)
+  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(8)
   expect(
     upgraded
       .prepare(`SELECT i.title, i.revision, a.cleanExit FROM appState a
