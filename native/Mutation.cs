@@ -161,6 +161,11 @@ static partial class Mutation
     {
         string[] request = Line(180000).Split(' ');
 #if INDEX_PROBE
+        if (request[0] == "O1")
+        {
+            ProbeLooseObject(request);
+            return;
+        }
         if (request[0] == "I1")
         {
             PublishIndex(request);
