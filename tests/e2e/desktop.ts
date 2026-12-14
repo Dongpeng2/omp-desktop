@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test as base } from "@playwright/test"
@@ -9,7 +9,7 @@ export const test = base.extend<{
   launch: (lang?: string, env?: Record<string, string>) => Promise<ElectronApplication>
 }>({
   home: async ({ browserName }, use) => {
-    const home = await mkdtemp(join(tmpdir(), `omp-desktop-${browserName}-`))
+    const home = await mkdtemp(join(await realpath(tmpdir()), `omp-desktop-${browserName}-`))
     try {
       await use(home)
     } finally {
