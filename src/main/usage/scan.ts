@@ -73,7 +73,10 @@ export async function scan(
       if (row.type === "custom") verify(typeof row.customType === "string" && row.customType)
     }
     const identity = hash("sha256", row.id)
-    entries.push(measurement ? { identity, rowHash, measurement } : { identity, rowHash })
+    if (measurement) entries.push({ identity, rowHash, measurement })
+    else if (row.type === "custom" && row.customType === "session_activation")
+      entries.push({ identity, rowHash, activation: true })
+    else entries.push({ identity, rowHash })
   }
 
   await readOriginal(

@@ -18,5 +18,5 @@ export type Cursor = { offset: number; hash: string }
 export type Scan = {
   parentSession?: string
   cursor: Cursor
-  entries: { identity: string; rowHash: string; measurement?: Measurement }[]
+  entries: { identity: string; rowHash: string; measurement?: Measurement; activation?: true }[]
 }

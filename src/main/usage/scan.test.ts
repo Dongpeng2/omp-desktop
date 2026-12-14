@@ -89,7 +89,7 @@ test("R07-AC2 모든 가지의 물리 순서와 LF 포함 원본을 증명하고
     hash: digest(`${saved.storeKey}\0${raw}`),
   })
   expect(result.entries).toEqual([
-    { identity: digest("start"), rowHash: digest(start) },
+    { identity: digest("start"), rowHash: digest(start), activation: true },
     {
       identity: digest("reply"),
       rowHash: digest(reply),
