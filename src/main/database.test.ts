@@ -108,6 +108,21 @@ test.each([
   ["복구 상태 소실", "DELETE FROM appState;"],
   ["신뢰 제약 소실", "DROP INDEX activeProject;"],
   [
+    "거절한 초안도 잠그는 미배포 요청 원장",
+    `DROP TABLE requests; CREATE TABLE requests (
+    id TEXT PRIMARY KEY,
+    sessionId TEXT NOT NULL,
+    runId TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'steer', 'followUp')),
+    revision INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    anchor TEXT NOT NULL,
+    reason TEXT CHECK (reason IN ('unknown', 'removed', 'returned', 'rejected')),
+    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id),
+    UNIQUE (sessionId, revision)
+  ) STRICT;`,
+  ],
+  [
     "손상된 권한",
     "PRAGMA ignore_check_constraints=ON; UPDATE projects SET approvalMode='invalid';",
   ],
@@ -128,7 +143,7 @@ test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기�
   const dir = directory()
   using old = openDatabase(dir)
   old.exec(`${project}
-    DROP TABLE IF EXISTS terminalLeases;
+    DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     PRAGMA user_version=2;
   `)
@@ -148,32 +163,35 @@ test("R03-AC2 v2 업그레이드 후 등록 직전에 중단한 Worktree와 기�
   expect(readdirSync(dir).some((name) => name.startsWith("desktop-v2-"))).toBe(true)
 })
 
-test("R08-AC4 / R14-AC2 v3에서 복구한 세션에 미확인 탭만 남기고 실행 권한은 복원하지 않는다", () => {
+test("R04-AC6 v3의 기존 초안과 전송 도중 끊긴 입력을 별도로 보존한다", () => {
   const dir = directory()
-  using prior = openDatabase(dir)
-  prior.exec(`${project} DROP TABLE IF EXISTS terminalLeases; PRAGMA user_version=3;`)
-  prior.close()
-  using migrated = openDatabase(dir)
-  expect(migrated.prepare("SELECT * FROM terminalLeases").get()).toBeUndefined()
-  migrated.exec(
-    "INSERT INTO terminalLeases SELECT 'tab',workspaceId,'origin','opaque','cmd','opening',NULL FROM sessions WHERE id='s'",
-  )
-  migrated.close()
-  using reopened = openDatabase(dir)
+  using old = openDatabase(dir)
+  old.exec(`${project}
+    DROP TABLE IF EXISTS requests;
+    PRAGMA user_version=3;
+    INSERT INTO recovery(sessionId,kind,itemKey,revision,body,updatedAt)
+    VALUES ('s','composer','input',3,'다음 초안',102);
+    INSERT INTO runs(id,sessionId,state,startedAt) VALUES ('r','s','running',101);
+  `)
+  old.close()
+  using db = openDatabase(dir)
+  db.exec(`INSERT INTO requests(id,sessionId,runId,kind,revision,body,anchor)
+    VALUES ('a','s','r','prompt',2,'전송한 내용','before')`)
+  db.close()
+  using current = openDatabase(dir)
   expect(
-    reopened
-      .prepare(
-        `SELECT t.state,t.proof,i.title FROM terminalLeases t JOIN sessions s ON s.workspaceId=t.workspaceId JOIN sessionIndex i ON s.id=i.sessionId`,
-      )
+    current
+      .prepare(`SELECT d.body draft, q.body sent FROM recovery d JOIN requests q
+    ON q.sessionId=d.sessionId WHERE q.id='a' AND d.itemKey='input'`)
       .get(),
-  ).toEqual({ state: "opening", proof: null, title: "제목" })
+  ).toEqual({ draft: "다음 초안", sent: "전송한 내용" })
   expect(readdirSync(dir).some((name) => name.startsWith("desktop-v3-"))).toBe(true)
 })
 function versionOne(dir: string) {
   using db = openDatabase(dir)
   db.exec(`${project}
     UPDATE appState SET selectedSessionId='s', cleanExit=0;
-    DROP TABLE IF EXISTS terminalLeases;
+    DROP TABLE IF EXISTS requests;
     DROP TABLE IF EXISTS worktreeIntents;
     ALTER TABLE appState DROP COLUMN runtimeIdentity;
     ALTER TABLE appState DROP COLUMN runtimePath;

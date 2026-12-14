@@ -1,0 +1,117 @@
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+import { button, connect } from "./actions"
+import { expect, test } from "./chat-fixture"
+
+test("R04-AC1·4·5 실제 한글 조각, 접수와 완료, 실행 전 선택과 원본 설정 유지", async ({
+  launch,
+  workspace,
+  agent,
+  ompEnv,
+  chat,
+}, info) => {
+  test.setTimeout(120_000)
+  const original = await readFile(join(agent, "config.yml"), "utf8")
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  await button(page, "Local 세션 시작").click()
+  const main = page.getByRole("main")
+  await expect(main).toContainText("vllm/alpha")
+  const input = main.getByRole("textbox", { name: "메시지", exact: true })
+  await expect(input).toBeEditable({ timeout: 4000 })
+  await input.fill("한글")
+  await input.press("Shift+Enter")
+  await input.pressSequentially("markdown")
+  await expect(input).toHaveValue("한글\nmarkdown")
+  expect(chat.calls).toHaveLength(0)
+  await input.press("Enter")
+  await expect.poll(() => chat.calls.length).toBe(1)
+  const call = chat.calls[0]
+  if (!call) throw new Error("Expected OMP request")
+  expect(call.model).toBe("alpha")
+  expect(call.tools).toBeUndefined()
+  expect(JSON.stringify(call.messages)).toContain("한글\\nmarkdown")
+  await expect(input).toHaveValue("")
+  await input.fill("새로운 초안")
+  chat.chunk(0, "답변 첫 조각")
+  await expect(main).toContainText("답변 첫 조각")
+  await expect(button(page, "중단")).toBeEnabled()
+  await page.screenshot({ path: info.outputPath("streaming.png") })
+  chat.finish(
+    0,
+    " — **두 번째**\n\n```ts\nconst value = 42\n```\n\n<script>throw new Error()</script>",
+  )
+  await expect(main.locator("strong").filter({ hasText: "두 번째" })).toContainText("두 번째")
+  await expect(main.locator("pre")).toContainText("const value = 42")
+  await expect(main.locator("script")).toHaveCount(0)
+  await expect(main).toContainText("완료")
+  await expect(input).toHaveValue("새로운 초안")
+  expect((await main.innerText()).match(/답변 첫 조각/g)).toHaveLength(1)
+  expect(chat.calls).toHaveLength(1)
+  await page.screenshot({ path: info.outputPath("answered.png") })
+  expect(await readFile(join(agent, "config.yml"), "utf8")).toBe(original)
+})
+
+test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 키보드로 조작한다", async ({
+  launch,
+  workspace,
+  ompEnv,
+  chat,
+}, info) => {
+  test.setTimeout(117000)
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  await button(page, "Local 세션 시작").click()
+  const main = page.getByRole("main")
+  await expect(main).toContainText("vllm/alpha")
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  const input = main.getByRole("textbox", { name: "Message", exact: true })
+  await input.fill("First question")
+  await input.press("Enter")
+  await expect.poll(() => chat.calls.length).toBe(1)
+  chat.chunk(0, "Partial answer / 한글 조각")
+  await expect(main.getByRole("region", { name: "Conversation history" })).toContainText(
+    "Partial answer",
+  )
+  await expect(button(page, "Stop")).toBeEnabled()
+  await page.screenshot({ path: info.outputPath("dark-english-stream.png") })
+  try {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
+    await input.fill("Next question in the same session")
+    await input.press("Enter")
+    const list = main.getByRole("list", { name: "Queue" })
+    await expect(list).toContainText("Next question")
+    await expect(button(page, "Stop")).toBeInViewport({ ratio: 1 })
+    await expect(input).toBeInViewport({ ratio: 1 })
+    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(27, 28, 31)")
+    await expect(main.getByText("Partial answer / 한글 조각", { exact: true })).toBeInViewport({
+      ratio: 0.5,
+      timeout: 3200,
+    })
+    await button(page, "Stop").focus()
+    await page.screenshot({ path: info.outputPath("dark-english-small.png") })
+    await page.keyboard.press("Enter")
+    await expect(main.getByRole("list", { name: "Saved inputs" })).toContainText("Next question")
+    await expect(button(page, "Move to input")).toBeVisible()
+    await expect(main.getByRole("status").filter({ hasText: "Stopped" })).toBeVisible()
+    await page.screenshot({ path: info.outputPath("dark-english-recalled.png") })
+    await button(page, "Move to input").press("Enter")
+    await expect(input).toHaveValue("Next question in the same session")
+    await expect(button(page, "Send")).toBeEnabled()
+    expect(chat.calls).toHaveLength(1)
+  } finally {
+    // 실패 중 열린 응답이 종료 확인창에서 테스트를 막지 않아야 한다.
+    if (
+      await button(page, "Stop")
+        .isEnabled({ timeout: 400 })
+        .catch(() => false)
+    ) {
+      await button(page, "Stop").click({ timeout: 3000 })
+      await expect(button(page, "Send")).toBeVisible()
+    }
+  }
+})

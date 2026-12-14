@@ -67,9 +67,14 @@ export function launch() {
   const { root, token, target, data } = boot
   const downloads = join(root, "downloads")
   let restart = false
-  function distribution(reserve: () => Promise<() => void>, close: () => void): Distribution {
+  function distribution(
+    requireIdle: () => void,
+    reserve: () => Promise<() => void>,
+    close: () => void,
+  ): Distribution {
     return {
       target,
+      requireIdle,
       async prepare() {
         const name = `${randomUUID()}.download`
         const reply = await exchange(`PREPARE ${token} ${name}`)

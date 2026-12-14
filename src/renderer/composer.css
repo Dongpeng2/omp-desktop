@@ -1,0 +1,155 @@
+.composer {
+  justify-self: center;
+  width: min(728px, 100% - clamp(24px, 10cqw, 88px));
+  min-height: 0;
+  max-height: clamp(88px, 56cqh, 448px);
+  padding-block: 4px 8px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.composer-extras:not(:empty) {
+  max-height: clamp(48px, 16cqh, 144px);
+  margin-bottom: 8px;
+  padding-inline: 8px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.composer-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  border-top: 1px solid var(--line);
+  padding-block: 4px;
+}
+.composer-list bdi {
+  flex: 1 1 144px;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.composer-list .actions {
+  margin-left: auto;
+}
+.composer-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px solid var(--control);
+  background: var(--input);
+}
+.composer-input textarea {
+  grid-column: 1 / -1;
+  field-sizing: content;
+  width: 100%;
+  min-height: 36px;
+  max-height: clamp(40px, 16cqh, 160px);
+  resize: none;
+  border: none;
+  font-size: 16px;
+  line-height: 1.6;
+  scrollbar-width: thin;
+}
+.composer-input:has(textarea:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.composer-input textarea:focus-visible {
+  outline: none;
+}
+.composer-input .primary {
+  width: 40px;
+  height: 40px;
+  justify-content: center;
+  padding: 0;
+  border-radius: 50%;
+}
+.composer-input .lucide-square {
+  width: 16px;
+  height: 16px;
+}
+.composer-toolbar {
+  min-height: 40px;
+  gap: 4px 12px;
+}
+.composer-pickers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+}
+.composer-pickers select {
+  field-sizing: content;
+  border: none;
+  padding-inline: 4px;
+  text-overflow: ellipsis;
+}
+.composer-pickers select:enabled:hover {
+  background-color: var(--hover);
+}
+.composer-pickers .composer-model {
+  font-weight: 600;
+  max-width: min(32cqw, 252px);
+}
+.composer-hint {
+  margin: 4px 12px 0;
+  row-gap: 0;
+}
+.composer-hint [role="status"]:empty {
+  display: none;
+}
+.composer-hint [data-state="running"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.composer-hint [data-state="error"] {
+  color: var(--error);
+}
+@container session (width < 560px) or (height < 420px) {
+  .composer {
+    width: calc(100% - 24px);
+    padding-block: 4px;
+  }
+  .composer-input {
+    gap: 4px 8px;
+    padding: 8px;
+  }
+  .composer-input textarea {
+    grid-column: 1;
+  }
+  .composer-input .primary {
+    grid-area: 1 / 2;
+    width: 36px;
+    height: 36px;
+  }
+  .composer-toolbar {
+    grid-column: 1 / -1;
+    min-height: var(--control-height);
+  }
+  .composer-pickers {
+    gap: 4px;
+  }
+  .composer-pickers .composer-model {
+    flex: none;
+    max-width: min(42cqw, 144px);
+  }
+  .composer-extras:not(:empty) {
+    max-height: clamp(64px, 24cqh, 120px);
+    margin-bottom: 4px;
+  }
+  .composer-list > p.hint {
+    margin-bottom: 2px;
+  }
+  .composer-hint {
+    margin-inline: 4px;
+  }
+}
+@media (forced-colors: active) {
+  .composer-input:has(textarea:focus-visible) {
+    outline-color: Highlight;
+  }
+}

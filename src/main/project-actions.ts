@@ -6,7 +6,7 @@ import { choose, confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import type { Projects } from "./projects"
 import type { Runtime } from "./runtime"
-import type { Terminals } from "./terminal/terminals"
+import type { Sessions } from "./sessions"
 
 function projectPath(path: string, ko: boolean) {
   return { label: ko ? "프로젝트 경로" : "Project path", value: path, code: true }
@@ -52,7 +52,7 @@ export function bindProjects(
   store: Projects | undefined,
   runtime: Runtime,
   korean: () => boolean,
-  terminals?: Terminals,
+  sessions: Sessions | undefined,
 ) {
   let pending: ReturnType<Projects["candidate"]> | undefined
   function projects() {
@@ -78,6 +78,7 @@ export function bindProjects(
     db.prepare("UPDATE appState SET selectedProjectId=?, selectedSessionId=NULL WHERE id=1").run(
       projectId,
     )
+    sessions?.deselect()
     return list()
   }
   async function trust(candidate: NonNullable<typeof pending>) {
@@ -129,17 +130,38 @@ export function bindProjects(
       .find((p) => p.projectId === projectId)
     if (!project || project.revision !== revision) throw new DesktopError("stale")
     const ko = korean()
-    await confirm(win, ko, {
-      title: ko ? "프로젝트 신뢰를 철회할까요?" : "Revoke project trust?",
-      fields: [projectPath(project.displayPath, ko)],
-      notice: ko
-        ? "실행을 차단하고 권한을 always-ask로 되돌립니다. 세션과 파일은 유지합니다."
-        : "Block execution and reset permissions to always-ask. Sessions and files will stay intact.",
-      action: ko ? "철회" : "Revoke",
-    })
+    if (!sessions) throw new DesktopError("io")
     return runtime.exclusive(async () => {
-      await terminals?.shutdown(projectId)
-      await runtime.release(projectId)
+      await sessions.revoke(projectId, (running, recovered) =>
+        confirm(win, ko, {
+          title: ko ? "프로젝트 신뢰를 철회할까요?" : "Revoke project trust?",
+          fields: [
+            projectPath(project.displayPath, ko),
+            ...running.map((name) => ({
+              label: ko ? "중단할 세션" : "Session to stop",
+              value: name,
+            })),
+            ...(recovered
+              ? [
+                  {
+                    label: ko ? "회수한 대기 입력" : "Recovered queued inputs",
+                    value: String(recovered),
+                  },
+                ]
+              : []),
+          ],
+          notice:
+            (running.length || recovered
+              ? ko
+                ? "진행 중인 작업을 중단합니다. 취소해도 회수한 입력은 다시 보내지 않습니다. "
+                : "Stops active work. Recovered input stays out of the queue even if you cancel. "
+              : "") +
+            (ko
+              ? "실행을 차단하고 권한을 always-ask로 되돌립니다. 세션과 파일은 유지합니다."
+              : "Block execution and reset permissions to always-ask. Sessions and files will stay intact."),
+          action: ko ? "철회" : "Revoke",
+        }),
+      )
       projects().revoke(projectId, revision)
       return list()
     })
@@ -148,6 +170,7 @@ export function bindProjects(
     runtime.exclusive(async () => {
       const current = projects().require(projectId)
       if (current.revision !== revision) throw new DesktopError("stale")
+      sessions?.requireIdle(projectId)
       const ko = korean()
       const option = selectedOption(mode, ko)
       await confirm(win, ko, {

@@ -153,6 +153,7 @@ function Release({
     action: "check" | "review"
     code?: ErrorCode
     checkedAt?: number
+    reviewed?: string
   }>()
   const pending = !!progress && !progress.code
   const code = progress?.checkedAt === checkedAt ? progress?.code : undefined
@@ -162,11 +163,16 @@ function Release({
     : code && code !== "cancelled"
       ? updateFailure(code, progress?.action === "review")
       : status.state
-  const offer = state === "available" && target && account ? status.offer : undefined
+  const renewed =
+    state === "deferred" && (status.offer?.id !== progress?.reviewed || code === "cancelled")
+  const offer = (state === "available" || renewed) && target && account ? status.offer : undefined
   async function run(action: "check" | "review", request: Request) {
-    setProgress({ action })
+    const reviewed = action === "review" ? offer?.id : undefined
+    setProgress({ action, reviewed })
     const result = await request.catch(() => null)
-    setProgress(result?.ok ? undefined : { action, checkedAt, code: result?.error.code ?? "io" })
+    setProgress(
+      result?.ok ? undefined : { action, checkedAt, code: result?.error.code ?? "io", reviewed },
+    )
   }
   const messages = {
     unselected: ko

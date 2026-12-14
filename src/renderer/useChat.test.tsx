@@ -1,0 +1,331 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { createRef } from "react"
+import { afterEach, expect, test, vi } from "vitest"
+import type { ChatState, ChatUpdate, Draft, Options, Send } from "../shared/chat"
+import type { Snapshot } from "../shared/session"
+import { SessionView } from "./SessionView"
+
+const scope = {
+  projectId: crypto.randomUUID(),
+  workspaceId: crypto.randomUUID(),
+  sessionId: crypto.randomUUID(),
+}
+const link = { ...scope, generation: crypto.randomUUID() }
+const active: Snapshot = {
+  generation: link.generation,
+  session: {
+    ...scope,
+    title: "설계",
+    revision: 1,
+    pinned: false,
+    folder: "active",
+    kind: "local",
+    state: "idle",
+  },
+  workspace: {
+    projectId: scope.projectId,
+    workspaceId: scope.workspaceId,
+    kind: "local",
+    displayPath: "작업 폴더",
+  },
+  draft: { body: "", revision: 2 },
+  history: { messages: [], totalMessages: 0 },
+}
+const idle: ChatState = { ...link, phase: "idle", seq: 0, queue: [], held: [], messages: [] }
+const model = { provider: "vllm", id: "gamma" }
+const options: Options = {
+  model,
+  models: [{ ...model, name: "Gamma", reasoning: true }],
+  levels: ["low", "high"],
+  thinking: "low",
+  confirmed: true,
+}
+const runId = crypto.randomUUID()
+function ok<T>(data: T) {
+  return { requestId: crypto.randomUUID(), ok: true as const, data }
+}
+
+function setup() {
+  const view = vi.fn().mockResolvedValue(ok({ chat: idle, options }))
+  const send = vi.fn<(input: Send) => Promise<unknown>>()
+  const choose = vi.fn()
+  const draft = vi.fn<Window["desktop"]["session"]["draft"]>(async ({ body, revision }) =>
+    ok({ revision: revision + 1, body }),
+  )
+  const listeners = new Set<(update: ChatUpdate) => void>()
+  function onUpdate(listener: (update: ChatUpdate) => void) {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  function emit(update: ChatUpdate) {
+    act(() => {
+      for (const listener of listeners) listener(update)
+    })
+  }
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700)
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(100)
+  const history = vi.fn()
+  const stop = vi.fn()
+  const resolve = vi.fn()
+  vi.stubGlobal("desktop", {
+    chat: { view, send, choose, stop, resolve, onUpdate },
+    session: { draft, history },
+  })
+  const props = {
+    ko: true,
+    connected: true,
+    active,
+    mode: "always-ask" as const,
+    onPermission: vi.fn(),
+    flush: createRef<() => Promise<unknown>>(),
+  }
+  return { props, send, draft, choose, view, emit, history, stop, resolve }
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+test("R04-AC1 한글 입력을 접수할 때까지 기다렸다가 새 편집만 저장한 뒤 전환한다", async () => {
+  const { props, send, draft } = setup()
+  const reply = Promise.withResolvers<unknown>()
+  send.mockReturnValueOnce(reply.promise)
+  const page = render(<SessionView {...props} />)
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  await screen.findByRole("combobox", { name: "모델" })
+  fireEvent.compositionStart(input)
+  fireEvent.change(input, { target: { value: "첫 질문\n한글" } })
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+  fireEvent.compositionEnd(input)
+  expect(send).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: "Enter" })
+  fireEvent.keyDown(input, { key: "Enter" })
+  fireEvent.change(input, { target: { value: "다음 입력" } })
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+  expect(send.mock.calls[0]?.[0]).toStrictEqual({
+    ...link,
+    mode: "always-ask",
+    model,
+    thinking: "low",
+    revision: 3,
+    body: "첫 질문\n한글",
+    kind: "prompt",
+  })
+  const saved = props.flush.current?.()
+  await act(async () => {
+    reply.resolve(ok({ runId, draft: { body: "", revision: 4 } }))
+    await expect(saved).resolves.toEqual({ body: "다음 입력", revision: 5 })
+  })
+  expect(draft).toHaveBeenLastCalledWith({ ...scope, body: "다음 입력", revision: 4 })
+  expect(input).toHaveProperty("value", "다음 입력")
+  page.unmount()
+  expect(props.flush.current).toBeNull()
+})
+
+test("R04-AC4·6 거절된 추론 변경과 전송을 구별하고 입력과 적용값을 보존한다", async () => {
+  const { props, choose, send } = setup()
+  choose.mockResolvedValue({ ok: false, error: { code: "unsupported" } })
+  send.mockResolvedValue({ ok: false, error: { code: "denied", messageKey: "DO_NOT_SHOW" } })
+  render(<SessionView {...props} />)
+  const reasoning = await screen.findByRole("combobox", { name: "추론 수준" })
+  fireEvent.change(reasoning, { target: { value: "high" } })
+  expect((await screen.findByRole("alert")).textContent).toMatch(/모델·추론 변경/)
+  expect(reasoning).toHaveProperty("value", "low")
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  fireEvent.change(input, { target: { value: "/숨은 명령" } })
+  const sendButton = screen.getByRole("button", { name: "전송" })
+  fireEvent.click(sendButton)
+  const refusal = await screen.findByRole("alert")
+  expect(refusal.textContent).toMatch(/전송 거절/)
+  expect(refusal.textContent).not.toContain("DO_NOT_SHOW")
+  expect(input).toHaveProperty("value", "/숨은 명령")
+  expect(sendButton).toHaveProperty("disabled", false)
+  fireEvent.change(input, { target: { value: "수정한 문장" } })
+  fireEvent.click(sendButton)
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+  expect(send.mock.calls[1]?.[0]).toMatchObject({
+    body: "수정한 문장",
+    thinking: "low",
+    revision: 4,
+  })
+})
+
+const running: ChatState = {
+  ...idle,
+  phase: "running",
+  seq: 1,
+  runId,
+  messages: [{ role: "user", text: "본문" }],
+  stream: "안",
+}
+test("R03-AC4·R04-AC5 현재 세대의 중복 없는 델타만 합치고 빈 순번은 다시 조회한다", async () => {
+  const { props, view, emit } = setup()
+  const page = render(<SessionView key={props.active.generation} {...props} />)
+  await screen.findByRole("combobox", { name: "모델" })
+  emit({ type: "state", chat: running })
+  await act(() => vi.dynamicImportSettled())
+  await screen.findByText("본문")
+  const delta = { type: "delta" as const, ...link, runId, seq: 2, delta: "녕" }
+  emit({ ...delta, generation: crypto.randomUUID(), delta: "다른 세대" })
+  emit({ ...delta, workspaceId: crypto.randomUUID(), delta: "다른 작업 위치" })
+  emit(delta)
+  emit(delta)
+  emit({ type: "state", chat: idle })
+  expect(screen.getByText("안녕")).toBeTruthy()
+  expect(view).toHaveBeenCalledTimes(1)
+  const missed = Promise.withResolvers<unknown>()
+  view.mockReturnValueOnce(missed.promise)
+  emit({ ...delta, seq: 4, delta: "요" })
+  expect(screen.queryByText("안녕요")).toBeNull()
+  expect(view).toHaveBeenLastCalledWith(link)
+  expect(view).toHaveBeenCalledTimes(2)
+  await act(async () => {
+    missed.resolve(ok({ chat: { ...running, seq: 4, stream: "안녕하세요" }, options }))
+  })
+  expect(screen.getByText("안녕하세요")).toBeTruthy()
+  const delayed = Promise.withResolvers<unknown>()
+  view.mockReturnValueOnce(delayed.promise)
+  emit({ ...delta, seq: 6, delta: "누락" })
+  emit({ type: "state", chat: { ...running, seq: 7, stream: "최근 응답" } })
+  await act(async () => {
+    delayed.resolve(ok({ chat: { ...running, seq: 6 }, options: { ...options, thinking: "high" } }))
+  })
+  expect(screen.getByText("최근 응답")).toBeTruthy()
+  expect(screen.getByRole("combobox", { name: "추론 수준" })).toHaveProperty("value", "low")
+  const generation = crypto.randomUUID()
+  view.mockResolvedValue(ok({ chat: { ...idle, generation }, options }))
+  page.rerender(<SessionView key={generation} {...props} active={{ ...active, generation }} />)
+  await screen.findByRole("combobox", { name: "모델" })
+  emit({ ...delta, seq: 8 })
+  expect(screen.queryByRole("article")).toBeNull()
+})
+
+test("R03-AC8 실행 중 이력을 보존하고 중단 뒤 원본 첫 페이지부터 다시 읽어 다음 턴에 한 번만 붙인다", async () => {
+  const { props, view, emit, history } = setup()
+  const old = { role: "user" as const, text: "이전 대화" }
+  const original = { messages: [old], nextCursor: "첫 커서", totalMessages: 2 }
+  history.mockResolvedValueOnce({ ok: false, error: { code: "busy" } })
+  view.mockResolvedValue(ok({ chat: running, options }))
+  render(<SessionView {...props} active={{ ...active, history: original }} />)
+  await screen.findByText("안")
+  expect(screen.getByText("이전 대화")).toBeTruthy()
+  history
+    .mockResolvedValueOnce(ok({ ...original, nextCursor: "예전 커서" }))
+    .mockResolvedValueOnce({ ok: false, error: { code: "stale" } })
+    .mockResolvedValueOnce(
+      ok({ messages: [old, ...running.messages], totalMessages: 3, nextCursor: "바뀐 커서" }),
+    )
+    .mockResolvedValueOnce(
+      ok({ messages: [{ role: "assistant", stopped: true, text: "실제 일부" }], totalMessages: 3 }),
+    )
+  const aborted = { ...idle, seq: 2, phase: "aborted" as const, runId }
+  emit({ type: "state", chat: aborted })
+  await screen.findByText("실제 일부")
+  expect(screen.queryByText("안")).toBeNull()
+  expect(screen.getAllByText("이전 대화")).toHaveLength(1)
+  expect(screen.getAllByText("본문")).toHaveLength(1)
+  emit({ type: "state", chat: { ...aborted, seq: 3 } })
+  expect(history.mock.calls).toStrictEqual([
+    [{ ...link, cursor: "첫 커서" }],
+    [link],
+    [{ ...link, cursor: "예전 커서" }],
+    [link],
+    [{ ...link, cursor: "바뀐 커서" }],
+  ])
+  emit({
+    type: "state",
+    chat: { ...running, seq: 4, runId: crypto.randomUUID(), stream: "다음 답변" },
+  })
+  expect(screen.getAllByText("본문")).toHaveLength(2)
+  expect(screen.getAllByText("실제 일부")).toHaveLength(1)
+  expect(screen.getByText("다음 답변")).toBeTruthy()
+})
+
+test("R04-AC6 전송 응답이 끊기면 원문을 남기고 상태 확인 전 재전송을 차단한다", async () => {
+  const { props, send, view } = setup()
+  send.mockRejectedValueOnce(new Error("private diagnostic"))
+  render(<SessionView {...props} />)
+  await screen.findByRole("combobox", { name: "모델" })
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  fireEvent.change(input, { target: { value: "전달이 불명확한 입력" } })
+  fireEvent.keyDown(input, { key: "Enter" })
+  await screen.findByText(/전송 미확인/)
+  expect(screen.queryByText(/private diagnostic/)).toBeNull()
+  expect(screen.getByRole("button", { name: "전송" })).toHaveProperty("disabled", true)
+  fireEvent.keyDown(input, { key: "Enter" })
+  view.mockResolvedValueOnce(ok({ chat: running, options }))
+  fireEvent.click(screen.getByRole("button", { name: "다시 확인" }))
+  await screen.findByRole("button", { name: "중단" })
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(input).toHaveProperty("value", "전달이 불명확한 입력")
+})
+
+test("R04-AC7 초안 저장 중 원래 작업이 끝나면 뒤늦은 후속 요청을 다음 턴에 보내지 않는다", async () => {
+  const { props, draft, view, emit, history, send } = setup()
+  const save = Promise.withResolvers<{ requestId: string; ok: true; data: Draft }>()
+  draft.mockReturnValueOnce(save.promise)
+  view.mockResolvedValueOnce(ok({ chat: running, options }))
+  history.mockResolvedValue(ok({ messages: running.messages, totalMessages: 1 }))
+  render(<SessionView {...props} />)
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  await screen.findByRole("button", { name: "후속 요청" })
+  const body = "이 실행의 후속 요청"
+  fireEvent.change(input, { target: { value: body } })
+  fireEvent.keyDown(input, { key: "Enter" })
+  emit({ type: "state", chat: { ...idle, seq: 2, phase: "completed", runId } })
+  await act(async () => {
+    save.resolve(ok({ body, revision: 3 }))
+    await props.flush.current?.()
+  })
+  expect(send).not.toHaveBeenCalled()
+  expect(input).toHaveProperty("value", body)
+  expect(screen.getByRole("alert").textContent).toContain("작업")
+})
+
+test("R04-AC6·7 중단 요청과 결과를 구분하고 회수한 항목은 사용자가 가져올 때만 입력한다", async () => {
+  const { props, view, stop, emit, history, resolve, send } = setup()
+  const held = {
+    id: crypto.randomUUID(),
+    runId,
+    body: "회수할 문장",
+    kind: "steer",
+    reason: "returned",
+  } as const
+  const stopping = Promise.withResolvers<unknown>()
+  const take = Promise.withResolvers<unknown>()
+  view.mockResolvedValue(ok({ chat: running, options }))
+  stop.mockReturnValueOnce(stopping.promise)
+  history.mockResolvedValue(ok({ messages: running.messages, totalMessages: 1 }))
+  resolve.mockReturnValueOnce(take.promise)
+  render(<SessionView {...props} />)
+  fireEvent.click(await screen.findByRole("button", { name: "중단" }))
+  expect(screen.getByRole("status").textContent).toBe("중단 요청 중")
+  expect(stop).toHaveBeenCalledWith({ ...link, runId })
+  const aborted = { ...idle, runId, seq: 3, phase: "aborted" as const, held: [held] }
+  emit({ type: "state", chat: { ...running, seq: 2, phase: "stopping" } })
+  emit({ type: "state", chat: aborted })
+  await act(async () => {
+    stopping.resolve(ok({ ...running, seq: 2, phase: "stopping" }))
+  })
+  expect(screen.getByRole("status").textContent).toBe("중단됨")
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  expect(input).toHaveProperty("value", "")
+  fireEvent.click(screen.getByRole("button", { name: "입력창으로 가져오기" }))
+  expect(input).toHaveProperty("readOnly", true)
+  await waitFor(() =>
+    expect(resolve).toHaveBeenCalledWith({ ...link, id: held.id, action: "take", revision: 2 }),
+  )
+  await act(async () => {
+    take.resolve(
+      ok({ chat: { ...aborted, seq: 4, held: [] }, draft: { body: held.body, revision: 3 } }),
+    )
+  })
+  expect(input).toHaveProperty("readOnly", false)
+  expect(input).toHaveProperty("value", held.body)
+  expect(screen.queryByRole("list", { name: "보관된 입력" })).toBeNull()
+  expect(send).not.toHaveBeenCalled()
+})

@@ -49,7 +49,10 @@ export const pageSchema = z.strictObject({
   totalMessages: z.int().nonnegative(),
 })
 export type Page = z.infer<typeof pageSchema>
-const draft = z.strictObject({ body: z.string().max(1024 * 1024), revision: z.int().nonnegative() })
+export const draft = z.strictObject({
+  body: z.string().max(1024 * 1024),
+  revision: z.int().nonnegative(),
+})
 const snapshot = z.strictObject({
   session: sessionSchema,
   workspace,

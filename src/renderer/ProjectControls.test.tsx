@@ -66,7 +66,7 @@ function setup() {
 }
 
 function View({ ko = true }: { ko?: boolean }) {
-  const projects = useProjects(ko)
+  const projects = useProjects(ko, { current: null })
   return (
     <>
       <ProjectList ko={ko} projects={projects} />

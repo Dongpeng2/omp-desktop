@@ -180,16 +180,18 @@ const migrations = [
     createdAt INTEGER NOT NULL
   ) STRICT;`,
 
-  `CREATE TABLE terminalLeases (
-    terminalId TEXT PRIMARY KEY,
-    workspaceId TEXT NOT NULL REFERENCES workspaces(id),
-    generation TEXT NOT NULL,
-    jobKey TEXT NOT NULL UNIQUE,
-    shellId TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('opening','bound')),
-    proof TEXT,
-    CHECK ((state='opening' AND proof IS NULL) OR (state='bound' AND proof IS NOT NULL AND json_valid(proof)))
-  ) STRICT;`,
+  `CREATE TABLE requests (
+    id TEXT PRIMARY KEY,
+    sessionId TEXT NOT NULL,
+    runId TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'steer', 'followUp')),
+    revision INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    anchor TEXT NOT NULL,
+    reason TEXT CHECK (reason IN ('unknown', 'removed', 'returned', 'rejected')),
+    FOREIGN KEY (sessionId, runId) REFERENCES runs(sessionId, id)
+  ) STRICT;
+  CREATE UNIQUE INDEX requestRevision ON requests(sessionId, revision) WHERE reason IS NOT 'rejected';`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {
