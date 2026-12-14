@@ -331,6 +331,64 @@ async function observe(ctx: Context, id: string, cleaned: boolean): Promise<Obse
   }
 }
 
+export async function reattach(ctx: Context, previous: Observation): Promise<void> {
+  const proof = evidence.get(previous)
+  if (!proof || proof.generation !== ctx.generation) throw new DesktopError("stale")
+  evidence.delete(previous)
+  const { row, generation } = proof
+  if (previous.state !== "detached" || !previous.before.exists || row.observedRef !== null)
+    throw new DesktopError("conflict")
+  try {
+    const fresh = await inspectInterruption(ctx, row.id)
+    if (!isDeepStrictEqual(fresh, previous)) throw new DesktopError("stale")
+    function check(expected: Journal) {
+      if (ctx.generation !== generation || !isDeepStrictEqual(pending(ctx, row.id), expected))
+        throw new DesktopError("stale")
+    }
+    // prepared describes either side of the original detach. A kill after the
+    // rename is now recognizable as the original, not a completed overwrite.
+    transaction(ctx.db, () => {
+      check(row)
+      if (
+        row.state === "detached" &&
+        ctx.db
+          .prepare(`UPDATE mutations SET state='prepared'
+        WHERE id=? AND state='detached' AND observedRef IS NULL AND stagedIdentity IS ?`)
+          .run(row.id, row.stagedIdentity).changes !== 1
+      )
+        throw new DesktopError("stale")
+    })
+    const prepared: Journal = { ...row, state: "prepared" }
+    await mutate(
+      ctx.helper,
+      {
+        kind: "reattach",
+        id: row.id,
+        root: ctx.root.displayPath,
+        rootIdentity: ctx.root.identity,
+        relativePath: row.relativePath,
+        parentIdentity: row.parentIdentity,
+        previous: previous.before,
+        next: null,
+      },
+      async () => check(prepared),
+    )
+    check(prepared)
+    const returned = await inspectInterruption(ctx, row.id)
+    if (
+      !isDeepStrictEqual(returned, {
+        ...previous,
+        state: "before",
+        held: "none",
+        current: previous.before,
+      })
+    )
+      throw new DesktopError("conflict")
+    await acknowledge(ctx, returned)
+  } catch (error) {
+    failure(error)
+  }
+}
 export async function acknowledge(ctx: Context, previous: Observation): Promise<void> {
   const proof = evidence.get(previous)
   if (!proof || proof.generation !== ctx.generation) throw new DesktopError("stale")

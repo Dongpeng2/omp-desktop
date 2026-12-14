@@ -158,9 +158,9 @@ static partial class Mutation
             using (var found = Open(name, 0x100080, 7, 1, 0)) Require(found == null, "conflict");
         }
 
-        public FileStream Existing()
+        public FileStream Existing(string name)
         {
-            return new FileStream(Open(Leaf, ReadFile, 0, 1, 0x40), FileAccess.Read);
+            return new FileStream(Open(name, ReadFile, 0, 1, 0x40), FileAccess.Read);
         }
 
         public FileStream Create(string name)

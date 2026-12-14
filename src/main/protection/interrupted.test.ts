@@ -20,7 +20,7 @@ import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { captureIndex } from "./git-index"
-import { acknowledge, inspectInterruption } from "./interrupted"
+import { acknowledge, inspectInterruption, reattach } from "./interrupted"
 import { mutate, type Phase } from "./mutation"
 import { Objects } from "./objects"
 import { type Context, readRef, saveRef } from "./records"
@@ -231,6 +231,41 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     })
     afterAll(() => rmSync(base, { recursive: true, force: true }))
 
+    test.each(["replace", "delete", "restore"] as const)(
+      "분리한 %s 원본은 확인한 동일 파일만 복귀하고 나머지 처리는 남긴다",
+      async (operation) => {
+        const { ctx, id, path, stage, held, other } = await interrupt("before-go", operation)
+        const observation = await inspectInterruption(ctx, id)
+        expect(observation).toMatchObject({ state: "detached", held: "owned" })
+        const owner = inspectRoot(ctx.root.displayPath).identity
+        await reattach(ctx, observation)
+        expect(readFileSync(path)).toEqual(original)
+        expect(await ctx.objects.capture(ctx.root, observation.relativePath)).toEqual(
+          observation.before,
+        )
+        expect(inspectRoot(ctx.root.displayPath).identity).toBe(owner)
+        expect(existsSync(held) || existsSync(stage)).toBe(false)
+        expect(ctx.db.prepare("SELECT state FROM mutations WHERE id=?").get(id)?.state).toBe(
+          "cancelled",
+        )
+        if (operation === "restore")
+          expect(ctx.db.prepare("SELECT state FROM mutations WHERE id=?").get(other)?.state).toBe(
+            "pending",
+          )
+        await expect(reattach(ctx, observation)).rejects.toThrow("stale")
+      },
+    )
+
+    test("복귀 승인 중 같은 위치를 다른 파일이 선점하면 원본·외부 파일·후보를 보존한다", async () => {
+      const { ctx, id, path, stage, held } = await interrupt("detached")
+      const observation = await inspectInterruption(ctx, id)
+      writeFileSync(path, "외부 작업", { flag: "wx" })
+      await expect(reattach(ctx, observation)).rejects.toThrow("stale")
+      expect(readFileSync(path, "utf8")).toBe("외부 작업")
+      expect(readFileSync(held)).toEqual(original)
+      expect(readFileSync(stage)).toEqual(changed)
+      expect(await inspectInterruption(ctx, id)).toMatchObject({ state: "conflict" })
+    })
     test("분리 응답을 기록하기 전 중단된 공백을 분리본과 준비본으로 구분하고 둘 다 보존한다", async () => {
       const { ctx, id, path, stage, held } = await interrupt("detached")
       const observation = await inspectInterruption(ctx, id)

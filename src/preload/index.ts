@@ -2,6 +2,7 @@ import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
 import { appApi, type Operation } from "../shared/ipc"
+import { checkpointApi } from "../shared/recovery"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
 
@@ -31,6 +32,12 @@ const desktop = {
     check: method(runtimeApi.check),
     install: method(runtimeApi.install),
     catalog: () => call(catalogApi, {}),
+  },
+  checkpoint: {
+    list: method(checkpointApi.list),
+    preview: method(checkpointApi.preview),
+    restore: method(checkpointApi.restore),
+    acknowledge: method(checkpointApi.acknowledge),
   },
   session: {
     list: method(sessionApi.list),

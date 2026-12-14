@@ -15,6 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs"
+import { watch } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -455,6 +456,182 @@ test("삭제는 비어 있는 바이트와 구분하며 마지막 승인까지 �
   })
   expect(existsSync(held)).toBe(false)
 })
+
+function detached(contents = original) {
+  const state = fixture()
+  writeFileSync(state.held, contents)
+  state.command[1] = "reattach"
+  state.command.splice(7, 4, identity(state.held), hash(contents), "-", "0")
+  return state
+}
+
+async function prepareReturn(read: () => Promise<string>, send: (line: string) => void) {
+  expect(await read()).toBe("READY -")
+  send("DATA\n")
+  expect(await read()).toBe("PREPARED")
+}
+
+async function rejectReturn(command: string[], code: string) {
+  await run(
+    command,
+    async (read) => {
+      expect(await read()).toBe(`ERROR ${code}`)
+    },
+    1,
+  )
+}
+
+test.each(["교체", "삭제"])(
+  "%s 중 분리된 원본은 복귀 승인 후에만 원래 이름으로 돌아오고 준비본은 건드리지 않는다",
+  async (intent) => {
+    const { path, stage, held, command } = fixture(true)
+    if (intent === "삭제") command.splice(9, 2, "-", "0")
+    await run(
+      command,
+      async (read, send, stop) => {
+        const ready = await read()
+        if (intent === "교체") expect(ready).toMatch(/^READY \d+:\d+$/)
+        else expect(ready).toBe("READY -")
+        send("DATA\n")
+        if (intent === "교체") send(bytes)
+        expect(await read()).toBe("PREPARED")
+        send("GO\n")
+        expect(await read()).toBe("DETACHED")
+        stop()
+      },
+      intent === "교체" ? "helper" : "parent",
+    )
+    const staged = intent === "교체" ? identity(stage) : null
+    command[1] = "reattach"
+    command.splice(9, 2, "-", "0")
+    await run(command, async (read, send) => {
+      await prepareReturn(read, send)
+      expect(existsSync(path)).toBe(false)
+      expect(() => writeFileSync(held, "outside")).toThrow()
+      send("GO\n")
+      expect(await read()).toBe("DONE")
+    })
+    await rejectReturn(command, "conflict")
+    expect(identity(path)).toBe(command[7])
+    expect(readFileSync(path)).toEqual(original)
+    expect(existsSync(held)).toBe(false)
+    if (staged) {
+      expect(identity(stage)).toBe(staged)
+      expect(readFileSync(stage)).toEqual(bytes)
+    } else expect(existsSync(stage)).toBe(false)
+  },
+)
+
+test("복귀 의도·부모·원본 정체·바이트가 다르면 승인 요청 전에 거부한다", async () => {
+  const { path, held, command, parent } = detached()
+  const other = join(parent, "other")
+  writeFileSync(other, original)
+  await rejectReturn(command.with(2, randomUUID()), "conflict")
+  await rejectReturn(command.with(6, identity(other)), "conflict")
+  await rejectReturn(command.with(7, identity(other)), "conflict")
+  writeFileSync(held, bytes)
+  await rejectReturn(command, "conflict")
+  expect(identity(held)).toBe(command[7])
+  expect(readFileSync(held)).toEqual(bytes)
+  expect(readFileSync(other)).toEqual(original)
+  expect(existsSync(path)).toBe(false)
+})
+
+test("원본 없는 복귀·새 바이트·예약된 복귀 이름을 거부한다", async () => {
+  const { path, stage, held, command } = detached()
+  await rejectReturn(command.with(7, "-").with(8, "-"), "invalid")
+  await rejectReturn(command.with(9, hash(Buffer.alloc(0))), "invalid")
+  await rejectReturn(command.with(10, "1"), "invalid")
+  await rejectReturn(command.with(4, encode(`안쪽/${basename(stage)}`)), "denied")
+  expect(existsSync(path)).toBe(false)
+  expect(existsSync(stage)).toBe(false)
+  expect(readFileSync(held)).toEqual(original)
+})
+
+test.each(["선점", "승인 직전 선점", "하드링크", "추가 데이터"])(
+  "복귀 시 %s 경합 또는 오류가 있으면 원본과 외부본을 그대로 보존한다",
+  async (collision) => {
+    const { path, held, command } = detached()
+    const alias = `${held}-alias`
+    if (collision === "선점") writeFileSync(path, bytes)
+    await run(
+      command,
+      async (read, send) => {
+        if (collision !== "선점") {
+          await prepareReturn(read, send)
+          if (collision === "승인 직전 선점") writeFileSync(path, bytes, { flag: "wx" })
+          if (collision === "하드링크") linkSync(held, alias)
+          send(collision === "추가 데이터" ? "GO\nextra" : "GO\n")
+        }
+        if (collision === "하드링크") expect(await read()).toBe("ERROR unsupported")
+        else if (collision === "추가 데이터") expect(await read()).toBe("ERROR invalid")
+        else expect(await read()).toBe("ERROR conflict")
+      },
+      1,
+    )
+    expect(identity(held)).toBe(command[7])
+    expect(readFileSync(held)).toEqual(original)
+    if (collision.endsWith("선점")) expect(readFileSync(path)).toEqual(bytes)
+    else expect(existsSync(path)).toBe(false)
+    if (collision === "하드링크") expect(readFileSync(alias)).toEqual(original)
+  },
+)
+
+test.each(["parent", "helper"] as const)(
+  "복귀 승인 전에는 중복 요청을 거부하고 %s 종료 시 분리본을 남긴다",
+  async (source) => {
+    const { command, path, held } = detached()
+    await run(
+      command,
+      async (read, send, stop) => {
+        await prepareReturn(read, send)
+        await rejectReturn(command, "conflict")
+        stop()
+      },
+      source,
+    )
+    expect(existsSync(path)).toBe(false)
+    expect(identity(held)).toBe(command[7])
+    expect(readFileSync(held)).toEqual(original)
+  },
+)
+
+async function returned(parent: string, file: string) {
+  for await (const event of watch(parent, { signal: AbortSignal.timeout(3000) })) {
+    if (event.filename === file) return
+  }
+  throw new Error("복귀 전 감시 종료")
+}
+
+test.each(["parent", "helper", "hardlink"] as const)(
+  "복귀 이름 변경 직후 %s 중단·경합 시 원본을 되돌려 놓고 준비본을 보존한다",
+  async (source) => {
+    // 이름 변경 알림을 받아 복귀 후 해시를 재검사하는 동안 경합을 일으킨다.
+    const { command, parent, file, path, held, stage } = detached(
+      Buffer.alloc(16 * 1024 * 1024, bytes),
+    )
+    writeFileSync(stage, bytes)
+    const alias = `${path}-alias`
+    await run(
+      command,
+      async (read, send, stop) => {
+        await prepareReturn(read, send)
+        const renamed = returned(parent, file)
+        send("GO\n")
+        await renamed
+        if (source !== "hardlink") return stop()
+        linkSync(path, alias)
+        expect(await read()).toBe("ERROR unsupported")
+      },
+      source === "hardlink" ? 1 : source,
+    )
+    expect(existsSync(held)).toBe(false)
+    expect(identity(path)).toBe(command[7])
+    expect(hash(readFileSync(path))).toBe(command[8])
+    if (source === "hardlink") expect(identity(alias)).toBe(command[7])
+    expect(readFileSync(stage)).toEqual(bytes)
+  },
+)
 
 test("중단 후 정확한 의도와 원본의 정체·내용을 확인한 분리본만 정리한다", async () => {
   const { path, held, command } = fixture(true)

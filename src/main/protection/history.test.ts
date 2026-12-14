@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
@@ -12,6 +12,7 @@ import { compareBlocks, restoreBlocks } from "./blocks"
 import { history } from "./history"
 import { Objects, safeFile } from "./objects"
 import { type Context, saveRef, type Write } from "./records"
+import { Recovery } from "./recovery"
 import { checkpoint, finishCheckpoint } from "./snapshot"
 import { publish } from "./writer"
 
@@ -32,6 +33,8 @@ function setup() {
   db.prepare(`INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
     VALUES('w','p','local',?,?,?)`).run(root.rootKey, cwd, root.identity)
   db.exec(`INSERT INTO sessions VALUES('s','w'),('other','w');
+    INSERT INTO sessionIndex(sessionId,storeKey,ompSessionId,title,pinned,sortOrder,lastOpenedAt)
+      SELECT id,'store',id,'test',0,0,1 FROM sessions;
     INSERT INTO runs(id,sessionId,state,startedAt) VALUES('r','s','running',1)`)
   const ctx: Context = {
     db,
@@ -93,6 +96,65 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   })
   afterAll(() => rmSync(suite, { recursive: true, force: true }))
 
+  test("사용자가 확인한 블록만 되돌리고 취소한 결정과 이전 세대 미리보기는 다시 쓰지 않는다", async () => {
+    const { ctx, cwd, start } = setup()
+    const path = join(cwd, "선택.txt")
+    writeFileSync(path, "a\nx\ny\nz\nb\n")
+    const { id, write, finish } = await start()
+    await write("선택.txt", Buffer.from("외부 아님\nx\ny\nz\n다른 변경\n"))
+    await finish()
+    let reject = true
+    const recovery = new Recovery(
+      async (prompt) => {
+        expect(prompt.destructive).toBe(true)
+        expect(prompt.fields).toContainEqual(expect.objectContaining({ value: cwd }))
+        expect(prompt.fields.some((f) => f.value.includes("선택.txt"))).toBe(true)
+        if (reject) throw new DesktopError("cancelled")
+      },
+      () => true,
+    )
+    let view = await recovery.preview(ctx, id)
+    const blockId = () => view.changes[0]?.blocks[0]?.id ?? ""
+    expect(view.changes[0]?.blocks).toHaveLength(2)
+    await expect(recovery.restore(ctx, view.previewId, [blockId()])).rejects.toThrow("cancelled")
+    expect(readFileSync(path, "utf8")).toBe("외부 아님\nx\ny\nz\n다른 변경\n")
+    reject = false
+    await expect(recovery.restore(ctx, view.previewId, [blockId()])).rejects.toThrow("stale")
+    view = await recovery.preview(ctx, id)
+    ctx.generation = randomUUID()
+    await expect(recovery.restore(ctx, view.previewId, [blockId()])).rejects.toThrow("stale")
+    view = await recovery.preview(ctx, id)
+    const applied = await recovery.restore(ctx, view.previewId, [blockId()])
+    expect(applied).toMatchObject({ applied: ["선택.txt"], conflicts: [] })
+    expect(readFileSync(path, "utf8")).toBe("a\nx\ny\nz\n다른 변경\n")
+    await expect(recovery.restore(ctx, view.previewId, [blockId()])).rejects.toThrow("stale")
+    const { items } = await recovery.list(ctx)
+    const undo = items.find((item) => item.kind === "undo")
+    const back = await recovery.preview(ctx, undo?.id ?? "")
+    expect(back.undo).toBe(true)
+    await recovery.restore(ctx, back.previewId, [back.changes[0]?.id ?? ""])
+    expect(readFileSync(path, "utf8")).toBe("외부 아님\nx\ny\nz\n다른 변경\n")
+  })
+
+  test("확인 도중의 변경도 선택한 여러 파일 중 첫 파일을 게시하기 전에 차단한다", async () => {
+    const { ctx, cwd, start } = setup()
+    const { id, write, finish } = await start()
+    await write("first", Buffer.from("added"))
+    await write("second", Buffer.from("from AI"))
+    await finish()
+    const recovery = new Recovery(
+      async () => {
+        writeFileSync(join(cwd, "second"), "외부 수정")
+      },
+      () => false,
+    )
+    const view = await recovery.preview(ctx, id)
+    const ids = view.changes.map((c) => c.id ?? "")
+    await expect(recovery.restore(ctx, view.previewId, ids)).rejects.toThrow("conflict")
+    expect(readFileSync(join(cwd, "first"), "utf8")).toBe("added")
+    expect(readFileSync(join(cwd, "second"), "utf8")).toBe("외부 수정")
+    expect(ctx.db.prepare("SELECT id FROM restores").get()).toBeUndefined()
+  })
   test("세대가 바뀌어도 원래 세션과 게시한 변경의 원시 바이트만 조회한다", async () => {
     const { ctx, cwd, start } = setup()
     const path = "원본"
@@ -109,6 +171,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
       checkpointId: id,
       runId: "r",
       undo: false,
+      excluded: [],
       indexBefore: { git: false },
       indexAfter: { git: false },
       files: [

@@ -5,13 +5,21 @@ import { DesktopError } from "../ipc"
 import { validateName } from "./objects"
 import { actor, assertScope, type Context, expected, type Manifest, readRef } from "./records"
 import { loadCheckpoint, verifyIndex } from "./snapshot"
-import { type FileRef, fileRef, type IndexRef, indexRef, type VersionStep } from "./types"
+import {
+  type FileRef,
+  fileRef,
+  type IndexRef,
+  indexRef,
+  type Tree,
+  type VersionStep,
+} from "./types"
 
 export type History = {
   sourceId: string
   checkpointId: string
   runId: string
   undo: boolean
+  excluded: Tree["excluded"]
   indexBefore: IndexRef
   indexAfter: IndexRef
   files: {
@@ -338,6 +346,7 @@ export async function history(ctx: Context, sourceId: string): Promise<History> 
       checkpointId,
       runId: point.runId,
       undo,
+      excluded: point.tree.excluded,
       indexBefore,
       indexAfter,
       files: [...files.values()],

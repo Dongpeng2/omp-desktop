@@ -59,6 +59,7 @@ function setup() {
     sourceId: checkpointId,
     checkpointId,
     runId: randomUUID(),
+    excluded: [],
     undo: false,
     indexBefore: { git: false },
     indexAfter: { git: false },
@@ -133,9 +134,9 @@ test("R10-AC2 두 호출의 선택 블록을 함께 되돌려도 중간과 이�
     relativePath: "기록",
     block: id,
   }))
-  const [one] = selectedWrites(preview, choices.slice(0, 1))
+  const [one] = selectedWrites(preview, randomUUID(), choices.slice(0, 1))
   expect(one?.after).toEqual(Buffer.from("가\n1\n외부\n2\nC\n3\n최신"))
-  const both = selectedWrites(preview, choices)
+  const both = selectedWrites(preview, randomUUID(), choices)
   expect(both).toMatchObject([
     {
       actor: {
@@ -173,11 +174,11 @@ test("R10-AC3 중복·위조 ID, 잘못된 파일/블록 조합, 이미 겹친 �
     [{ ...block, relativePath: "b" }],
     [{ ...file, relativePath: "A" }],
   ])
-    expect(() => selectedWrites(preview, choices)).toThrow(/invalid|conflict/)
+    expect(() => selectedWrites(preview, randomUUID(), choices)).toThrow(/invalid|conflict/)
   writeFileSync(path, "같은 줄 외부 수정")
   const changed = await plan(ctx, history)
-  expect(() => selectedWrites(changed, [block])).toThrow("conflict")
-  expect(() => selectedWrites(changed, [file])).toThrow("conflict")
+  expect(() => selectedWrites(changed, randomUUID(), [block])).toThrow("conflict")
+  expect(() => selectedWrites(changed, randomUUID(), [file])).toThrow("conflict")
 })
 
 test("R10-AC4 빈 파일 생성과 삭제를 한 복원 취소로 구별하며 같은 바이트의 교체본을 삭제하지 않는다", async () => {
@@ -191,7 +192,9 @@ test("R10-AC4 빈 파일 생성과 삭제를 한 복원 취소로 구별하며 �
     id: randomUUID(),
     block: "file",
   }))
-  const writes = selectedWrites(preview, choices)
+  const previewId = randomUUID()
+  const writes = selectedWrites(preview, previewId, choices)
+  expect(writes[0]?.actor).toMatchObject({ restoreId: previewId })
   const owner = writes[0]?.actor
   if (owner?.kind !== "restore-undo") throw new Error("not an undo")
   expect(owner.restoreId).not.toBe(source.sourceId)
@@ -209,7 +212,7 @@ test("R10-AC4 빈 파일 생성과 삭제를 한 복원 취소로 구별하며 �
       },
     })),
   )
-  expect(selectedWrites(preview, choices)[0]?.actor).not.toEqual(owner)
+  expect(selectedWrites(preview, randomUUID(), choices)[0]?.actor).not.toEqual(owner)
   expect(existsSync(removed)).toBe(false)
   renameSync(created, join(cwd, "이동"))
   writeFileSync(created, "")
@@ -238,7 +241,7 @@ test("R10-AC2 나중에 Stage한 버전을 그대로 사용하되 새 gitlink �
   const index = join(cwd, ".git", "index")
   const raw = readFileSync(index)
   const preview = await plan(ctx, history)
-  const [write] = selectedWrites(preview, [
+  const [write] = selectedWrites(preview, randomUUID(), [
     { id: randomUUID(), relativePath: "sub/doc", block: "file" },
   ])
   if (!write?.index.git || !write.index.index.exists) throw new Error("missing Git evidence")

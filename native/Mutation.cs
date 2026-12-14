@@ -168,8 +168,9 @@ static partial class Mutation
         Require(long.TryParse(request[10], NumberStyles.None, CultureInfo.InvariantCulture, out count) &&
                 count.ToString(CultureInfo.InvariantCulture) == request[10], "invalid");
         string oldId = request[7], oldHash = request[8], newHash = request[9];
-        bool existing = oldId != "-", publish = newHash != "-", clean = request[1] == "clean";
-        Require(request[1] == "write" || (clean && !publish), "invalid");
+        bool existing = oldId != "-", publish = newHash != "-";
+        bool clean = request[1] == "clean", reattach = request[1] == "reattach";
+        Require(request[1] == "write" || ((clean || reattach) && !publish), "invalid");
         Require(Identity(request[5]) && Identity(request[6]), "invalid");
         Require(publish ? Regex.IsMatch(newHash, "^[a-f0-9]{64}$") : existing && count == 0, "invalid");
         Require(existing ? Identity(oldId) && Regex.IsMatch(oldHash, "^[a-f0-9]{64}$") : oldHash == "-", "invalid");
@@ -177,11 +178,12 @@ static partial class Mutation
         string stage = prefix + ".stage", held = prefix + ".held";
         Barrier();
         using (var location = new Location(root, relative, request[5], request[6], clean ? prefix : null))
-        using (var old = existing ? location.Existing() : null)
+        using (var old = existing ? location.Existing(reattach ? held : location.Leaf) : null)
         {
-            string target = location.Leaf;
-            location.Verify(old, target, oldId, oldHash);
-            if (!clean) location.Absent(held);
+            string target = location.Leaf, source = reattach ? held : target;
+            location.Verify(old, source, oldId, oldHash);
+            if (reattach) location.Absent(target);
+            else if (!clean) location.Absent(held);
             using (var next = publish ? location.Create(stage) : null)
             {
                 string id = publish ? location.CheckFile(next, stage) : "-";
@@ -196,12 +198,20 @@ static partial class Mutation
                     location.Verify(next, stage, id, newHash);
                 }
                 Go("PREPARED");
+                if (clean || reattach) VerifyBytes(old, oldHash);
                 location.CheckBoundary();
-                if (clean)
+                if (clean || reattach)
                 {
-                    VerifyBytes(old, oldHash);
-                    location.Verify(old, target, oldId);
-                    Remove(old);
+                    location.Verify(old, source, oldId);
+                    if (clean) Remove(old);
+                    else
+                    {
+                        location.Rename(old, target);
+                        // NTFS still allows a new link while we hash the renamed handle.
+                        VerifyBytes(old, oldHash);
+                        location.CheckBoundary();
+                        location.Verify(old, target, oldId);
+                    }
                     return;
                 }
 

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import { DesktopError } from "../ipc"
@@ -107,9 +106,17 @@ const changeId = z.uuidv4()
 
 export function selectedWrites(
   { history, index, files }: Plan,
+  restoreId: string,
   selected: readonly { id: string; relativePath: string; block: string }[],
 ): Write[] {
-  if (!selected.length) throw new DesktopError("invalid")
+  if (
+    !selected.length ||
+    !changeId.safeParse(restoreId).success ||
+    restoreId !== restoreId.toLowerCase() ||
+    restoreId === history.sourceId ||
+    restoreId === history.checkpointId
+  )
+    throw new DesktopError("invalid")
   const ids = new Set<string>()
   const byPath = Map.groupBy(selected, ({ id, relativePath }) => {
     if (!changeId.safeParse(id).success || id !== id.toLowerCase() || ids.has(id))
@@ -117,7 +124,6 @@ export function selectedWrites(
     ids.add(id)
     return relativePath
   })
-  const restoreId = randomUUID()
   const writes: Write[] = []
   for (const [i, file] of files.entries()) {
     const { relativePath, parentIdentity, current, bytes } = file

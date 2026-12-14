@@ -78,7 +78,8 @@ function createWindow() {
   })
   const runtime = new Runtime(win, db, userData, ko)
   const projects = db ? new Projects(db) : undefined
-  const sessions = db && projects ? new Sessions(win, db, projects, runtime, ko) : undefined
+  const sessions =
+    db && projects ? new Sessions(win, db, projects, runtime, ko, userData) : undefined
   runtime.bind(handle, sessions)
   sessions?.bind(handle)
   bindProjects(handle, win, db, projects, runtime, ko)

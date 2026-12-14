@@ -15,7 +15,7 @@ import { within } from "../paths"
 import { type Entry, entry } from "./types"
 
 export type Mutation = {
-  kind: "write" | "clean"
+  kind: "write" | "clean" | "reattach"
   id: string
   root: string
   relativePath: string
@@ -95,6 +95,8 @@ function checkTarget({
   id,
 }: Mutation) {
   if (
+    typeof root !== "string" ||
+    typeof relativePath !== "string" ||
     !/^[A-Z]:\\./.test(root) ||
     root.length + relativePath.length >= 32767 ||
     !root.isWellFormed() ||
@@ -118,8 +120,8 @@ function checkTarget({
     )
       throw new DesktopError("invalid")
   }
-  const path = join(root, relativePath)
-  const parent = dirname(path)
+  const target = join(root, relativePath)
+  const parent = dirname(target)
   if (within(root.slice(0, 3), parent.slice(3)) !== parent) throw new DesktopError("denied")
   const rootStat = lstatSync(root, { bigint: true })
   const parentStat = root === parent ? rootStat : lstatSync(parent, { bigint: true })
@@ -129,6 +131,9 @@ function checkTarget({
     `${parentStat.dev}:${parentStat.ino}` !== parentIdentity
   )
     throw new DesktopError("conflict")
+  if (kind === "reattach" && lstatSync(target, { throwIfNoEntry: false }))
+    throw new DesktopError("conflict")
+  const path = kind === "reattach" ? join(parent, `.omp-desktop-${id}.held`) : target
   const file = lstatSync(path, { bigint: true, throwIfNoEntry: false })
   if (!file) {
     if (previous) throw new DesktopError("conflict")
@@ -143,13 +148,13 @@ function command(m: Mutation) {
   const { kind, id, root, relativePath, rootIdentity, parentIdentity, previous, next } = m
   const dev = volume(rootIdentity)
   if (
-    (kind !== "clean" && kind !== "write") ||
+    (kind !== "clean" && kind !== "write" && kind !== "reattach") ||
     typeof id !== "string" ||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ||
     !dev ||
     volume(parentIdentity) !== dev ||
     (!previous && !next) ||
-    (kind === "clean" && next !== null) ||
+    (kind !== "write" && next !== null) ||
     (previous !== null &&
       (volume(previous.identity) !== dev ||
         !entry.shape.sha256.safeParse(previous.sha256).success)) ||
@@ -192,9 +197,9 @@ export async function mutate(
       throw new DesktopError("unsupported")
     const request = command(input)
     const phases: Phase[] =
-      input.kind === "clean"
-        ? ["ready", "prepared"]
-        : ["ready", "prepared", "detached", "published"]
+      input.kind === "write"
+        ? ["ready", "prepared", "detached", "published"]
+        : ["ready", "prepared"]
     const bytes = input.next?.bytes
     const digest = input.next?.sha256
     const previousId = input.previous?.identity

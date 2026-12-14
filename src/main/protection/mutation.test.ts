@@ -38,12 +38,21 @@ function request(root: string, relativePath: string): Mutation {
 }
 
 // 실제 파이프에서 거절·오류를 내는 시험 상대. 대상 파일을 열거나 변경하지 않는다.
-const peer = `using System;
+const peer = (reattach: string) => `using System;
 using System.Text;
 class Peer {
   static int Main() {
     var input = new System.IO.StreamReader(Console.OpenStandardInput(), Encoding.GetEncoding(28591));
-    string[] m = input.ReadLine().Split(' ');
+    string line = input.ReadLine();
+    if (line == "${reattach}") {
+      Console.Write("READY -\\n");
+      if (input.ReadLine() != "DATA") return 2;
+      Console.Write("PREPARED\\n");
+      if (input.ReadLine() != "GO") return 2;
+      Console.Write("DONE\\n");
+      return 0;
+    }
+    string[] m = line.Split(' ');
     if (m.Length != 11 || m[0] != "M1" || m[1] != "write" || m[7] != "-" || m[8] != "-" || m[10] != "4") return 2;
     if (Environment.GetEnvironmentVariable("COMPlus_DesktopProbe") != null) return 2;
     if (Environment.GetEnvironmentVariable("USERPROFILE") == "fixture") return 2;
@@ -69,6 +78,7 @@ class Peer {
 describe.runIf(windows)("R10-AC3 · M1 거절", () => {
   let dir: string
   let root: string
+  let reattach: Mutation
   let helper: { path: string; sha256: string }
   beforeAll(() => {
     dir = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-m1-")))
@@ -78,7 +88,19 @@ describe.runIf(windows)("R10-AC3 · M1 거절", () => {
     mkdirSync(bin)
     const path = join(bin, "mutation.exe")
     const SystemRoot = process.env.SystemRoot as string
-    writeFileSync(join(dir, "peer.cs"), peer)
+    const parent = join(root, "하위")
+    mkdirSync(parent)
+    const input = request(root, "하위/원본")
+    const parentIdentity = inspectRoot(parent).identity
+    const held = join(parent, `.omp-desktop-${input.id}.held`)
+    writeFileSync(held, "분리한 원본")
+    const { dev, ino } = lstatSync(held, { bigint: true })
+    const previous = { identity: `${dev}:${ino}`, sha256: hash("sha256", "분리한 원본") }
+    reattach = { ...input, kind: "reattach", parentIdentity, previous, next: null }
+    const target = Buffer.from("하위/원본").toString("base64")
+    const base = Buffer.from(root).toString("base64")
+    const line = `M1 reattach ${input.id} ${base} ${target} ${input.rootIdentity} ${parentIdentity} ${previous.identity} ${previous.sha256} - 0`
+    writeFileSync(join(dir, "peer.cs"), peer(line))
     execFileSync(
       join(SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
       ["/nologo", "/noconfig", "/platform:x64", `/out:${path}`, "peer.cs"],
@@ -87,6 +109,60 @@ describe.runIf(windows)("R10-AC3 · M1 거절", () => {
     helper = { path, sha256: hash("sha256", readFileSync(path)) }
   })
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+  test("R10-AC4 · 분리한 원본 복귀는 같은 의도·대상·원본 참조로 본문 없이 두 번 승인한다", async () => {
+    const advance = vi.fn(async () => {})
+    await mutate(helper, reattach, advance)
+    expect(advance.mock.calls).toEqual([
+      ["ready", undefined],
+      ["prepared", undefined],
+    ])
+  })
+
+  test("R10-AC4 · 원본 근거가 없거나 새 본문·예약 이름이 섞인 복귀는 승인하지 않는다", async () => {
+    const advance = vi.fn(async () => {})
+    const prefix = `하위/.omp-desktop-${reattach.id}`
+    for (const patch of [
+      { previous: null },
+      { next: request(root, "추가").next },
+      { relativePath: `${prefix}.stage` },
+      { relativePath: `${prefix}.HELD` },
+      { relativePath: "하위/../원본" },
+      { relativePath: "하위/원본:stream" },
+      { relativePath: undefined },
+      { root: null },
+    ]) {
+      const input = { ...reattach, ...patch } as Mutation
+      await expect(mutate(helper, input, advance)).rejects.toMatchObject({ code: "invalid" })
+    }
+    expect(advance).not.toHaveBeenCalled()
+  })
+
+  test("R10-AC4 · 대상 점유·다른 부모·분리본 부재와 같은 내용의 다른 파일도 복귀를 막는다", async () => {
+    const target = join(root, "하위", "외부본")
+    writeFileSync(target, "외부 편집")
+    const elsewhere = { relativePath: "원본", parentIdentity: reattach.rootIdentity }
+    const other = join(root, `.omp-desktop-${reattach.id}.held`)
+    writeFileSync(other, "분리한 원본")
+    const advance = vi.fn(async () => {})
+    for (const patch of [
+      { relativePath: "하위/외부본" },
+      { parentIdentity: reattach.rootIdentity },
+      { id: randomUUID() },
+      elsewhere,
+    ]) {
+      await expect(mutate(helper, { ...reattach, ...patch }, advance)).rejects.toMatchObject({
+        code: "conflict",
+      })
+    }
+    linkSync(other, join(root, "별칭"))
+    await expect(mutate(helper, { ...reattach, ...elsewhere }, advance)).rejects.toMatchObject({
+      code: "denied",
+    })
+    expect(advance).not.toHaveBeenCalled()
+    expect(readFileSync(target, "utf8")).toBe("외부 편집")
+    expect(readFileSync(other, "utf8")).toBe("분리한 원본")
+  })
 
   test("격리된 도우미가 보고한 충돌은 진행 없이 호출자에게 전달한다", async () => {
     vi.stubEnv("COMPlus_DesktopProbe", "fixture")
