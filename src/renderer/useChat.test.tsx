@@ -90,6 +90,32 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+test("R07-AC1 다른 제공자의 같은 이름 모델과 만료된 호출을 현재 값으로 표시하지 않는다", async () => {
+  const { props, emit } = setup()
+  const live = vi.fn()
+  const onMeter = vi.fn()
+  const old = Promise.withResolvers<unknown>()
+  const stats = {
+    provider: "other",
+    model: model.id,
+    thinking: "low",
+    input: 99,
+    output: 11,
+    context: null,
+    agents: 0,
+  }
+  vi.stubGlobal("desktop", { ...window.desktop, usage: { live } })
+  live.mockReturnValueOnce(old.promise).mockResolvedValueOnce(ok(stats))
+  render(<SessionView {...props} onMeter={onMeter} />)
+  await waitFor(() => expect(live).toHaveBeenCalledTimes(1))
+  emit({ type: "state", chat: { ...idle, phase: "running", seq: 1, runId } })
+  await waitFor(() => expect(live).toHaveBeenCalledTimes(2))
+  await act(async () => old.resolve(ok({ ...stats, provider: model.provider })))
+  expect(onMeter).toHaveBeenLastCalledWith({ generation: link.generation, value: null })
+  emit({ type: "state", chat: { ...idle, phase: "unknown", seq: 2, warning: "disconnected" } })
+  expect(onMeter).toHaveBeenLastCalledWith({ generation: link.generation, value: null })
+  expect(live).toHaveBeenCalledTimes(2)
+})
 test("R04-AC1 한글 입력을 접수할 때까지 기다렸다가 새 편집만 저장한 뒤 전환한다", async () => {
   const { props, send, draft } = setup()
   const reply = Promise.withResolvers<unknown>()
