@@ -80,8 +80,15 @@ export class ToolRun {
   }
   private issue(ticket: Ticket) {
     const { id, kind } = ticket.request
-    this.owner.notice(kind === "question" ? "question" : "approval", id)
     this.tickets.set(id, ticket)
+    try {
+      // 알림 전달은 같은 호출 안에서 이 요청이 여전히 대기 중인지 확인한다.
+      this.owner.notice(kind === "question" ? "question" : "approval", id)
+    } catch (error) {
+      this.tickets.delete(id)
+      if (ticket.call) ticket.call.status = "running"
+      throw error
+    }
   }
   private revokeTicket(id: string) {
     const item = this.tickets.get(id)

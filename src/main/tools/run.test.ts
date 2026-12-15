@@ -55,6 +55,23 @@ function setup(mode: "always-ask" | "yolo" = "always-ask") {
   }
 }
 
+test("R07-AC3 질문을 알릴 때 해당 요청이 처리 가능하며 기록 실패 시 되돌린다", async () => {
+  const { run, notice, notify } = setup()
+  let pending = false
+  let target = ""
+  notice.mockImplementationOnce((_: string, id: string) => {
+    target = id
+    pending = run.pending(id)
+    throw new DesktopError("io")
+  })
+  expect(() => run.event(first)).toThrow("io")
+  expect(pending).toBe(true)
+  expect(run.pending(target)).toBe(false)
+  expect(run.view().requests).toEqual([])
+  await expect(run.answer(target, null)).rejects.toThrow("stale")
+  expect(notify).not.toHaveBeenCalled()
+})
+
 test("R05-AC3·4 먼저 대기한 두 질문에 역순으로 답해도 소유한 한 번의 답변만 보낸다", async () => {
   const { run, notify, expire, notice } = setup()
   run.event(first)
@@ -224,6 +241,8 @@ test.each(["allow", "deny", "withdraw", "close"])(
   "R05-AC2 OMP에서 허용해도 파일 권한과 취소 결과는 별개다: %s",
   async (action) => {
     const { run, notify, execute, hostResult, notice } = setup()
+    const pendingAtAlert: boolean[] = []
+    notice.mockImplementation((_: string, id: string) => pendingAtAlert.push(run.pending(id)))
     const shown = Promise.withResolvers<void>()
     let writes = 0
     execute.mockImplementation(async (_, effect) => {
@@ -251,6 +270,7 @@ test.each(["allow", "deny", "withdraw", "close"])(
     await shown.promise
     const review = run.view().requests[0]
     if (review?.kind !== "write") throw Error("missing file consent")
+    expect(pendingAtAlert).toEqual([true, true])
     expect(notice.mock.calls).toEqual([
       ["approval", prompt.id],
       ["approval", review.id],

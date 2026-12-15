@@ -1,7 +1,8 @@
-.inbox-button {
+.inbox-bell {
   position: relative;
+  display: flex;
 }
-.inbox-button[data-unread]::after,
+.inbox-bell[data-unread]::after,
 .inbox-rows button[data-unread]::before {
   position: absolute;
   content: "";
@@ -10,10 +11,18 @@
   border-radius: 50%;
   background: var(--accent);
 }
-.inbox-button[data-unread]::after {
-  top: 4px;
-  right: 4px;
-  box-shadow: 0 0 0 2px var(--tool);
+.inbox-bell[data-unread]::after {
+  top: -1px;
+  right: -1px;
+}
+.inbox-count {
+  margin-left: auto;
+  padding-inline: 8px;
+  border-radius: var(--radius);
+  background: var(--selected);
+  color: var(--accent);
+  font-size: var(--meta);
+  font-weight: 600;
 }
 .inbox[open] {
   display: grid;

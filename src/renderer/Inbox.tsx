@@ -53,23 +53,32 @@ type Inbox = ReturnType<typeof useInbox>
 export function InboxButton({
   ko,
   count,
+  compact,
   onClick,
 }: {
   ko: boolean
   count: number
+  compact: boolean
   onClick: () => void
 }) {
   const label = name(ko) + (count ? (ko ? ` · 읽지 않음 ${count}개` : ` · ${count} unread`) : "")
   return (
     <button
       type="button"
-      className="icon-button inbox-button"
-      data-unread={count > 0 || undefined}
+      className={compact ? "icon-button" : undefined}
       title={label}
       aria-label={label}
       onClick={onClick}
     >
-      <Bell aria-hidden="true" />
+      <span className="inbox-bell" data-unread={count > 0 || undefined}>
+        <Bell aria-hidden="true" />
+      </span>
+      {!compact && name(ko)}
+      {!compact && count > 0 && (
+        <span aria-hidden="true" className="inbox-count">
+          {count}
+        </span>
+      )}
     </button>
   )
 }

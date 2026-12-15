@@ -305,6 +305,14 @@ export function Workspace({
       <Icon />
     </button>
   )
+  const inboxButton = !selection.storageReadOnly && (
+    <InboxButton
+      ko={ko}
+      count={inbox.page?.unread ?? 0}
+      compact={!layout.left}
+      onClick={openInbox}
+    />
+  )
   const left = (
     <nav className="sidebar" aria-label={projects}>
       <button
@@ -349,12 +357,8 @@ export function Workspace({
           </>
         )}
       </div>
-      <button
-        type="button"
-        className="sidebar-settings"
-        aria-label={names.settings}
-        onClick={actions.settings}
-      >
+      {inboxButton}
+      <button type="button" aria-label={names.settings} onClick={actions.settings}>
         <Settings2 />
         {names.settings}
         <kbd>{shortcuts.settings}</kbd>
@@ -467,9 +471,7 @@ export function Workspace({
             </>
           )}
         </div>
-        {!selection.storageReadOnly && (
-          <InboxButton ko={ko} count={inbox.page?.unread ?? 0} onClick={openInbox} />
-        )}
+        {!layout.left && inboxButton}
         {toggle("terminal", layout.terminal, SquareTerminal)}
         {toggle("tools", layout.right, PanelRight)}
       </header>
