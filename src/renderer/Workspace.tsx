@@ -42,6 +42,19 @@ const FileEditor = lazy(() =>
   import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })),
 )
 
+function runtimeLabel({ state, current }: RuntimeStatus, ko: boolean) {
+  if (!current) {
+    if (state === "checking") return ko ? "OMP 확인 중" : "Checking OMP"
+    return ko ? "OMP 연결 안 됨" : "OMP disconnected"
+  }
+  if (state !== "management") return `${ko ? "OMP 연결됨" : "OMP connected"} · v${current.version}`
+
+  const noModels = current.management === "noModels"
+  return ko
+    ? `OMP v${current.version} 설치됨 · 대화 불가: ${noModels ? "모델 없음" : "연결 시작 실패"}`
+    : `OMP v${current.version} installed · Chat unavailable: ${noModels ? "no models" : "startup failed"}`
+}
+
 function QuitNotice({ ko }: { ko: boolean }) {
   const [reason, set] = useState<QuitBlocked>()
   useEffect(() => window.desktop.app.onQuitBlocked(set), [])
@@ -139,6 +152,15 @@ export function Workspace({
     if (id) void followNotice(id)
   })
   useEffect(() => window.desktop.notifications.onOpen((id) => activate(id)), [])
+  const connected =
+    view && sessions.connected && !sessions.pending
+      ? {
+          projectId: view.session.projectId,
+          workspaceId: view.session.workspaceId,
+          sessionId: view.session.sessionId,
+          generation: view.generation,
+        }
+      : undefined
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
