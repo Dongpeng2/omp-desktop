@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { expect, it } from "vitest"
 import { DesktopError } from "../ipc"
-import { chosen, parseChanges } from "./selection"
+import { chosen, parseChanges, SelectionLimit } from "./selection"
 
 function patch(before: Buffer, after: Buffer, body: string) {
   function oid(bytes: Buffer) {
@@ -15,6 +15,29 @@ function patch(before: Buffer, after: Buffer, body: string) {
     `diff --git a/a b/b\nindex ${oid(before)}..${oid(after)} 100644\n--- a/a\n+++ b/b\n${body}`,
   )
 }
+
+it("R09-AC1 부분 선택으로 각 원문보다 커지는 결과도 바이트와 줄 한도를 넘지 않는다", () => {
+  const max = 1024 * 1024
+  function combine(old: string, addition: string, prefix: number, extra: number) {
+    const before = Buffer.from(old + "=\n")
+    const after = Buffer.from("=\n" + addition)
+    return chosen(
+      before,
+      after,
+      [
+        { before: { at: 0, count: prefix }, after: { at: 0, count: 0 } },
+        { before: { at: prefix + 1, count: 0 }, after: { at: 1, count: extra } },
+      ],
+      new Set([1]),
+    )
+  }
+  const old = "a".repeat(max - 8) + "\n"
+  expect(combine(old, "가!\n", 1, 1).length).toBe(max)
+  expect(() => combine(old, "가!!\n", 1, 1)).toThrow(new SelectionLimit("size"))
+  const lines = "a\n".repeat(49_998)
+  expect(combine(lines, "b\n", 49_998, 1).toString()).toBe(lines + "=\nb\n")
+  expect(() => combine(lines, "b\nc\n", 49_998, 2)).toThrow(new SelectionLimit("lines"))
+})
 
 it("separates contiguous edits in one hunk even with repeated context", () => {
   const before = Buffer.from("a\nb\nb\nc\n")

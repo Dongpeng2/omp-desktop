@@ -1,7 +1,14 @@
 import { hash, randomUUID } from "node:crypto"
 import { dirname } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import type { GitDiff, GitEntry, GitLink, GitSelection } from "../../shared/changes"
+import type {
+  GitDiff,
+  GitEntry,
+  GitLink,
+  GitPreview,
+  GitPreviewRequest,
+  GitSelection,
+} from "../../shared/changes"
 import { DesktopError } from "../ipc"
 import type { OwnerContext } from "../protection/records"
 import { capture } from "./capture"
@@ -9,13 +16,10 @@ import { gitCommand } from "./command"
 import { compare } from "./compare"
 import type { Comparison, Version } from "./comparison"
 import { planIndex } from "./plan"
+import { SelectionLimit } from "./selection"
 
 export type Source = Parameters<typeof capture>[0] & { revision: number }
-type Request = GitSelection & {
-  comparisonId: string
-  action: "stage" | "unstage"
-  selection: "all" | readonly string[]
-}
+type Request = Omit<GitPreviewRequest, "selection"> & { selection: "all" | readonly string[] }
 
 export function source(
   {
@@ -130,7 +134,8 @@ export class Review {
     }
   }
 
-  async plan(source: Source, request: Request) {
+  // 비교를 먼저 소비하고 원문·경계를 다시 대조한다. 쓰기 가능 여부는 게시 계획에서만 검사한다.
+  private take(source: Source, request: Request) {
     const { comparisonId, id, side, action, selection } = request
     const opened = this.opened
     if (!opened || opened.comparison.revision !== comparisonId) throw new DesktopError("stale")
@@ -144,10 +149,11 @@ export class Review {
     const blocks = opened.comparison.blocks
     if (selection !== "all" && (!Array.isArray(selection) || selection.length > blocks.length))
       throw new DesktopError("invalid")
-    const picked = selection === "all" ? selection : [...selection]
-    const desired = opened.comparison.consume(comparisonId, picked, action)
+    const picked: GitPreview["selection"] = selection === "all" ? selection : [...selection]
+    if (picked !== "all") Object.freeze(picked)
     const selected = { id, side, link: { ...request.link }, revision: request.revision }
-    const derive = async (refresh: boolean) => {
+    const consume = () => opened.comparison.consume(comparisonId, picked, action)
+    const verify = async (desired?: Version) => {
       const { result, current, path, before, after, comparison } = await this.read(
         source,
         selected,
@@ -166,6 +172,34 @@ export class Review {
       )
         throw new DesktopError("stale")
       result.originals()
+      return { result, current, path, before, after, comparison }
+    }
+    return { action, picked, generation, consume, verify, blocks, id, side, comparisonId }
+  }
+
+  async preview(source: Source, request: GitPreviewRequest) {
+    const { action, picked, generation, consume, verify } = this.take(source, request)
+    let desired: Version | SelectionLimit
+    try {
+      desired = consume()
+    } catch (error) {
+      if (!(error instanceof SelectionLimit)) throw error
+      desired = error
+    }
+    const { path, current } = await verify()
+    source.check()
+    if (generation !== this.generation || origin(source) !== current.origin)
+      throw new DesktopError("stale")
+    if (desired instanceof SelectionLimit) return { limit: desired.limit }
+    return { path, action, selection: picked, result: display(desired) }
+  }
+
+  async plan(source: Source, request: Request) {
+    const { action, picked, generation, consume, verify, blocks, id, side, comparisonId } =
+      this.take(source, request)
+    const desired = consume()
+    const derive = async (refresh: boolean) => {
+      const { result, current, path, before, after, comparison } = await verify(desired)
       let selectedVersion = desired
       if (refresh) {
         const ids = picked === "all" ? null : new Set(picked)
@@ -239,6 +273,13 @@ export class Review {
       if (result.proof !== plan.proof) throw new DesktopError("stale")
       check()
     }
-    return Object.freeze({ ...plan, folder: source.folder, refresh, check, recheck })
+    return Object.freeze({
+      ...plan,
+      selection: picked,
+      folder: source.folder,
+      refresh,
+      check,
+      recheck,
+    })
   }
 }

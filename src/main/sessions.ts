@@ -800,6 +800,9 @@ export class Sessions {
     handle(changesApi.diff, (input) =>
       this.gitReview(input.link, (ctx) => changes.diff(gitSource(ctx), input)),
     )
+    handle(changesApi.preview, (input) =>
+      this.gitReview(input.link, (ctx) => changes.preview(gitSource(ctx), input)),
+    )
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)
