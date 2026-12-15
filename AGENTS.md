@@ -20,7 +20,7 @@
 
 ## 독립 리뷰와 병합
 
-위험 계약은 구현 전에, 기능 PR과 최종 후보는 병합·완료 전에 [Claude Opus 5.5 독립 리뷰](docs/development/autonomous-development.md)를 거친다. `reviewer` 역할로 명세와 품질을 나눠 검토하고 실제 모델·대상 변경·검증 근거를 남긴다. 미실행이나 다른 모델의 검토는 통과로 간주하지 않는다. 기능 브랜치와 PR을 사용하며 [완료 판정](docs/development/completion-criteria.md)을 따른다.
+위험 계약은 구현 전에, 기능 PR과 최종 후보는 병합·완료 전에 [지정 리뷰어의 독립 검토](docs/development/autonomous-development.md)를 거친다. `reviewer` 역할로 명세와 품질을 나눠 검토하고 실제 모델·대상 변경·검증 근거를 남긴다. 미실행이나 다른 모델의 검토는 통과로 간주하지 않는다. 기능 브랜치와 PR을 사용하며 [완료 판정](docs/development/completion-criteria.md)을 따른다.
 
 ## 종료 또는 중단
 
