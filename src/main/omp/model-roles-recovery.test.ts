@@ -325,25 +325,28 @@ async function runChild(base: string, identity: string, phase: string, scope: st
   }
 }
 
-test.each([...crashCases, ["pending", "review", "project"] as const])(
-  "R11-AC5 %s에서 저장 프로세스를 강제 종료하고 별도 프로세스에서 %s 판정만 한다 (%s)",
-  async (phase, state, scope) => {
-    const { displayPath: base, identity } = sandbox()
-    await runChild(base, identity, phase, scope)
-    const global = within(base, "합성 홈/.omp/agent")
-    const project = within(base, "합성 작업/.omp")
-    if (state === "review") writeFileSync(within(global, "config.yml"), "다른 작성자")
-    function files() {
-      const paths = [within(base, scope === "global" ? "intent.sqlite" : "desktop.sqlite")]
-      for (const dir of [global, project])
-        for (const file of readdirSync(dir)) paths.push(within(dir, file))
-      return paths.map((path) => [path, stamp(path)])
-    }
-    const before = files()
-    expect(await runChild(base, identity, "reopen", scope)).toBe(state)
-    expect(files()).toStrictEqual(before)
-  },
-)
+for (const [phase, state, scope] of [...crashCases, ["pending", "review", "project"] as const]) {
+  testMutation(
+    `R11-AC5 ${phase}에서 저장 프로세스를 강제 종료하고 별도 프로세스에서 ${state} 판정만 한다 (${scope})`,
+    10_000,
+    async () => {
+      const { displayPath: base, identity } = sandbox()
+      await runChild(base, identity, phase, scope)
+      const global = within(base, "합성 홈/.omp/agent")
+      const project = within(base, "합성 작업/.omp")
+      if (state === "review") writeFileSync(within(global, "config.yml"), "다른 작성자")
+      function files() {
+        const paths = [within(base, scope === "global" ? "intent.sqlite" : "desktop.sqlite")]
+        for (const dir of [global, project])
+          for (const file of readdirSync(dir)) paths.push(within(dir, file))
+        return paths.map((path) => [path, stamp(path)])
+      }
+      const before = files()
+      expect(await runChild(base, identity, "reopen", scope)).toBe(state)
+      expect(files()).toStrictEqual(before)
+    },
+  )
+}
 
 test.each([
   ["ready", "pending"],
