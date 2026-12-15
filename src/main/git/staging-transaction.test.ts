@@ -21,17 +21,19 @@ import { DatabaseSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
 import { deflateSync, inflateSync } from "node:zlib"
 import { afterAll, beforeAll, expect, test } from "vitest"
+import { openDatabase, validate } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { directory, file, read, stamp } from "../protection/git-index"
 import { objectHelper } from "../protection/object-helper.fixture"
-import { Objects } from "../protection/objects"
+import { Objects, safeFile } from "../protection/objects"
 import { candidate } from "./candidate"
 import { directGit } from "./candidate-oracle.fixture"
 import { gitCommand, run } from "./command"
 import { decodeRawIndex } from "./flags"
 import { confirmIndexIntent, indexIntent } from "./index-intent"
 import { Review } from "./review"
+import { stagingReceipt, stagingRecord } from "./staging-receipt"
 
 let base: string
 beforeAll(() => {
@@ -342,8 +344,7 @@ async function reviewed(format: Format, action: "stage" | "unstage", fault: stri
     expected,
     target,
     source,
-    diff,
-    request,
+    link,
     plan,
     before,
     disk,
@@ -359,6 +360,7 @@ import { once } from "node:events"
 import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
 import { bindIndexLock } from ${JSON.stringify(new URL("./index-intent.ts", import.meta.url).href)}
+import { stagingReceipt } from ${JSON.stringify(new URL("./staging-receipt.ts", import.meta.url).href)}
 const lines = createInterface({input: process.stdin})[Symbol.asyncIterator]()
 async function take() {
   const line = await lines.next()
@@ -410,9 +412,16 @@ async function send(command, body, injection) {
     else if (line.startsWith("READY ")) {
       const bound = bindIndexLock(proposal,current,line.slice(6))
       assert(bound)
-      const result = journal.prepare("UPDATE intentions SET data=? WHERE id=? AND data=?")
-        .run(JSON.stringify(bound),bound.id,JSON.stringify(proposal))
-      assert.equal(result.changes,1)
+      const result = journal.prepare(\`UPDATE intentions SET data=?
+        WHERE id=? AND data=? AND binding IS ? AND objectId=? AND oid=? AND EXISTS
+          (SELECT 1 FROM objects WHERE id=objectId AND oid=intentions.oid AND token=? AND data=?)\`)
+        .run(JSON.stringify(bound),bound.id,JSON.stringify(proposal),binding,objectRow.id,objectRow.oid,objectRow.o1Token,record)
+      if (result.changes !== 1) {
+        child.stdin.end()
+        await closed
+        console.log("UNVERIFIED")
+        return
+      }
       await barrier(line)
       child.stdin.write("DATA\\n")
       child.stdin.write(injection === "receiving" ? body.subarray(0,body.length >> 1) : body)
@@ -429,6 +438,8 @@ async function send(command, body, injection) {
   if (code === 1 && injection === "after-index") {
     assert.deepEqual(response,["ERROR unverified"])
     console.log("UNVERIFIED")
+  } else if (code === 1 && fault === "work-identity" && command.startsWith("I1O ")) {
+    assert.deepEqual(response,["ERROR conflict"])
   } else assert.equal(code,0)
   assert.equal(signal,null)
   return response
@@ -438,13 +449,22 @@ const observed = await send(o1,Buffer.from(source,"base64"),fault.startsWith("O1
 await barrier("VERIFIED")
 let command = i1
 let record = original
+let binding = null
 if (objectRow.approved) {
   const receipt = JSON.parse(await take())
   const {objects,fan,oid,backup,config,target} = objectRow
   assert.deepEqual(observed,[(target.kind === "new" ? "CREATED " : "REUSED ")+receipt.identity,"DONE"])
-  record = JSON.stringify({...objectRow,receipt})
-  const result = journal.prepare("UPDATE objects SET data=? WHERE id=? AND data=?").run(record,objectRow.id,original)
-  assert.equal(result.changes,1)
+  const sealed = stagingReceipt({...objectRow,receipt})
+  assert(sealed)
+  binding = sealed.binding
+  record = JSON.stringify(sealed.row)
+  const result = journal.prepare("UPDATE objects SET data=? WHERE id=? AND data=? AND oid=? AND token=?")
+    .run(record,objectRow.id,original,oid,objectRow.o1Token)
+  if (result.changes !== 1) {
+    console.log("UNVERIFIED")
+    journal.close()
+    process.exit(0)
+  }
   await barrier("RECORDED")
   command = ["I1O",i1.slice(3),objects,fan,oid,backup.length,receipt.identity,receipt.sha256,config.identity,config.sha256].join(" ")
 }
@@ -465,8 +485,8 @@ if (previous) {
   await barrier("RECORDED")
   command = "I1F "+head+" "+freshened
 }
-const armed = journal.prepare("INSERT INTO intentions SELECT ?,id,oid,?,? FROM objects WHERE id=? AND oid=? AND data=?")
-  .run(proposal.id,JSON.stringify(proposal),objectRow.approved ? record : null,objectRow.id,objectRow.oid,record)
+const armed = journal.prepare("INSERT INTO intentions SELECT ?,id,oid,?,? FROM objects WHERE id=? AND oid=? AND token=? AND data=?")
+  .run(proposal.id,JSON.stringify(proposal),binding,objectRow.id,objectRow.oid,objectRow.o1Token,record)
 if (armed.changes === 1) {
   await barrier("INDEX")
   await send(command,Buffer.from(next,"base64"),fault.startsWith("I1-") ? fault.slice(3) : fault==="after-index"?fault:undefined)
@@ -478,13 +498,20 @@ process.exit(0)
 function reopen(path: string) {
   const db = new DatabaseSync(path, { readOnly: true })
   try {
-    const record = db.prepare("SELECT data FROM objects").get()
+    const record = db.prepare("SELECT id,oid,token,data FROM objects").get()
     const linked = db.prepare("SELECT * FROM intentions").get()
     const restore = db.prepare("SELECT * FROM restores").get()
+    const objectRow = JSON.parse(String(record?.data))
+    const linkedReceipt =
+      linked?.binding &&
+      linked.id === objectRow?.approved?.id &&
+      record?.id === objectRow.id &&
+      record?.token === objectRow.o1Token &&
+      record?.oid === objectRow.oid
     return {
       ...(restore && { restore: { ...restore } }),
-      ...(linked?.binding ? { binding: linked.binding } : {}),
-      objectRow: JSON.parse(String(record?.data)),
+      ...(linkedReceipt ? { binding: linked.binding } : {}),
+      objectRow,
       saved: linked && JSON.parse(String(linked.data)),
       objectId: linked?.objectId,
       oid: linked?.oid,
@@ -719,12 +746,20 @@ async function readBackup(
   userData: string,
   expectedOid: string | null,
   expectedFormat: Format,
-  row: Guarded["objectRow"],
+  row: Pick<Guarded["objectRow"], "backup" | "format" | "oid">,
 ) {
   const { backup, format, oid } = row
   for (const name of ["checkpoint-objects", "checkpoint-staging"])
     if (!lstatSync(join(userData, name), { throwIfNoEntry: false })?.isDirectory()) return
-  const bytes = await new Objects(userData, objectHelper).get(backup.sha256)
+  const objects = new Objects(userData, objectHelper)
+  if (
+    !/^[0-9a-f]{64}$/.test(backup.sha256) ||
+    backup.length > 1024 * 1024 ||
+    (lstatSync(join(objects.directory, backup.sha256), { throwIfNoEntry: false })?.size ?? 0) >
+      1024 * 1024
+  )
+    return
+  const bytes = await objects.get(backup.sha256)
   const actual = createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
   if (
     bytes.length === backup.length &&
@@ -750,70 +785,86 @@ function changeRecord(db: string, record: { id: string }) {
 }
 
 // 재시작 시에는 메모리의 계획·비교·승인 없이 격리한 기록과 실제 파일만 읽는다.
-async function restart(root: string, userData: string) {
-  const rows = reopen(join(userData, "intent.db"))
-  const row = rows.objectRow
-  if (rows.binding !== JSON.stringify(row) || rows.objectId !== row.id || rows.oid !== row.oid)
-    return "unverified"
-  const { approved, receipt, format, oid } = row
-  const admin = join(root, ".git")
-  const target = object(root, oid)
-  const index = join(admin, "index")
-  const lock = `${index}.lock`
-  const { bytes, mtime, identity } = snapshot(index)
-  const observed = confirmIndexIntent(
-    rows.saved,
-    { ...approved, kind: "ordinary", status: "approved" },
-    {
-      bytes,
-      mtime,
-      identity,
-      lockIdentity: lstatSync(lock, { throwIfNoEntry: false }) ? snapshot(lock).identity : null,
-    },
-  )
-  if (
-    observed.index === "unverified" ||
-    directory(root) !== approved.rootIdentity ||
-    directory(admin) !== approved.adminIdentity ||
-    directory(join(admin, "objects")) !== row.objects ||
-    !lstatSync(target, { throwIfNoEntry: false }) ||
-    directory(dirname(target)) !== row.fan ||
-    lstatSync(join(dirname(target), `.omp-${row.o1Token}.tmp`), { throwIfNoEntry: false })
-  )
-    return "unverified"
-  const actual = snapshot(target)
-  if (
-    actual.identity !== receipt.identity ||
-    actual.sha256 !== receipt.sha256 ||
-    actual.mtime !== receipt.mtime
-  )
-    return "unverified"
-  const work = snapshot(join(root, row.review.path))
-  const config = snapshot(join(admin, "config"))
-  if (
-    work.identity !== row.work.identity ||
-    work.sha256 !== row.work.sha256 ||
-    config.identity !== row.config.identity ||
-    config.sha256 !== row.config.sha256
-  )
-    return "unverified"
-  const desired = await readBackup(userData, oid, format, row)
-  if (!desired) return "unverified"
-  const objects = new Objects(userData, objectHelper)
-  const original = await objects.get(approved.originalSha256)
-  const previous = decodeRawIndex(original, format).entries[0]?.oid
-  if (!previous) throw new Error("원래 항목 없음")
-  const published = observed.index === "candidate"
-  await verifyCopy(
-    root,
-    format,
-    previous,
-    original,
-    published ? await objects.get(approved.candidateSha256) : original,
-    published ? oid : previous,
-    published ? desired : Buffer.from(indexText),
-  )
-  return { status: recover(true, observed.index), lock: observed.lock }
+async function restart(
+  userData: string,
+  locate: (projectId: string, workspaceId: string) => string | undefined,
+) {
+  try {
+    const rows = reopen(join(userData, "intent.db"))
+    const sealed = stagingReceipt(rows.objectRow)
+    if (!sealed || rows.binding !== sealed.binding) return "unverified"
+    const { row } = sealed
+    if (rows.objectId !== row.id || rows.oid !== row.oid) return "unverified"
+    const { approved, receipt, format, oid, review } = row
+    const root = locate(review.projectId, review.workspaceId)
+    if (!root || directory(root) !== approved.rootIdentity) return "unverified"
+    const admin = join(root, ".git")
+    if (directory(admin) !== approved.adminIdentity || row.admin !== approved.adminIdentity)
+      return "unverified"
+    const target = object(root, oid)
+    const index = join(admin, "index")
+    const lock = `${index}.lock`
+    const { bytes, mtime, identity } = snapshot(index)
+    const observed = confirmIndexIntent(
+      rows.saved,
+      { ...approved, kind: "ordinary", status: "approved" },
+      {
+        bytes,
+        mtime,
+        identity,
+        lockIdentity: lstatSync(lock, { throwIfNoEntry: false }) ? snapshot(lock).identity : null,
+      },
+    )
+    if (
+      observed.index === "unverified" ||
+      directory(join(admin, "objects")) !== row.objects ||
+      !lstatSync(target, { throwIfNoEntry: false }) ||
+      directory(dirname(target)) !== row.fan ||
+      lstatSync(join(dirname(target), `.omp-${row.o1Token}.tmp`), { throwIfNoEntry: false })
+    )
+      return "unverified"
+    const actual = snapshot(target)
+    if (
+      actual.identity !== receipt.identity ||
+      actual.sha256 !== receipt.sha256 ||
+      actual.mtime !== receipt.mtime
+    )
+      return "unverified"
+    const work = snapshot((await safeFile(inspectRoot(root), review.path)).path)
+    const config = snapshot(join(admin, "config"))
+    if (
+      work.identity !== row.work.identity ||
+      work.sha256 !== row.work.sha256 ||
+      config.identity !== row.config.identity ||
+      config.sha256 !== row.config.sha256
+    )
+      return "unverified"
+    const desired = await readBackup(userData, oid, format, row)
+    if (!desired) return "unverified"
+    const objects = new Objects(userData, objectHelper)
+    for (const address of [approved.originalSha256, approved.candidateSha256])
+      if (file(join(objects.directory, address)).size > 1024n * 1024n) return "unverified"
+    const original = await objects.get(approved.originalSha256)
+    const next = await objects.get(approved.candidateSha256)
+    const previous = decodeRawIndex(original, format).entries[0]?.oid
+    const selected = decodeRawIndex(next, format).entries[0]
+    if (!previous || selected?.oid !== oid || selected.relativePath !== review.path)
+      return "unverified"
+    const published = observed.index === "candidate"
+    await verifyCopy(
+      root,
+      format,
+      previous,
+      original,
+      published ? next : original,
+      published ? oid : previous,
+      published ? desired : Buffer.from(indexText),
+    )
+    return { status: recover(true, observed.index), lock: observed.lock }
+  } catch (error) {
+    if (error instanceof DesktopError || error instanceof SyntaxError) return "unverified"
+    throw error
+  }
 }
 
 async function rehearse(format: Format, action: "stage" | "unstage", fault: string) {
@@ -822,37 +873,15 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
   const { work, object: state, oid, desired, candidate } = plan
   const lock = `${index}.lock`
   if (!work || !oid || !state || !desired) throw new Error("게시 대상 없음")
-  const approved = {
-    id: randomUUID(),
-    action: plan.action,
-    rootIdentity: plan.rootIdentity,
-    adminIdentity: plan.adminIdentity,
-    scopeSha256: plan.scopeSha256,
-    originalIdentity: plan.originalIdentity,
-    originalSha256: plan.originalSha256,
-    candidateSha256: plan.candidateSha256,
-    mtime: plan.mtime,
-  }
-  const current = {
-    ...approved,
-    kind: "ordinary",
-    status: "approved",
-    rootIdentity: directory(root),
-    adminIdentity: directory(admin),
-    originalIdentity: before.identity,
-    originalSha256: before.sha256,
-    candidateSha256: hash("sha256", candidate),
-    mtime: before.mtime,
-  }
-  const proposal = indexIntent(approved, current)
-  if (!proposal) throw new Error("승인 불일치")
-  expect(indexIntent(approved, { ...current, scopeSha256: hash("sha256", "다른 비교") })).toBeNull()
-  expect(indexIntent(approved, { ...current, candidateSha256: disk.sha256 })).toBeNull()
-  expect(indexIntent(approved, { ...current, kind: "unsupported" })).toBeNull()
-  const noop = { ...approved, candidateSha256: before.sha256 }
-  expect(indexIntent(noop, { ...noop, kind: "ordinary", status: "approved" })).toBeNull()
   const userData = mkdtempSync(join(base, "data-"))
   const db = join(userData, "intent.db")
+  const trusted = { ...sample.link, root }
+  const resume = () =>
+    restart(userData, (projectId, workspaceId) =>
+      projectId === trusted.projectId && workspaceId === trusted.workspaceId
+        ? trusted.root
+        : undefined,
+    )
   const fan = state.fanIdentity
   const admit = () => {
     if (!fan || directory(dirname(target)) !== fan) throw new DesktopError("unsupported")
@@ -873,32 +902,41 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
   }
   admit()
   if (!fan) throw new Error("객체 폴더 없음")
+  if ([desired.bytes, before.bytes, candidate].some((bytes) => bytes.length > 1024 * 1024))
+    throw new DesktopError("unsupported")
   const objects = new Objects(userData, objectHelper)
   const sha256 = await objects.put(desired.bytes)
-  expect(await objects.put(before.bytes)).toBe(approved.originalSha256)
-  expect(await objects.put(candidate)).toBe(approved.candidateSha256)
-  const config = snapshot(join(admin, "config"))
-  const objectRow = {
-    id: randomUUID(),
-    o1Token: randomUUID(),
-    format: plan.format,
-    oid,
-    admin: approved.adminIdentity,
-    objects: directory(join(admin, "objects")),
-    fan,
-    approved,
-    work,
-    target: state,
-    config: { identity: config.identity, sha256: config.sha256 },
-    backup: { sha256, length: desired.bytes.length },
-    review: {
-      proof: plan.proof,
-      revision: sample.source.revision,
-      path: plan.path,
-      request: sample.request,
-      diff: sample.diff,
-    },
+  expect(await objects.put(before.bytes)).toBe(plan.originalSha256)
+  expect(await objects.put(candidate)).toBe(plan.candidateSha256)
+  const objectRow = stagingRecord(
+    plan,
+    directory(join(admin, "objects")),
+    snapshot(join(admin, "config")),
+    sha256,
+  )
+  const { approved } = objectRow
+  if (fault === "scope") mkdirSync(join(admin, "objects", "pack"))
+  const current = {
+    id: approved.id,
+    kind: "ordinary",
+    status: "approved",
+    ...(await plan.refresh()),
   }
+  const proposal = indexIntent(approved, current)
+  if (fault === "scope") {
+    expect(current.scopeSha256).not.toBe(approved.scopeSha256)
+    expect(current.candidateSha256).toBe(approved.candidateSha256)
+    expect(proposal).toBeNull()
+    expect(snapshot(index)).toStrictEqual(before)
+    expect(lstatSync(db, { throwIfNoEntry: false })).toBeUndefined()
+    return
+  }
+  if (!proposal) throw new Error("승인 불일치")
+  expect(indexIntent(approved, { ...current, scopeSha256: hash("sha256", "다른 비교") })).toBeNull()
+  expect(indexIntent(approved, { ...current, candidateSha256: disk.sha256 })).toBeNull()
+  expect(indexIntent(approved, { ...current, kind: "unsupported" })).toBeNull()
+  const noop = { ...approved, candidateSha256: before.sha256 }
+  expect(indexIntent(noop, { ...noop, kind: "ordinary", status: "approved" })).toBeNull()
   const source = await readBackup(userData, oid, format, objectRow)
   if (!source?.equals(expected)) throw new Error("선택한 원문 불일치")
   const { parent, closed, readLine, go } = launchOwner(30_000)
@@ -916,7 +954,15 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
       })}\n`,
     )
     expect(await readLine()).toBe("OBJECT")
-    expect(reopen(db).objectRow).toStrictEqual(objectRow)
+    const stored = reopen(db).objectRow
+    expect(stored).toStrictEqual(objectRow)
+    expect(stored.review).toStrictEqual({
+      ...sample.link,
+      path: "edit",
+      proof: plan.proof,
+    })
+    for (const privateValue of [root, sample.source.folder, diskText, indexText, partial, headText])
+      expect(JSON.stringify(stored)).not.toContain(JSON.stringify(privateValue).slice(1, -1))
     if (fault === "source") sample.source.revision++
     if (fault === "work") writeFileSync(path, "다른 작업\n")
     if (fault === "source" || fault === "work") {
@@ -936,8 +982,21 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
     const receipt = { identity, sha256: compressed, mtime }
     expect(response).toBe((state.kind === "new" ? "CREATED " : "REUSED ") + identity)
     if (state.kind === "loose") admit()
+    const changed = fault === "record-race" && {
+      ...objectRow,
+      work: { ...work, sha256: before.sha256 },
+    }
+    if (changed) changeRecord(db, changed)
     go()
     parent.stdin.write(`${JSON.stringify(receipt)}\n`)
+    if (changed) {
+      expect(await readLine()).toBe("UNVERIFIED")
+      expect(await closed).toEqual([0, null])
+      expect(reopen(db)).toMatchObject({ objectRow: changed, saved: undefined })
+      expect(snapshot(index)).toStrictEqual(before)
+      expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
+      return
+    }
     expect(await readLine()).toBe("RECORDED")
     const recorded = { ...objectRow, receipt }
     expect(reopen(db).objectRow).toStrictEqual(recorded)
@@ -947,7 +1006,7 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
       expect(await readLine()).toBe("UNVERIFIED")
       expect(await closed).toEqual([0, null])
       expect(reopen(db).saved).toBeUndefined()
-      expect(await restart(root, userData)).toBe("unverified")
+      expect(await resume()).toBe("unverified")
       expect(snapshot(index)).toStrictEqual(before)
       expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
       return
@@ -958,10 +1017,37 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
     expect(reopen(db)).toStrictEqual({
       objectRow: recorded,
       saved: proposal,
-      binding: JSON.stringify(recorded),
+      binding: hash("sha256", JSON.stringify(recorded)),
       objectId: objectRow.id,
       oid,
     })
+    if (fault === "binding-race") {
+      const altered = { ...recorded, review: { ...recorded.review, proof: before.sha256 } }
+      changeRecord(db, altered)
+      go()
+      expect(await readLine()).toBe("UNVERIFIED")
+      expect(await closed).toEqual([0, null])
+      expect(reopen(db)).toMatchObject({ objectRow: altered, saved: proposal })
+      expect(snapshot(index)).toStrictEqual(before)
+      expect(await resume()).toBe("unverified")
+      return
+    }
+    if (fault === "work-identity") {
+      renameSync(path, `${path}.held`)
+      writeFileSync(path, disk.bytes, { flag: "wx" })
+      const replacement = snapshot(path)
+      expect(replacement.sha256).toBe(disk.sha256)
+      expect(replacement.identity).not.toBe(disk.identity)
+      go()
+      expect(await readLine()).toBe("ERROR conflict")
+      expect(await closed).toEqual([0, null])
+      expect(reopen(db).saved).toStrictEqual(proposal)
+      expect(snapshot(index)).toStrictEqual(before)
+      expect(snapshot(path)).toStrictEqual(replacement)
+      expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
+      expect(await resume()).toBe("unverified")
+      return
+    }
     go()
     const ready = await readLine()
     if (!ready?.startsWith("READY ")) throw new Error(`잠금 실패: ${ready}`)
@@ -973,7 +1059,7 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
       expect(await readLine()).toBe("PREPARED")
       go()
     }
-    if (fault === "success") {
+    if (!interrupted && fault !== "I1-renamed") {
       expect(await readLine()).toBe(`PUBLISHED ${bound}`)
       expect(await readLine()).toBe("DONE")
       expect(await closed).toEqual([0, null])
@@ -989,21 +1075,72 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
     } else expect(snapshot(index).identity).toBe(bound)
     expect(snapshot(path)).toStrictEqual(disk)
     const intact = evidence(root, userData)
-    expect(await restart(root, userData)).toEqual(
+    expect(await resume()).toEqual(
       interrupted
         ? { status: "not-applied", lock: "unverified" }
         : { status: "applied", lock: "absent" },
     )
     expect(evidence(root, userData)).toStrictEqual(intact)
+    if (fault === "repack") {
+      expect(dirname(root)).toBe(base)
+      await run(git(root), ["repack", "-adqn"])
+      expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
+      expect(
+        readdirSync(join(admin, "objects", "pack")).some((name) => name.endsWith(".pack")),
+      ).toBe(true)
+      expect(await run(git(root), ["cat-file", "blob", oid])).toEqual(expected)
+      const packed = evidence(root, userData)
+      expect(await resume()).toBe("unverified")
+      expect(evidence(root, userData)).toStrictEqual(packed)
+      return
+    }
+    if (fault === "reopen") {
+      expect(lstatSync(join(userData, "desktop.sqlite"), { throwIfNoEntry: false })).toBeUndefined()
+      using blank = openDatabase(userData)
+      const version = validate(blank)
+      blank.close()
+      using opened = openDatabase(userData)
+      expect(validate(opened)).toBe(version)
+      expect(snapshot(join(userData, "desktop.sqlite")).identity).not.toBe(snapshot(db).identity)
+      expect(await resume()).toEqual({ status: "applied", lock: "absent" })
+      const reordered = { receipt, ...objectRow }
+      changeRecord(db, reordered)
+      expect(await resume()).toEqual({ status: "applied", lock: "absent" })
+      trusted.workspaceId = randomUUID()
+      expect(await resume()).toBe("unverified")
+      trusted.workspaceId = sample.link.workspaceId
+      trusted.projectId = randomUUID()
+      expect(await resume()).toBe("unverified")
+      trusted.projectId = sample.link.projectId
+      trusted.root = repository(format).root
+      expect(await resume()).toBe("unverified")
+      trusted.root = root
+      for (const altered of [
+        { ...recorded, receipt: { ...receipt, mtime: "1" } },
+        { ...recorded, review: { ...recorded.review, proof: before.sha256 } },
+      ]) {
+        changeRecord(db, altered)
+        expect(await resume()).toBe("unverified")
+      }
+      return
+    }
     if (fault === "I1-renamed") {
       writeFileSync(lock, "외부 작업", { flag: "wx" })
       const foreign = evidence(root, userData)
-      expect(await restart(root, userData)).toBe("unverified")
+      expect(await resume()).toBe("unverified")
       expect(evidence(root, userData)).toStrictEqual(foreign)
     } else {
       const other = { ...recorded, approved: { ...approved, id: randomUUID() } }
       changeRecord(db, other)
-      expect(await restart(root, userData)).toBe("unverified")
+      expect(await resume()).toBe("unverified")
+      if (interrupted) {
+        changeRecord(db, recorded)
+        const saved = join(objects.directory, approved.candidateSha256)
+        renameSync(saved, `${saved}.held`)
+        const missing = evidence(root, userData)
+        expect(await resume()).toBe("unverified")
+        expect(evidence(root, userData)).toStrictEqual(missing)
+      }
     }
   } finally {
     if (!parent.signalCode && parent.exitCode === null) parent.kill()
@@ -1035,6 +1172,20 @@ test.each([
   async (fault) => {
     const reuse = ["work", "future", "old", "I1-renamed"].includes(fault)
     await rehearse(reuse ? "sha256" : "sha1", reuse ? "unstage" : "stage", fault)
+  },
+)
+
+test("G 범위: 같은 후보라도 승인 뒤 pack 위치가 생기면 새 범위로 거절한다", {
+  timeout: 45_000,
+}, async () => {
+  await rehearse("sha1", "stage", "scope")
+})
+
+test.each(["record-race", "binding-race", "work-identity", "repack", "reopen"])(
+  "G %s 별도 기록과 실제 게시 및 재시작 판정",
+  { timeout: 45_000 },
+  async (fault) => {
+    await rehearse("sha1", "stage", fault)
   },
 )
 

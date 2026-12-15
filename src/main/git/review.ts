@@ -124,49 +124,85 @@ export class Review {
       throw new DesktopError("invalid")
     const picked = selection === "all" ? selection : [...selection]
     const desired = opened.comparison.consume(comparisonId, picked, action)
-    const { result, current, path, before, after, comparison } = await this.read(
-      source,
-      request,
-      desired,
-    )
-    if (
-      generation !== this.generation ||
-      !isDeepStrictEqual(before, opened.before) ||
-      !isDeepStrictEqual(after, opened.after) ||
-      blocks.length !== comparison.blocks.length ||
-      blocks.some(
-        (block, i) =>
-          !isDeepStrictEqual(block.before, comparison.blocks[i]?.before) ||
-          !isDeepStrictEqual(block.after, comparison.blocks[i]?.after),
+    const selected = { id, side, link: { ...request.link }, revision: request.revision }
+    const derive = async (refresh: boolean) => {
+      const { result, current, path, before, after, comparison } = await this.read(
+        source,
+        selected,
+        desired,
       )
-    )
-      throw new DesktopError("stale")
-    result.originals()
-    const index = planIndex(result, path, desired)
-    const scopeSha256 = hash(
-      "sha256",
-      JSON.stringify([
-        current.origin,
-        current.link,
-        current.revision,
-        current.proof,
-        id,
-        path,
-        side,
+      if (
+        generation !== this.generation ||
+        !isDeepStrictEqual(before, opened.before) ||
+        !isDeepStrictEqual(after, opened.after) ||
+        blocks.length !== comparison.blocks.length ||
+        blocks.some(
+          (block, i) =>
+            !isDeepStrictEqual(block.before, comparison.blocks[i]?.before) ||
+            !isDeepStrictEqual(block.after, comparison.blocks[i]?.after),
+        )
+      )
+        throw new DesktopError("stale")
+      result.originals()
+      let selectedVersion = desired
+      if (refresh) {
+        const ids = picked === "all" ? null : new Set(picked)
+        const selection = ids
+          ? comparison.blocks.filter((_, i) => ids.has(blocks[i]?.id ?? "")).map(({ id }) => id)
+          : "all"
+        selectedVersion = comparison.select(comparison.revision, selection, action)
+      }
+      const index = planIndex(result, path, selectedVersion)
+      const scopeSha256 = hash(
+        "sha256",
+        JSON.stringify([
+          origin(source),
+          current.link,
+          current.revision,
+          result.proof,
+          id,
+          path,
+          side,
+          action,
+          comparisonId,
+          before && [before.mode, hash("sha256", before.bytes)],
+          after && [after.mode, hash("sha256", after.bytes)],
+          blocks,
+          picked,
+          index.work,
+          index.object,
+          index.candidateSha256,
+        ]),
+      )
+      result.originals()
+      if (generation !== this.generation || origin(source) !== current.origin)
+        throw new DesktopError("stale")
+      return {
         action,
-        comparisonId,
-        before && [before.mode, hash("sha256", before.bytes)],
-        after && [after.mode, hash("sha256", after.bytes)],
-        blocks,
-        picked,
-        index.work,
-        index.object,
-        index.candidateSha256,
-      ]),
-    )
-    result.originals()
-    if (generation !== this.generation || origin(source) !== current.origin)
-      throw new DesktopError("stale")
-    return { action, path, desired, proof: current.proof, scopeSha256, ...index }
+        path,
+        desired,
+        link: { ...current.link },
+        proof: result.proof,
+        scopeSha256,
+        ...index,
+      }
+    }
+    const plan = await derive(false)
+    if (generation !== this.generation) throw new DesktopError("stale")
+    // 재확인은 같은 비교의 원문과 경계를 다시 대조하되 새 선택이나 게시용 바이트를 주지 않는다.
+    async function refresh() {
+      const fresh = await derive(true)
+      return {
+        action: fresh.action,
+        rootIdentity: fresh.rootIdentity,
+        adminIdentity: fresh.adminIdentity,
+        scopeSha256: fresh.scopeSha256,
+        originalIdentity: fresh.originalIdentity,
+        originalSha256: fresh.originalSha256,
+        candidateSha256: fresh.candidateSha256,
+        mtime: fresh.mtime,
+      }
+    }
+    return { ...plan, refresh }
   }
 }
