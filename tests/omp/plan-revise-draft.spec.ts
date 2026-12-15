@@ -48,7 +48,9 @@ test("R05-AC5 영문 다크와 강제 색에서 키보드로 수정을 요청해
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
   await expect.poll(() => page.evaluate(() => [innerWidth, devicePixelRatio])).toEqual([640, 1.5])
   // Windows 150%에서는 최소 창의 콘텐츠 높이가 물리 픽셀 반올림으로 441이 될 수 있다.
-  expect([440, 441]).toContain(await page.evaluate(() => innerHeight))
+  const height = await page.evaluate(() => innerHeight)
+  console.log(`viewport: 640×${height}, scale: 1.5`)
+  expect([440, 441]).toContain(height)
   await expect(page.locator("html")).toHaveCSS("color-scheme", "dark")
   const message = page.getByRole("textbox", { name: "Message", exact: true })
   const mode = page.getByRole("combobox", { name: "Tool mode" })
@@ -77,7 +79,9 @@ test("R05-AC5 영문 다크와 강제 색에서 키보드로 수정을 요청해
     await expect(message).toBeFocused()
     await expect(message).toHaveValue(draft)
     expect(chat.calls.length).toBe(2)
-    await page.locator(".composer-input").screenshot({ path: info.outputPath(`${theme}-draft.png`) })
+    await page
+      .locator(".composer-input")
+      .screenshot({ path: info.outputPath(`${theme}-draft.png`) })
     await expect(button(page, session)).toHaveAttribute("aria-current", "true")
     await expect(mode).toHaveValue("plan")
     await expect(page.getByRole("dialog")).toHaveCount(0)
