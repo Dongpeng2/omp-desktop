@@ -199,6 +199,11 @@ static partial class Mutation
 
     static void Run(string[] request)
     {
+        if (request[0] == "D1")
+        {
+            ProbeDefinitions(request);
+            return;
+        }
 #if INDEX_PROBE
         if (request[0] == "O1")
         {
