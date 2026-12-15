@@ -97,7 +97,11 @@ export async function released(helper: Helper, key: string, proof?: Proof): Prom
       path,
       [],
       { ...options, timeout: 5000, maxBuffer: 160 },
-      (error, stdout, stderr) => resolve(!error && !stderr && stdout === "EMPTY\n"),
+      (error, stdout, stderr) => {
+        if (stdout === "HELD\n" && /^LEASE \d+ (?:-|\d+) [01] [01]\r?\n$/.test(stderr))
+          console.log(stderr.trim())
+        resolve(!error && !stderr && stdout === "EMPTY\n")
+      },
     )
     probe.stdin?.on("error", () => resolve(false)).end(`OBSERVE ${key} ${pairs}\n`)
     return promise

@@ -70,6 +70,10 @@ async function singleShell(launch: (lang?: string) => Promise<ElectronApplicatio
   await mkdir(root)
   const app = await launch()
   const page = await app.firstWindow()
+  app.on("console", (message) => {
+    const note = message.text()
+    if (/^LEASE \d+ (?:-|\d+) [01] [01]$/.test(note)) console.log(note)
+  })
   await chooseFolder(app, root)
   await page.getByRole("button", { name: "폴더 추가", exact: true }).click()
   await answer(await prompt(app, "이 폴더를 신뢰할까요?"), "폴더 신뢰")
@@ -424,6 +428,10 @@ test("R08-AC4·5 150% Git Bash가 좁은 패널에서 커서와 전체 명령을
     home,
   )
   expect(await page.evaluate(() => devicePixelRatio)).toBeCloseTo(1.5)
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1536, 960),
+  )
+  await expect.poll(() => panel.evaluate((el) => el.clientWidth)).toBeGreaterThan(690)
   await expect(shell).toBeEnabled({ timeout: 9000 })
   await shell.selectOption("git-bash")
   await panel.getByRole("button", { name: "새 터미널" }).click()
@@ -435,8 +443,42 @@ test("R08-AC4·5 150% Git Bash가 좁은 패널에서 커서와 전체 명령을
     nativeTheme.themeSource = "dark"
     BrowserWindow.getAllWindows()[0]?.setSize(640, 440)
   })
-  await page.keyboard.type("echo this-key-sequence-starts-at-column-one > typed.txt")
+  await expect.poll(() => live.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  const command = "echo this-key-sequence-starts-at-column-one > typed.txt"
+  const cursor = live.locator(".xterm-rows .xterm-cursor")
+  await expect(cursor).toBeVisible()
+  const fits = await cursor.evaluate((caret, count) => {
+    const grid = caret.closest(".xterm-screen")?.getBoundingClientRect()
+    const pane = caret.closest("[role=tabpanel]")
+    const cell = caret.getBoundingClientRect()
+    if (!grid || !pane || !cell.width) return false
+    const end = cell.left - grid.left + (count + 1) * cell.width
+    return end < grid.width && end > pane.clientWidth
+  }, command.length)
+  expect(fits).toBe(true)
+  await page.keyboard.type(command)
   await expect.poll(() => live.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+  await expect
+    .poll(() =>
+      cursor.evaluate((caret) => {
+        const pane = caret.closest("[role=tabpanel]")
+        const row = caret.closest(".xterm-rows > div")
+        if (!pane || !row) return false
+        const rect = pane.getBoundingClientRect(),
+          cell = caret.getBoundingClientRect()
+        const prefix = document.createRange()
+        prefix.setStart(row, 0)
+        prefix.setEndBefore(caret)
+        if (!prefix.toString().endsWith("typed.txt")) return false
+        return (
+          cell.left - cell.width >= rect.left - 1 &&
+          cell.top >= rect.top - 1 &&
+          cell.right <= rect.left + pane.clientWidth + 1 &&
+          cell.bottom <= rect.top + pane.clientHeight + 1
+        )
+      }),
+    )
+    .toBe(true)
   await page.screenshot({ path: info.outputPath("terminal-scale.png") })
   await page.keyboard.press("Enter")
   await expect

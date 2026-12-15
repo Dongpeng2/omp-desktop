@@ -23,6 +23,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm test --maxWorkers=1
       - run: pnpm build
+        env:
+          OMP_TERMINAL_OBSERVATION: "1"
       - name: Verify Windows setup, update custody and recovery
         shell: pwsh
         run: |

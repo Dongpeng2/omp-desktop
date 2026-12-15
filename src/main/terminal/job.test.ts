@@ -260,6 +260,54 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     await expect.poll(() => alive(pid)).toBe(false)
   })
 
+  test.each(["job", "process"])(
+    "종료한 %s의 관찰 핸들만 남았을 때 이름과 점유를 구분한다",
+    async (kind) => {
+      const source = join(root, "Observe" + kind + ".cs")
+      const exe = source.slice(0, -3) + ".exe"
+      writeFileSync(
+        source,
+        String.raw`
+      using System;
+      using System.Runtime.InteropServices;
+      class Observe {
+        [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr OpenJobObject(int access,bool inherit,string name);
+        [DllImport("kernel32")] static extern IntPtr OpenProcess(int access,bool inherit,int pid);
+        static int Main(){
+          string id=Console.ReadLine();
+          IntPtr handle=id.Length==64?OpenJobObject(4,false,@"Local\OMPDesktop-Terminal-"+id):OpenProcess(0x1000,false,int.Parse(id));
+          if(handle==IntPtr.Zero)return 1;
+          Console.WriteLine("READY");
+          Console.ReadLine();
+          return 0;
+        }
+      }`,
+      )
+      const framework = join(String(env.SystemRoot), "Microsoft.NET", "Framework64", "v4.0.30319")
+      execFileSync(
+        join(framework, "csc.exe"),
+        ["/noconfig", "/platform:x64", "/out:" + exe, source],
+        { cwd: framework, env, windowsHide: true },
+      )
+      const { job, proof, worker, key } = await bound()
+      const [, helperTime, workerTime] = (proof ?? "").split(" ")
+      const pairs = [worker.child.pid, workerTime, job.child.pid, helperTime].join(" ")
+      const observer = start(exe)
+      observer.child.stdin.write((kind === "job" ? key : String(worker.child.pid)) + "\n")
+      expect(await observer.line()).toBe("READY")
+      expect(await observe(key, pairs)).toBe("HELD")
+      job.child.stdin.end("CLOSE\n")
+      expect(await job.line()).toBe("EMPTY")
+      expect(await job.closed).toBe(0)
+      expect(await worker.closed).not.toBe(2)
+      const observed = await observe(key, pairs)
+      console.log("Terminal lease after close", kind, observed)
+      if (kind === "job") expect(observed).toBe("HELD")
+      observer.child.stdin.end()
+      expect(await observer.closed).toBe(0)
+      expect(await observe(key, pairs)).toBe("EMPTY")
+    },
+  )
   test("상위 Job 안의 대기자에 SET_QUOTA 권한이 없으면 중첩 결합을 거절한다", async () => {
     // 이 시험 전용 자식만 자신의 ACL에서 SET_QUOTA를 거절한다.
     const source = join(root, "Restricted.cs")
