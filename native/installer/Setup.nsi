@@ -16,6 +16,8 @@ SetFont "Segoe UI" 10
 !include x64.nsh
 !include FileFunc.nsh
 
+!define MUI_ICON "${__FILEDIR__}\..\mark.ico"
+!define MUI_UNICON "${MUI_ICON}"
 !define MUI_TEXTCOLOR "SYSCLR:8"
 !define MUI_BGCOLOR "SYSCLR:5"
 !define MUI_CUSTOMFUNCTION_GUIINIT Frame
