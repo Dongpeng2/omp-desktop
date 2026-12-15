@@ -1,0 +1,144 @@
+.term-deck {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 10px 6px 16px;
+  container: terminal / inline-size;
+  overflow: auto;
+  scrollbar-width: thin;
+  min-width: 0;
+}
+.term-head,
+.term-tabs,
+.term-tools,
+.term-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: none;
+}
+.term-head h2,
+.term-tabs {
+  flex: 1;
+}
+.term-head select {
+  max-width: min(56%, 180px);
+  font-size: var(--meta);
+}
+.term-head button {
+  white-space: nowrap;
+}
+.term-tabs,
+.term-tools {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.term-tabs [role="tab"] {
+  max-width: 220px;
+  flex: none;
+  padding-inline: 8px;
+  gap: 6px;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+}
+.term-tabs [aria-selected="true"] {
+  border-color: var(--accent);
+  font-weight: 600;
+  color: var(--fg);
+}
+.term-tools {
+  padding-block: 2px;
+  border-block: 1px solid var(--line);
+}
+.term-tools button {
+  min-height: 26px;
+  font-size: var(--meta);
+  white-space: nowrap;
+}
+.term-status {
+  font-size: var(--meta);
+  color: var(--muted);
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.term-status[role="alert"],
+.terminal-commands [role="alert"] {
+  color: var(--error);
+}
+.term-status.term-pending[role="alert"] {
+  color: var(--warning);
+}
+.term-status button {
+  flex: none;
+}
+.term-deck .terminal-pane {
+  background: var(--tool);
+  color: var(--fg);
+  border-color: var(--selected);
+  margin-top: 4px;
+  flex: 1;
+  min-height: 32px;
+  overflow: hidden;
+}
+.terminal-measure {
+  position: fixed;
+  visibility: hidden;
+  white-space: pre;
+  font-family: var(--mono);
+  line-height: normal;
+  pointer-events: none;
+}
+.term-deck .terminal-pane[data-fixed] {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.terminal-pane[data-fixed] .xterm {
+  min-width: max-content;
+}
+.term-deck .xterm .xterm-viewport {
+  background-color: var(--tool);
+}
+.term-deck .xterm .xterm-helper-textarea {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+.terminal-commands {
+  padding: 16px 20px;
+}
+.terminal-commands bdi {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.terminal-commands form,
+.terminal-commands label {
+  display: grid;
+  gap: 8px;
+}
+.terminal-commands form {
+  gap: 14px;
+  margin-top: 18px;
+}
+.terminal-commands label {
+  grid-template-columns: minmax(104px, 28%) minmax(0, 1fr);
+  align-items: center;
+}
+.terminal-commands .actions {
+  justify-content: flex-end;
+}
+@container terminal (width < 515px) {
+  .term-deck .term-status:not([role="alert"]) {
+    padding-block: 2px;
+  }
+  .term-tools {
+    padding-block: 0;
+  }
+  .term-head {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .term-tabs {
+    flex: 1 0 100%;
+  }
+}

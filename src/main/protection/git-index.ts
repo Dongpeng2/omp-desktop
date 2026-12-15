@@ -345,10 +345,25 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
   }
 }
 
-export async function captureIndex(
+export function indexVersion(ref: IndexRef) {
+  if (!ref.git) return ref
+  const { commonIdentity, adminIdentity, index } = ref
+  return { git: true as const, commonIdentity, adminIdentity, index }
+}
+
+export async function inspectIndex(root: Root, repository: Root | undefined, objects: Objects) {
+  return indexVersion(await readIndex(root, repository, objects, false))
+}
+
+export function captureIndex(root: Root, repository: Root | undefined, objects: Objects) {
+  return readIndex(root, repository, objects, true)
+}
+
+async function readIndex(
   root: Root,
   repository: Root | undefined,
   objects: Objects,
+  store: boolean,
 ): Promise<IndexRef> {
   try {
     verify(root)
@@ -389,11 +404,15 @@ export async function captureIndex(
     )
       throw new DesktopError("io")
     const entries = await entriesFor(root.displayPath, before, bytes)
-    const sha256 = await objects.put(bytes)
+    const sha256 = store
+      ? await objects.put(bytes)
+      : createHash("sha256").update(bytes).digest("hex")
     recheck()
-    const ids = await saveBlobs(root.displayPath, before, entries, objects)
-    recheck()
-    looseObjects(common, ids)
+    if (store) {
+      const ids = await saveBlobs(root.displayPath, before, entries, objects)
+      recheck()
+      looseObjects(common, ids)
+    }
     if (!read(path, stat).equals(bytes)) throw new DesktopError("conflict")
     const index = {
       exists: true as const,

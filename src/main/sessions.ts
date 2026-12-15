@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
 import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
+import { filesApi } from "../shared/files"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
 import {
@@ -17,6 +18,7 @@ import {
 import { usageApi } from "../shared/usage"
 import { Chat } from "./chat"
 import { confirm } from "./dialogs"
+import { Files } from "./files/controller"
 import { type bindWindow, DesktopError } from "./ipc"
 import { history } from "./omp/history"
 import { type Original, SessionSource } from "./omp/original"
@@ -40,6 +42,12 @@ import { report } from "./usage/report"
 import { Worktrees } from "./worktrees"
 
 declare const __MUTATION_SHA256__: string
+function mutationHelper() {
+  return {
+    path: join(app.isPackaged ? process.resourcesPath : __dirname, "protection", "mutation.exe"),
+    sha256: __MUTATION_SHA256__,
+  }
+}
 type Location = Pick<Workspace, "projectId" | "workspaceId">
 type Activation = { mode?: ToolMode; prior?: ToolMode }
 type Connection = Awaited<ReturnType<Runtime["startSession"]>> & {
@@ -62,6 +70,7 @@ export class Sessions {
   private readonly trees: Worktrees
   private current?: Active
   private readonly recovery: Recovery
+  readonly files: Files
   private objects?: Objects
   private readonly openSessions = new Map<string, Active>()
   private readonly requests: Requests
@@ -71,7 +80,7 @@ export class Sessions {
   private editor?: SessionKey
   private pendingFlush?: { id: string; done: (proof: Receipt | null | false) => void }
   get needsFlush() {
-    return this.editor !== undefined
+    return this.editor !== undefined || this.files.editing
   }
 
   requireUpdate() {
@@ -86,7 +95,12 @@ export class Sessions {
     this.requireIdle()
   }
 
+  requireFilesClosed() {
+    if (this.files.editing) throw new DesktopError("busy")
+  }
+
   requireIdle(projectId?: string) {
+    this.requireFilesClosed()
     for (const item of this.openSessions.values()) {
       if ((!projectId || item.projectId === projectId) && item.control.busy)
         throw new DesktopError("busy")
@@ -94,6 +108,7 @@ export class Sessions {
   }
 
   deselect() {
+    this.files.reset()
     this.recovery.clear()
     this.current = undefined
     this.editor = undefined
@@ -329,6 +344,7 @@ export class Sessions {
   }
 
   async freeze() {
+    this.requireFilesClosed()
     const key = this.editor
     if (!key) return
     if (this.pendingFlush || this.win.isDestroyed() || !this.win.isEnabled())
@@ -373,7 +389,7 @@ export class Sessions {
     }
   }
 
-  async beforeClose() {
+  async beforeClose(closeTerminals?: () => Promise<void>) {
     if (this.closing) throw new DesktopError("busy")
     this.closing = true
     let thaw: (() => void) | undefined
@@ -400,8 +416,9 @@ export class Sessions {
           action: ko ? "중단 후 종료" : "Stop and quit",
           destructive: true,
         })
-        await this.stop(entries)
       }
+      await closeTerminals?.()
+      if (active.length) await this.stop(entries)
       await this.release()
       return resume
     } catch (error) {
@@ -423,6 +440,14 @@ export class Sessions {
     this.index = new SessionIndex(db)
     this.requests = new Requests(db)
     this.trees = new Worktrees(db, projects)
+    this.files = new Files(
+      win,
+      db,
+      korean,
+      (w, generation) => this.fileContext(w, generation),
+      mutationHelper,
+      userData,
+    )
   }
 
   // Opening chat options and paging a just-finished turn may still be in flight
@@ -441,6 +466,7 @@ export class Sessions {
     }
   }
   private async change<T>(run: () => Promise<T>) {
+    this.requireFilesClosed()
     if (this.waiting || this.closing || this.blocked.size) throw new DesktopError("busy")
     if (this.reads.size) {
       this.waiting = true
@@ -451,6 +477,7 @@ export class Sessions {
       }
     }
     if (this.closing || this.blocked.size) throw new DesktopError("busy")
+    this.requireFilesClosed()
     return this.runtime.exclusive(run)
   }
 
@@ -458,10 +485,7 @@ export class Sessions {
     assertAccess()
     const w = this.trees.require(s.projectId, s.workspaceId)
     const project = this.projects.require(s.projectId)
-    const helper = {
-      path: join(app.isPackaged ? process.resourcesPath : __dirname, "protection", "mutation.exe"),
-      sha256: __MUTATION_SHA256__,
-    }
+    const helper = mutationHelper()
     this.objects ??= new Objects(this.userData, helper)
     const root = inspectRoot(w.displayPath)
     return {
@@ -478,6 +502,30 @@ export class Sessions {
             ? root
             : undefined,
       assertAccess,
+    }
+  }
+
+  private fileContext({ projectId, workspaceId }: Location, generation: string): WorkspaceContext {
+    const { revision } = this.projects.require(projectId)
+    // 편집은 대화 프로세스가 아닌 선택한 작업 위치에 속한다. OMP가 끊겨도 입력을 보존한다.
+    const assertAccess = () => {
+      const project = this.projects.require(projectId)
+      if (
+        this.closing ||
+        this.blocked.has(projectId) ||
+        this.win.isDestroyed() ||
+        project.revision !== revision ||
+        !this.db
+          .prepare(`SELECT 1 FROM appState a LEFT JOIN sessions s ON a.selectedSessionId=s.id
+       WHERE a.id=1 AND selectedProjectId=? AND CASE WHEN selectedSessionId IS NULL THEN ? ELSE s.workspaceId END=?`)
+          .get(projectId, project.workspaceId, workspaceId)
+      )
+        throw new DesktopError("stale")
+    }
+    return {
+      ...this.protection({ projectId, workspaceId }, assertAccess),
+      sessionId: null,
+      generation,
     }
   }
 
@@ -553,6 +601,14 @@ export class Sessions {
   }
 
   bind(handle: ReturnType<typeof bindWindow>) {
+    this.files.bind(handle)
+    handle(filesApi.review, (request) =>
+      this.change(() =>
+        this.files.review(request, ({ projectId, workspaceId }) =>
+          this.trees.require(projectId, workspaceId),
+        ),
+      ),
+    )
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)
@@ -905,6 +961,7 @@ export class Sessions {
           throw new DesktopError("stale")
         this.requests.setToolMode(key, activation.mode)
       }
+      this.files.reset()
       this.current = { ...link, ...key, control, page, cursor: page.nextCursor }
       this.openSessions.set(key.sessionId, this.current)
       this.editor = key

@@ -1,0 +1,113 @@
+.tools:has(.file-browser) {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+.tools .tool-content:has(> .file-browser) {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  align-items: stretch;
+  padding: 0;
+}
+.file-browser {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--fg);
+  font-size: 14px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.file-browser header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.file-browser input {
+  flex: 1;
+  margin-right: 4px;
+}
+.file-scroll {
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 4px 8px;
+}
+.file-scroll h2,
+.file-scroll > p,
+.file-scroll .actions {
+  padding: 8px;
+  font-size: var(--meta);
+  color: var(--muted);
+}
+.file-scroll .actions > :not(button) {
+  flex: 1 0 124px;
+  user-select: text;
+}
+.file-scroll [role="alert"] {
+  color: var(--error);
+}
+.file-scroll .file-warning,
+.file-recovery h2 {
+  color: var(--warning);
+}
+.file-recovery {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.file-row {
+  width: 100%;
+  min-height: 36px;
+  padding-inline: 8px;
+  border-radius: var(--row-radius);
+}
+.file-row svg {
+  color: var(--muted);
+}
+.file-row[aria-expanded] svg:first-child {
+  width: 16px;
+  margin-right: -4px;
+}
+.file-row[aria-expanded="true"] {
+  font-weight: 600;
+}
+.file-row[aria-expanded="true"] svg:first-child {
+  transform: rotate(90deg);
+}
+.file-leaf {
+  padding-left: 28px;
+}
+.file-nested {
+  padding-left: clamp(0px, 100% - 176px, 20px);
+}
+.file-row bdi {
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: normal;
+  user-select: text;
+}
+.file-hit span {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--meta);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+@container tools (height < 240px) {
+  .file-browser header,
+  .file-scroll h2 {
+    padding-block: 4px;
+  }
+}
+@container tools (height < 120px) {
+  .tools .tool-content:has(> .file-browser),
+  .file-browser {
+    display: block;
+  }
+  .file-scroll {
+    overflow: visible;
+  }
+}

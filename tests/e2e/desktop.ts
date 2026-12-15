@@ -20,7 +20,7 @@ export const test = base.extend<{
       await rm(home, { recursive: true, force: true, maxRetries: 5 })
     }
   },
-  launch: async ({ home }, use) => {
+  launch: async ({ home }, use, info) => {
     let app: ElectronApplication | undefined
     try {
       const system = process.env.SystemRoot ?? "C:\\Windows"
@@ -66,7 +66,12 @@ export const test = base.extend<{
         return app
       })
     } finally {
-      await app?.close()
+      // A failed flow can leave a native child or an unanswered close prompt in the isolated app.
+      if (app && info.status !== info.expectedStatus && app.process().exitCode === null) {
+        const closing = app.waitForEvent("close")
+        process.kill(await app.evaluate(() => process.pid), "SIGKILL")
+        await closing
+      } else await app?.close()
     }
   },
 })

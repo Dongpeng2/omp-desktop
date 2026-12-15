@@ -11,14 +11,16 @@ import {
   SquarePen,
   SquareTerminal,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import type { FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode, QuitBlocked } from "../shared/ipc"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import type { UpdateSnapshot } from "../shared/updates"
 import { Catalog } from "./Catalog"
 import { CheckpointPanel } from "./CheckpointPanel"
+import { FileBrowser } from "./FileBrowser"
 import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
@@ -32,6 +34,11 @@ import { UpdateNotice } from "./UpdateNotice"
 import { Updates } from "./Updates"
 import { type Meter, UsageDialog, UsageStatus } from "./Usage"
 import { useSessions } from "./useSessions"
+
+const TerminalDeck = lazy(() => import("./TerminalDeck"))
+const FileEditor = lazy(() =>
+  import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })),
+)
 
 function QuitNotice({ ko }: { ko: boolean }) {
   const [reason, set] = useState<QuitBlocked>()
@@ -89,6 +96,14 @@ export function Workspace({
   const { current, selection } = projectState
   const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
+  const [editingFile, setDocument] = useState<{ target: FileTarget; entry: FileEntry }>()
+  const [epoch, setEpoch] = useState(0)
+  const target = current?.trusted
+    ? {
+        projectId: current.projectId,
+        workspaceId: view?.workspace.workspaceId ?? current.workspaceId,
+      }
+    : undefined
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
@@ -191,7 +206,12 @@ export function Workspace({
     terminal: () => changeLayout({ terminal: !layout.terminal }),
   }
   const keydown = useEffectEvent((event: KeyboardEvent) => {
-    if (modal) return
+    if (
+      modal ||
+      editingFile ||
+      (event.target instanceof Element && event.target.closest("dialog[open]"))
+    )
+      return
     const chord = binding(event)
     if (!chord) return
     const id = (Object.keys(shortcuts) as Action[]).find((key) => shortcuts[key] === chord)
@@ -223,7 +243,7 @@ export function Workspace({
       id: "files",
       name: ko ? "파일" : "Files",
       icon: FileStack,
-      hint: ko ? "파일 목록을 아직 불러오지 않았습니다." : "Files haven’t been loaded.",
+      hint: ko ? "폴더를 신뢰한 후 파일을 열 수 있습니다." : "Trust this folder to open files.",
     },
     {
       id: "agents",
@@ -337,7 +357,15 @@ export function Workspace({
         <Close ko={ko} onClose={actions.tools} />
       </div>
       <div role="tabpanel" id="tool-content" aria-labelledby={active.id} className="tool-content">
-        {active.id === "changes" && current?.trusted ? (
+        {active.id === "files" && target ? (
+          <FileBrowser
+            key={target.workspaceId}
+            ko={ko}
+            target={target}
+            onOpen={(entry) => setDocument({ entry, target })}
+            epoch={epoch}
+          />
+        ) : active.id === "changes" && current?.trusted ? (
           <CheckpointPanel
             ko={ko}
             link={
@@ -368,13 +396,23 @@ export function Workspace({
     </section>
   )
   const terminal = (
-    <section aria-label={names.terminal} className="terminal">
-      <div className="flex items-center justify-between">
-        <h2>{names.terminal}</h2>
-        <Close ko={ko} onClose={actions.terminal} />
-      </div>
-      <p>{needsFolder ?? (ko ? "터미널이 연결되지 않았습니다." : "Terminal not connected.")}</p>
-    </section>
+    <Suspense
+      fallback={
+        <section aria-label={names.terminal} className="terminal">
+          <h2>{names.terminal}</h2>
+          <p>{needsFolder ?? (ko ? "셸 확인 중…" : "Checking shells…")}</p>
+        </section>
+      }
+    >
+      <TerminalDeck
+        ko={ko}
+        projects={selection.projects}
+        visible={layout.terminal}
+        suspended={modal !== null || !!editingFile}
+        onHide={actions.terminal}
+        target={target}
+      />
+    </Suspense>
   )
   return (
     <>
@@ -530,6 +568,18 @@ export function Workspace({
         )}
         {view && <UsageStatus ko={ko} value={shown} open={() => setModal("usage")} />}
       </footer>
+      {editingFile && (
+        <Suspense fallback={<p role="status">{ko ? "파일을 여는 중…" : "Opening file…"}</p>}>
+          <FileEditor
+            ko={ko}
+            {...editingFile}
+            onClose={() => {
+              setDocument(undefined)
+              setEpoch((value) => value + 1)
+            }}
+          />
+        </Suspense>
+      )}
       {modal === "usage" && view && (
         <UsageDialog
           key={view.generation}
