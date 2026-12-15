@@ -3,6 +3,7 @@ import { lstatSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
+import { changesApi, type GitLink } from "../shared/changes"
 import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { type NoticeDisplay, notificationApi } from "../shared/notifications"
@@ -20,6 +21,7 @@ import { usageApi } from "../shared/usage"
 import { Chat } from "./chat"
 import { confirm } from "./dialogs"
 import { Files } from "./files/controller"
+import { Review } from "./git/review"
 import { type bindWindow, DesktopError } from "./ipc"
 import { NotificationStore } from "./notifications/store"
 import { history } from "./omp/history"
@@ -726,6 +728,31 @@ export class Sessions {
     handle(notificationApi.list, ({ cursor }) => this.notifications.inbox(cursor))
     handle(notificationApi.open, ({ id, editor }) => this.change(() => this.openNotice(id, editor)))
     handle(notificationApi.seen, ({ id, receipt }) => this.markShown(id, receipt))
+    const changes = new Review()
+    const source = (ctx: OwnerContext) => {
+      const { repository, root, objects, assertAccess } = ctx
+      if (!repository) throw new DesktopError("stale")
+      const folder = dirname(objects.directory)
+      const revision = this.projects.require(ctx.projectId).revision
+      const check = () => {
+        assertAccess()
+        if (
+          this.projects.require(ctx.projectId).revision !== revision ||
+          dirname(objects.directory) !== folder
+        )
+          throw new DesktopError("stale")
+      }
+      return { workspace: root, repository, folder, check, revision }
+    }
+    handle(changesApi.list, ({ link }) =>
+      this.gitReview(link, async (ctx) => {
+        if (!ctx.repository) return { local: true as const }
+        return changes.list(source(ctx), link)
+      }),
+    )
+    handle(changesApi.diff, (input) =>
+      this.gitReview(input.link, (ctx) => changes.diff(source(ctx), input)),
+    )
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)

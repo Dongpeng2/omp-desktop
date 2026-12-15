@@ -20,7 +20,7 @@ import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import type { UpdateSnapshot } from "../shared/updates"
 import { Catalog } from "./Catalog"
-import { CheckpointPanel } from "./CheckpointPanel"
+import { ChangesPanel } from "./ChangesPanel"
 import { FileBrowser } from "./FileBrowser"
 import { InboxButton, InboxDialog, useInbox } from "./Inbox"
 import { Close, Palette } from "./Palette"
@@ -406,7 +406,8 @@ export function Workspace({
             epoch={epoch}
           />
         ) : active.id === "changes" && current?.trusted ? (
-          <CheckpointPanel
+          <ChangesPanel
+            key={view?.generation ?? current.projectId}
             ko={ko}
             link={
               view

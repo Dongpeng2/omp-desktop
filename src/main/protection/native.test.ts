@@ -25,6 +25,7 @@ import { afterAll, beforeAll, expect, test } from "vitest"
 let base: string
 let helper: string
 let interrupted: string
+let indexProbe: string
 beforeAll(() => {
   base = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-native-"))
   const output = join(base, "bin")
@@ -35,6 +36,11 @@ beforeAll(() => {
     windowsHide: true,
   })
   interrupted = join(fault, "mutation.exe")
+  const probe = join(base, "probe")
+  execFileSync(process.execPath, ["scripts/build-mutation.mjs", probe, "--index-probe"], {
+    windowsHide: true,
+  })
+  indexProbe = join(probe, "mutation.exe")
 })
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
@@ -100,7 +106,6 @@ async function run(
   exit: 0 | 1 | "parent" | "helper" = 0,
   binary = helper,
 ) {
-  const executable = build === "probe" ? indexProbe : helper
   const options = {
     cwd: base,
     windowsHide: true,
@@ -243,7 +248,7 @@ test("인덱스의 원래 수정 시각을 유지하고 잠금으로 확인한 �
       expect(await read()).toBe("DONE")
     },
     0,
-    "probe",
+    indexProbe,
   )
   expect(ready).toBe("READY " + identity(index))
   expect(lstatSync(index, { bigint: true }).mtimeNs).toBe(mtime)
@@ -274,7 +279,7 @@ test.each([
       expect(await read()).toBe("ERROR conflict")
     },
     1,
-    "probe",
+    indexProbe,
   )
   expect(readFileSync(index).equals(current)).toBe(true)
   expect(identity(index)).toBe(command[9])
@@ -297,7 +302,7 @@ test("게시 허용 전 pipe EOF는 원본을 유지하고 확인한 자기 잠�
       expect(await read()).toBe("ERROR io")
     },
     1,
-    "probe",
+    indexProbe,
   )
   expect(readFileSync(index).equals(current)).toBe(true)
   expect(identity(index)).toBe(command[9])
@@ -322,7 +327,7 @@ test.each(["parent", "helper"] as const)(
         stop()
       },
       kind,
-      "probe",
+      indexProbe,
     )
     expect(readFileSync(index).equals(current)).toBe(true)
     expect(identity(index)).toBe(command[9])
@@ -344,7 +349,7 @@ test.each(["외부 잠금", "부모 변경", "원본 변경", "작업 파일 변
     if (reason === "원본 변경") command[10] = hash(external)
     if (reason === "작업 파일 변경") writeFileSync(path, external)
     if (reason === "시각 변경") command[11] = "1"
-    await run(command, async (read) => expect(await read()).toBe("ERROR conflict"), 1, "probe")
+    await run(command, async (read) => expect(await read()).toBe("ERROR conflict"), 1, indexProbe)
     expect(readFileSync(index).equals(current)).toBe(true)
     if (reason === "외부 잠금") {
       expect(readFileSync(lock)).toEqual(external)
