@@ -8,16 +8,23 @@ import {
   Package,
   Search,
   SlidersHorizontal,
+  SlidersVertical,
 } from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
 import { Close, Modal } from "./Palette"
 import { actionNames } from "./Preferences"
+
+export function restoreFocus(control: HTMLElement | null) {
+  // 조회 중 잃은 포커스만 돌려주고 다른 조작으로 이동한 사용자는 방해하지 않는다.
+  if (document.activeElement === document.body) control?.focus()
+}
 
 export function categoryNames(ko: boolean) {
   return {
     settings: ko ? "일반" : "General",
     shortcuts: ko ? "단축키" : "Shortcuts",
     runtime: ko ? "OMP 준비" : "Set up OMP",
+    ompSettings: ko ? "OMP 설정" : "OMP settings",
     catalog: ko ? "제공자·모델" : "Providers & models",
     rules: ko ? "프로젝트 규칙" : "Project rules",
     agents: ko ? "에이전트" : "Agents",
@@ -56,6 +63,7 @@ export function SettingsDialog({
     ],
     ["shortcuts", Keyboard, Object.values(actionNames(ko)).join(" ")],
     ["runtime", Package, ko ? "설치 연결 업데이트 버전" : "Installation connection update version"],
+    ["ompSettings", SlidersVertical, ko ? "CLI 설정 검색 분류" : "CLI settings search categories"],
     ["catalog", Boxes, ko ? "인증 로그인" : "Credentials login"],
     ["agents", Bot, ko ? "사용자 정의 프로젝트 도구" : "Custom definitions project tools"],
     [

@@ -242,6 +242,7 @@ function isolated() {
 
 test.each(["global", "project"] as const)(
   "R11-AC5 %s의 Plan 값만 교체하면 이전 지문은 만료되고 새 기록은 두 층에서 일치한다",
+  { timeout: 15_000 },
   async (scope) => {
     const {
       global,

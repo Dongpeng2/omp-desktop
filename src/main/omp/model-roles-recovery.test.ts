@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { inspectRoot, within } from "../paths"
 import { type mutate, startHelper } from "../protection/mutation"
-import { objectHelper } from "../protection/object-helper.fixture"
+import { objectHelper, testMutation } from "../protection/object-helper.fixture"
 import type { Runtime } from "../runtime"
 import { accepted, original, reopen, stamp, trial } from "./model-roles-recovery.fixture"
 import { Rpc } from "./rpc"
@@ -739,41 +739,45 @@ test("R11-AC5 원본 쓰기 핸들이 열려 있으면 분리 단계에 도달�
   expect(readdirSync(parent)).toStrictEqual(["config.yml"])
 })
 
-test("R11-AC5 첫 준비 단계가 중단돼도 재시작한 원장에 범위·원본·승인본과 준비 파일 정체가 남는다", async () => {
-  const fixture = setup()
-  const { database, target, other, stage, held, interrupt, previous, id, home, cwd } = fixture
-  await expect(interrupt("ready")).rejects.toMatchObject({ code: "cancelled" })
-  const db = new DatabaseSync(database, { readOnly: true })
-  try {
-    expect(db.prepare("SELECT * FROM roleIntents").get()).toEqual({
-      id,
-      createdAt: expect.any(Number),
-      scope: "project",
-      role: "plan",
-      phase: "ready",
-      ...fixture.key,
-      projectRevision: 1,
-      trustedIdentity: inspectRoot(cwd).identity,
-      profileHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-      modelsHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-      completion: null,
-      done: 0,
-      verifiedHash: null,
-      home: inspectRoot(home).identity,
-      cwd: inspectRoot(cwd).identity,
-      agent: inspectRoot(join(home, ".omp", "agent")).identity,
-      project: inspectRoot(join(cwd, ".omp")).identity,
-      originalId: previous.identity,
-      originalHash: hash("sha256", original),
-      acceptedHash: hash("sha256", accepted),
-      otherId: stamp(other)?.identity,
-      otherHash: hash("sha256", original),
-      stagedId: stamp(stage)?.identity,
-    })
-  } finally {
-    db.close()
-  }
-  expect(stamp(target)).toStrictEqual(previous)
-  expect(stamp(held)).toBeNull()
-  expect(readFileSync(stage)).toStrictEqual(Buffer.alloc(0))
-})
+testMutation(
+  "R11-AC5 첫 준비 단계가 중단돼도 재시작한 원장에 범위·원본·승인본과 준비 파일 정체가 남는다",
+  10_000,
+  async () => {
+    const fixture = setup()
+    const { database, target, other, stage, held, interrupt, previous, id, home, cwd } = fixture
+    await expect(interrupt("ready")).rejects.toMatchObject({ code: "cancelled" })
+    const db = new DatabaseSync(database, { readOnly: true })
+    try {
+      expect(db.prepare("SELECT * FROM roleIntents").get()).toEqual({
+        id,
+        createdAt: expect.any(Number),
+        scope: "project",
+        role: "plan",
+        phase: "ready",
+        ...fixture.key,
+        projectRevision: 1,
+        trustedIdentity: inspectRoot(cwd).identity,
+        profileHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        modelsHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        completion: null,
+        done: 0,
+        verifiedHash: null,
+        home: inspectRoot(home).identity,
+        cwd: inspectRoot(cwd).identity,
+        agent: inspectRoot(join(home, ".omp", "agent")).identity,
+        project: inspectRoot(join(cwd, ".omp")).identity,
+        originalId: previous.identity,
+        originalHash: hash("sha256", original),
+        acceptedHash: hash("sha256", accepted),
+        otherId: stamp(other)?.identity,
+        otherHash: hash("sha256", original),
+        stagedId: stamp(stage)?.identity,
+      })
+    } finally {
+      db.close()
+    }
+    expect(stamp(target)).toStrictEqual(previous)
+    expect(stamp(held)).toBeNull()
+    expect(readFileSync(stage)).toStrictEqual(Buffer.alloc(0))
+  },
+)

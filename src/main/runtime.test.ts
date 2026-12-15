@@ -253,3 +253,137 @@ test.each([
     expect(args).not.toContain("--config")
   },
 )
+
+test.each([
+  ["19.6.0", v0],
+  ["19.6.1", v1],
+])(
+  "R11-AC6 %s의 설정 항목은 현재 선택만 확인하고 별도 세션이나 프로필을 열지 않는다",
+  async (version, hash) => {
+    const { runtime, run, launch, exe, config } = await connected(version, 2, hash)
+    const selected = { candidateId: runtime.status.current?.candidateId }
+    const starts = launch.mock.calls.length
+    writeFileSync(config, "invalid: [")
+    await expect(run(runtimeApi.settingsSource, selected)).resolves.toStrictEqual({ version })
+    await expect(run(runtimeApi.settingsSource, { candidateId: randomUUID() })).rejects.toThrow(
+      "stale",
+    )
+    await runtime.exclusive(async () => {
+      await expect(run(runtimeApi.settingsSource, selected)).rejects.toThrow("busy")
+    })
+    writeFileSync(exe, "replaced installation")
+    await expect(run(runtimeApi.settingsSource, selected)).rejects.toThrow("stale")
+    expect(runtime.status.current).toBeUndefined()
+    await expect(run(runtimeApi.settingsSource, selected)).rejects.toThrow("disconnected")
+    expect(launch).toHaveBeenCalledTimes(starts)
+  },
+)
+
+test("R11-AC6 버전이 맞아도 설치본 지문이 다르면 설정 항목을 주지 않는다", async () => {
+  const { runtime, run } = await connected("19.6.0", 2, v1)
+  await expect(
+    run(runtimeApi.settingsSource, { candidateId: runtime.status.current?.candidateId }),
+  ).rejects.toThrow("unsupported")
+})
+
+test("R11-AC6 설정 항목 조회는 설치 경로나 임의 키를 받지 않고 지원 버전만 내보낸다", () => {
+  const requestId = randomUUID()
+  const candidateId = randomUUID()
+  const { request, response } = runtimeApi.settingsSource
+  expect(request.safeParse({ requestId, input: { candidateId } }).success).toBe(true)
+  for (const input of [
+    {},
+    { candidateId: "invalid" },
+    { candidateId, path: "example.exe" },
+    { candidateId, key: "live.apiKey" },
+  ]) {
+    expect(request.safeParse({ requestId, input }).success).toBe(false)
+  }
+  for (const data of [{ version: "20.0.0" }, { version: "19.6.1", path: "example.exe" }]) {
+    expect(response.safeParse({ requestId, ok: true, data }).success).toBe(false)
+  }
+})
+
+const readFields = {
+  colorBlindMode: true,
+  "tui.scrollbar": false,
+  "model.loopGuard.checkAssistantContent": "unset",
+  symbolPreset: "nerd",
+} as const
+
+test("R11-AC7 설치본과 작업 위치가 일치하면 정해진 기록만 반환하고 호출 전후의 설치본을 대조한다", async () => {
+  const { runtime, launch, exe } = await connected()
+  const recordedSettings = vi.fn(() => ({ global: readFields, project: readFields }))
+  const run = bind(runtime, { recordedSettings } as unknown as Sessions)
+  const target = { projectId: randomUUID(), workspaceId: randomUUID() }
+  const candidateId = runtime.status.current?.candidateId
+  const key = { ...target, candidateId }
+  const op = runtimeApi.recordedSettings
+  const starts = launch.mock.calls.length
+  await expect(run(op, { ...key, candidateId: randomUUID() })).rejects.toThrow("stale")
+  await runtime.exclusive(async () => {
+    await expect(run(op, key)).rejects.toThrow("busy")
+  })
+  expect(recordedSettings).not.toHaveBeenCalled()
+  const data = await run(op, key)
+  expect(data).toStrictEqual({ global: readFields, project: readFields })
+  expect(recordedSettings).toHaveBeenCalledWith(target)
+  recordedSettings.mockImplementationOnce(() => {
+    writeFileSync(exe, "replaced during inspect")
+    return { global: readFields, project: readFields }
+  })
+  await expect(run(op, key)).rejects.toThrow("stale")
+  expect(runtime.status.current).toBeUndefined()
+  await expect(run(op, key)).rejects.toThrow("disconnected")
+  expect(recordedSettings).toHaveBeenCalledTimes(2)
+  expect(launch).toHaveBeenCalledTimes(starts)
+})
+
+test("R11-AC7 버전만 일치하는 설치본은 프로젝트를 읽기 전에 거부한다", async () => {
+  const { runtime } = await connected("19.6.0", 2, v1)
+  const recordedSettings = vi.fn()
+  const run = bind(runtime, { recordedSettings } as unknown as Sessions)
+  await expect(
+    run(runtimeApi.recordedSettings, {
+      candidateId: runtime.status.current?.candidateId,
+      projectId: randomUUID(),
+      workspaceId: randomUUID(),
+    }),
+  ).rejects.toThrow("unsupported")
+  expect(recordedSettings).not.toHaveBeenCalled()
+})
+
+test("R11-AC7 설정 기록은 세 ID 외의 입력과 범위 밖 키·임의 문자열·해시를 거절한다", () => {
+  const op = runtimeApi.recordedSettings
+  const requestId = randomUUID()
+  const key = { candidateId: randomUUID(), projectId: randomUUID(), workspaceId: randomUUID() }
+  expect(op.request.safeParse({ requestId, input: key }).success).toBe(true)
+  for (const extra of [
+    { candidateId: "invalid" },
+    { projectId: "other" },
+    { workspaceId: 0 },
+    { cwd: "any" },
+    { fingerprint: "raw" },
+    { key: "secret" },
+  ])
+    expect(op.request.safeParse({ requestId, input: { ...key, ...extra } }).success).toBe(false)
+  const reply = { requestId, ok: true, data: { global: readFields, project: readFields } }
+  expect(op.response.safeParse(reply).success).toBe(true)
+  for (const field of [
+    { apiKey: true },
+    { symbolPreset: "custom" },
+    { colorBlindMode: "ascii" },
+    { "tui.scrollbar": null },
+    { fingerprint: "raw" },
+  ]) {
+    expect(
+      op.response.safeParse({
+        ...reply,
+        data: { ...reply.data, global: { ...readFields, ...field } },
+      }).success,
+    ).toBe(false)
+  }
+  expect(
+    op.response.safeParse({ ...reply, data: { ...reply.data, path: "private" } }).success,
+  ).toBe(false)
+})

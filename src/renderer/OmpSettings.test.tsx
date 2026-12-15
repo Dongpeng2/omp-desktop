@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, expect, test, vi } from "vitest"
+import OmpSettings from "./OmpSettings"
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const v0 = { ok: true, data: { version: "19.6.0" } }
+const v1 = { ok: true, data: { version: "19.6.1" } }
+const first = crypto.randomUUID()
+const second = crypto.randomUUID()
+function setup(settingsSource = vi.fn().mockResolvedValue(v0)) {
+  vi.stubGlobal("desktop", { runtime: { settingsSource } })
+  const ui = (candidateId: string) => <OmpSettings ko candidateId={candidateId} />
+  const { rerender } = render(ui(first))
+  return { user: userEvent.setup(), change: (id: string) => rerender(ui(id)), settingsSource }
+}
+const searchbox = () => screen.findByRole("searchbox", { name: "OMP 설정 검색" })
+
+test("R11-AC6 선택 변경 시 이전 응답과 닫은 목록을 재사용하지 않는다", async () => {
+  const previous = Promise.withResolvers<typeof v0>()
+  const { change, settingsSource } = setup(
+    vi
+      .fn()
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce(v1)
+      .mockRejectedValueOnce(Error("unavailable")),
+  )
+  expect(screen.getByRole("status").textContent).toContain("확인 중")
+  change(second)
+  const query = await searchbox()
+  fireEvent.change(query, { target: { value: "out.enabled" } })
+  await act(async () => previous.resolve(v0))
+  expect(screen.getByText("일치하는 항목이 없습니다.")).toBeTruthy()
+  expect(screen.queryByText("out.enabled")).toBeNull()
+  change(first)
+  expect(screen.queryByRole("searchbox")).toBeNull()
+  expect((await screen.findByRole("alert")).textContent).not.toContain("unavailable")
+  expect(settingsSource.mock.calls).toEqual([
+    [{ candidateId: first }],
+    [{ candidateId: second }],
+    [{ candidateId: first }],
+  ])
+})
+
+test("R11-AC6 실패와 미지원은 현재 값 또는 검색 결과로 표시하지 않고 재확인한다", async () => {
+  const { user } = setup(
+    vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: { code: "unsupported" } })
+      .mockResolvedValueOnce({ ok: false, error: { code: "busy" } })
+      .mockResolvedValueOnce(v0),
+  )
+  expect((await screen.findByRole("alert")).textContent).toContain("지원하지 않는 설치본")
+  expect(screen.queryByRole("listitem")).toBeNull()
+  await user.click(screen.getByRole("button", { name: "다시 확인" }))
+  expect((await screen.findByRole("alert")).textContent).toContain("확인할 수 없습니다")
+  expect(screen.queryByRole("searchbox")).toBeNull()
+  await user.click(screen.getByRole("button", { name: "다시 확인" }))
+  fireEvent.change(await searchbox(), { target: { value: "out.enabled" } })
+  expect(screen.getByText("out.enabled")).toBeTruthy()
+})
+
+test("R11-AC6 정적 메뉴는 확인되지 않은 조건·실시간 선택지·비밀값과 Windows에 없는 항목을 구별한다", async () => {
+  const { user, settingsSource } = setup()
+  const input = await searchbox()
+  const lookup = (term: string) => fireEvent.change(input, { target: { value: term } })
+  lookup("테마")
+  await user.click(screen.getByText("theme.dark"))
+  expect(await screen.findByText("실행 중에 선택지가 정해집니다.")).toBeTruthy()
+  lookup("advisor.maxNotesPerUpdate")
+  const conditional = screen.getByText("advisor.maxNotesPerUpdate")
+  const group = conditional.closest("li")
+  if (!group) throw Error("목록에서 찾을 수 없습니다.")
+  expect(within(group).getByText("표시 조건 미확인")).toBeTruthy()
+  lookup("spelling.autocomplete")
+  await user.click(screen.getByText("spelling.autocomplete"))
+  expect(await screen.findByText(/N-gram/)).toBeTruthy()
+  expect(screen.queryByText(/apple/i)).toBeNull()
+  lookup("live.apiKey")
+  await user.click(screen.getByText("live.apiKey"))
+  expect(screen.getByText("실시간 음성 대화 서버 API 키")).toBeTruthy()
+  expect(screen.queryByRole("textbox")).toBeNull()
+  expect(screen.queryByText(/저장됨|미지정|설정됨|저장 안 됨/)).toBeNull()
+  lookup("Long (1h+)")
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+  expect(screen.queryByText(/Short \(5m\)/)).toBeNull()
+  await user.click(screen.getByText("providers.cacheRetention"))
+  expect(await screen.findByText(/Short \(5m\)/)).toBeTruthy()
+  expect(screen.queryByRole("button", { name: /저장|수정|적용|초기화/ })).toBeNull()
+  expect(settingsSource.mock.calls).toEqual([[{ candidateId: first }]])
+})
+
+test("R11-AC7 신뢰한 작업 위치에서 요청한 네 설정의 기록만 읽고 다시 확인하는 동안 이전 표를 지운다", async () => {
+  const next = Promise.withResolvers<unknown>()
+  const data = {
+    global: {
+      colorBlindMode: true,
+      "tui.scrollbar": false,
+      "model.loopGuard.checkAssistantContent": "unknown",
+      symbolPreset: "nerd",
+    },
+    project: {
+      colorBlindMode: "unset",
+      "tui.scrollbar": true,
+      "model.loopGuard.checkAssistantContent": "unset",
+      symbolPreset: "ascii",
+    },
+  }
+  const recordedSettings = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, data })
+    .mockReturnValueOnce(next.promise)
+  const settingsSource = vi.fn().mockResolvedValue(v0)
+  vi.stubGlobal("desktop", { runtime: { settingsSource, recordedSettings } })
+  const user = userEvent.setup()
+  const target = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
+  const { rerender } = render(<OmpSettings ko candidateId={first} />)
+  await searchbox()
+  expect(screen.queryByRole("button", { name: "저장된 값 확인" })).toBeNull()
+  rerender(<OmpSettings ko candidateId={first} target={target} />)
+  const open = await screen.findByRole("button", { name: "저장된 값 확인" })
+  expect(recordedSettings).not.toHaveBeenCalled()
+  await user.click(open)
+  const table = await screen.findByRole("table", { name: "저장된 설정 기록" })
+  expect(recordedSettings.mock.calls).toEqual([[{ candidateId: first, ...target }]])
+  const headers = within(table)
+    .getAllByRole("columnheader")
+    .map((h) => h.textContent)
+  expect(headers).toEqual(["항목", "전역 config.yml 기록", "프로젝트 config.yml 기록"])
+  const rows = within(table)
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) =>
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    )
+  expect(rows).toEqual([
+    ["켬", "미지정"],
+    ["끔", "켬"],
+    ["확인 필요", "미지정"],
+    ["Nerd Font", "ASCII"],
+  ])
+  const refresh = screen.getByRole("button", { name: "다시 확인" })
+  await user.click(refresh)
+  expect(screen.queryByRole("table")).toBeNull()
+  await act(async () =>
+    next.resolve({ ok: false, error: { code: "conflict", messageKey: "unreviewed text" } }),
+  )
+  const error = await screen.findByRole("alert")
+  expect(error.textContent).toContain("다시 확인")
+  expect(error.textContent).not.toContain("unreviewed text")
+  expect(screen.queryByRole("table")).toBeNull()
+})
+
+test("R11-AC7 위치나 설치본이 달라지면 이전 기록과 지연 응답을 버리고 닫기 뒤 값도 보관하지 않는다", async () => {
+  const old = Promise.withResolvers<unknown>()
+  const empty = {
+    colorBlindMode: "absent",
+    "tui.scrollbar": "absent",
+    "model.loopGuard.checkAssistantContent": "absent",
+    symbolPreset: "absent",
+  }
+  const data = { global: empty, project: empty }
+  const recordedSettings = vi
+    .fn()
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValue({ ok: true, data })
+  vi.stubGlobal("desktop", {
+    runtime: { settingsSource: vi.fn().mockResolvedValue(v0), recordedSettings },
+  })
+  const user = userEvent.setup()
+  const projectId = crypto.randomUUID(),
+    workspaceId = crypto.randomUUID()
+  const view = (candidateId: string, id: string) => (
+    <OmpSettings ko={false} candidateId={candidateId} target={{ projectId, workspaceId: id }} />
+  )
+  const { rerender } = render(view(first, crypto.randomUUID()))
+  const inspect = async () =>
+    user.click(await screen.findByRole("button", { name: "Check saved values" }))
+  await inspect()
+  rerender(view(first, workspaceId))
+  await act(async () => old.resolve({ ok: true, data }))
+  expect(screen.queryByRole("table")).toBeNull()
+  await inspect()
+  expect(within(await screen.findByRole("table")).getAllByText("No file")).toHaveLength(8)
+  await user.click(screen.getByRole("button", { name: "Hide records" }))
+  expect(screen.queryByRole("table")).toBeNull()
+  await inspect()
+  await screen.findByRole("table")
+  rerender(view(second, workspaceId))
+  expect(screen.queryByRole("table")).toBeNull()
+  expect(recordedSettings).toHaveBeenCalledTimes(3)
+})

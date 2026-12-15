@@ -31,6 +31,7 @@ import { readRecordedRoles } from "./omp/model-roles"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Rpc, RpcError } from "./omp/rpc"
+import { readRecordedSettings } from "./omp/settings-boolean"
 import { readResult } from "./omp/transcript"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
@@ -533,10 +534,9 @@ export class Sessions {
     }
   }
 
-  private fileContext({ projectId, workspaceId }: Location, generation: string): WorkspaceContext {
+  private workspaceAccess({ projectId, workspaceId }: Location) {
     const { revision } = this.projects.require(projectId)
-    // 편집은 대화 프로세스가 아닌 선택한 작업 위치에 속한다. OMP가 끊겨도 입력을 보존한다.
-    const assertAccess = () => {
+    return () => {
       const project = this.projects.require(projectId)
       if (
         this.closing ||
@@ -550,8 +550,12 @@ export class Sessions {
       )
         throw new DesktopError("stale")
     }
+  }
+
+  private fileContext(target: Location, generation: string): WorkspaceContext {
+    // 편집은 대화 프로세스가 아닌 선택한 작업 위치에 속한다. OMP가 끊겨도 입력을 보존한다.
     return {
-      ...this.protection({ projectId, workspaceId }, assertAccess),
+      ...this.protection(target, this.workspaceAccess(target)),
       sessionId: null,
       generation,
     }
@@ -719,6 +723,17 @@ export class Sessions {
     return null
   }
 
+  recordedSettings(target: Location) {
+    const assertAccess = this.workspaceAccess(target)
+    const readPath = () => {
+      assertAccess()
+      return this.trees.require(target.projectId, target.workspaceId).displayPath
+    }
+    const cwd = readPath()
+    const records = readRecordedSettings(cwd, readProfile(cwd).fingerprint)
+    if (readPath() !== cwd) throw new DesktopError("stale")
+    return records
+  }
   agentDefinitions(connection: () => string) {
     const active = this.current
     const state = this.db.prepare(

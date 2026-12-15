@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { readFile, unlink, writeFile } from "node:fs/promises"
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { answer, prompt } from "../e2e/consent"
 import { button, chooseFolder, connect } from "./actions"
@@ -116,6 +116,11 @@ for (const missing of [true, false]) {
       await button(page, "목록 조회").click()
       await expect(dialog).toContainText("사용 가능한 모델 후보가 없습니다.")
       await expect(dialog).toContainText("openai-codex")
+      await button(page, "OMP 설정").click()
+      const search = dialog.getByRole("searchbox", { name: "OMP 설정 검색" })
+      await search.fill("symbolPreset")
+      await expect(dialog.getByText("아이콘 및 기호 프리셋", { exact: true })).toBeVisible()
+      await dialog.screenshot({ path: info.outputPath("cli-management.png") })
     }
     await button(page, "진단 센터").click()
     const report = dialog.getByRole("textbox", { name: "보고서 미리보기" })
@@ -215,4 +220,185 @@ test("R11-AC1 역할과 모델 파일이 없어도 후보가 있으면 관리 �
   await expect(button(page, "Local 세션 시작")).toBeEnabled()
   await page.getByRole("contentinfo").screenshot({ path: info.outputPath("connected.png") })
   expect(JSON.parse(await readFile(config, "utf8"))).toEqual(JSON.parse(original))
+})
+
+test("R11-AC6 선택한 OMP의 한영 메뉴·고정 선택지를 실제 값과 구별하고 키보드로 찾는다", async ({
+  launch,
+  ompEnv,
+  agent,
+  workspace,
+}, info) => {
+  test.setTimeout(105000)
+  const app = await launch("ko", ompEnv, 1.5)
+  const page = await connect(app, workspace)
+  const config = join(agent, "config.yml")
+  const original = await readFile(config)
+  const win = await app.browserWindow(page)
+  await win.evaluate((w) => w.setContentSize(1536, 960))
+  await page.emulateMedia({ colorScheme: "light" })
+  await button(page, "설정").click()
+  const dialog = page.getByRole("dialog")
+  const menu = dialog.getByRole("searchbox", { name: "설정 검색" })
+  await menu.fill("CLI")
+  await menu.press("Enter")
+  const search = dialog.getByRole("searchbox", { name: "OMP 설정 검색" })
+  await expect(search).toBeVisible({ timeout: 4000 })
+  await expect(dialog).toContainText(expectedVersion)
+  await expect(dialog).toContainText("Desktop 테마")
+  const filter = dialog.getByRole("combobox", { name: "설정 분류" })
+  await expect(filter.getByRole("option")).toHaveText([
+    "모든 분류",
+    "외관",
+    "모델",
+    "상호작용",
+    "컨텍스트",
+    "메모리",
+    "파일",
+    "셸",
+    "도구",
+    "작업",
+    "제공자",
+  ])
+  await search.focus()
+  await page.screenshot({ path: info.outputPath("cli-browser-ko.png") })
+  await search.fill("제공자별 동시 요청 한도")
+  await expect(dialog.getByText("providers.maxInFlightRequests", { exact: true })).toBeVisible()
+  await search.press("Tab")
+  await expect(filter).toBeFocused()
+  await filter.press("Home")
+  await filter.press("ArrowDown")
+  await expect(dialog).toContainText("일치하는 항목이 없습니다.")
+  await dialog.screenshot({ path: info.outputPath("cli-empty-ko.png") })
+  await filter.press("End")
+  await expect(filter).toHaveValue("providers")
+  await search.fill("Long (1h+)")
+  const summary = dialog.locator("summary").filter({ hasText: "providers.cacheRetention" })
+  await filter.press("Tab")
+  await expect(summary).toBeFocused()
+  await summary.press("Enter")
+  await expect(dialog.getByText(/Short \(5m\)/)).toBeVisible()
+  await expect(dialog.getByText("Prompt Cache Retention", { exact: true })).toBeVisible()
+  await dialog.screenshot({ path: info.outputPath("cli-detail-ko.png") })
+  await summary.press("Space")
+  await expect(dialog.getByText(/Short \(5m\)/)).toBeHidden()
+  await filter.selectOption("all")
+  await search.fill("out.enabled")
+  if (expectedVersion === "19.6.0")
+    await expect(dialog.getByText("out.enabled", { exact: true })).toBeVisible()
+  else await expect(dialog).toContainText("일치하는 항목이 없습니다.")
+  await search.fill("advisor.maxNotesPerUpdate")
+  await expect(dialog).toContainText("표시 조건 미확인")
+  await dialog.screenshot({ path: info.outputPath("cli-condition.png") })
+  await button(page, "일반").click()
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await win.evaluate((w) => w.setSize(640, 440))
+  await win.dispose()
+  await button(page, "OMP settings").click()
+  const query = dialog.getByRole("searchbox", { name: "Search OMP settings" })
+  await expect(query).toHaveValue("")
+  const bounds = await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])
+  expect(bounds[0]).toBe(640)
+  expect([440, 441]).toContain(bounds[1])
+  expect(bounds[2]).toBe(1.5)
+  await dialog.screenshot({ path: info.outputPath("cli-compact-en.png") })
+  await query.fill("externalThinking")
+  const external = dialog.locator("summary").filter({ hasText: "externalThinking" })
+  await external.press("Enter")
+  const warning = dialog.getByText(/account-level enforcement/)
+  await warning.scrollIntoViewIfNeeded()
+  await expect(warning).toBeInViewport()
+  await expect(query).toBeInViewport({ ratio: 1 })
+  await expect(dialog.getByRole("button", { name: "Close", exact: true })).toBeInViewport({
+    ratio: 1,
+  })
+  expect(
+    await dialog.evaluate((el) =>
+      Array.from(el.querySelectorAll("section, details, li")).every(
+        (n) => n.scrollWidth <= n.clientWidth + 1,
+      ),
+    ),
+  ).toBe(true)
+  await dialog.screenshot({ path: info.outputPath("cli-warning-en.png") })
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+  await query.fill("테마")
+  const theme = dialog.locator("summary").filter({ hasText: "theme.dark" })
+  await theme.press("Enter")
+  await expect(theme).toBeFocused()
+  await expect(dialog).toContainText("Choices depend on the running CLI.")
+  await page.screenshot({ path: info.outputPath("cli-contrast.png") })
+  await page.keyboard.press("Escape")
+  await expect(dialog).toHaveCount(0)
+  expect(await readFile(config)).toEqual(original)
+})
+
+test("R11-AC7 실제 설치본과 연결한 뒤 요청한 두 파일의 기록만 읽고 기존 원문과 구별한다", async ({
+  launch,
+  agent,
+  workspace,
+  ompEnv,
+}, info) => {
+  test.setTimeout(100000)
+  const globalFile = join(agent, "config.yml")
+  const projectFile = join(workspace, ".omp", "config.yml")
+  const globalText =
+    "mcp:\n  shared: false\nmodel:\n  default: vllm/alpha\ncolorBlindMode: false\nsymbolPreset: ascii\ntui:\n  scrollbar: true\n"
+  await writeFile(globalFile, globalText)
+  const app = await launch("ko", ompEnv, 1.5)
+  const page = await connect(app, workspace)
+  await button(page, "설정").click()
+  await button(page, "OMP 설정").click()
+  const panel = page.getByRole("dialog")
+  const inspect = button(page, "저장된 값 확인")
+  await expect(inspect).toBeVisible({ timeout: 5000 })
+  const table = panel.getByRole("table", { name: "저장된 설정 기록" })
+  await expect(table).toHaveCount(0)
+  await inspect.click()
+  await expect(table.getByRole("row", { name: /아이콘 및 기호 프리셋/ })).toContainText(
+    "ASCII파일 없음",
+  )
+  await expect(table.getByRole("row", { name: /색각 이상/ })).toContainText("끔파일 없음")
+  await panel.screenshot({ path: info.outputPath("recorded-global-ko.png") })
+  await mkdir(join(workspace, ".omp"), { recursive: true })
+  const projectText = "symbolPreset: nerd\ntui:\n  scrollbar: True\n"
+  await writeFile(projectFile, projectText, { flag: "wx" })
+  await panel.getByRole("button", { name: "다시 확인", exact: true }).click()
+  await expect(table.getByRole("row", { name: /아이콘 및 기호 프리셋/ })).toContainText(
+    "ASCIINerd Font",
+  )
+  await expect(table.getByRole("row", { name: /스크롤 막대/ })).toContainText("켬확인 필요")
+  await expect(table).not.toContainText(/vllm|alpha|True/)
+  await panel.screenshot({ path: info.outputPath("recorded-both-ko.png") })
+  await button(page, "기록 숨기기").click()
+  await expect(inspect).toBeFocused()
+  await expect(table).toHaveCount(0)
+  await button(page, "일반").click()
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  const main = await app.browserWindow(page)
+  await main.evaluate((w) => w.setSize(640, 440))
+  await main.dispose()
+  await button(page, "OMP settings").click()
+  await button(page, "Check saved values").press("Enter")
+  const records = panel.getByRole("table", { name: "Saved settings records" })
+  await expect(records.getByRole("row", { name: /Fullscreen Scrollbar/ })).toContainText(
+    "OnCheck value",
+  )
+  await expect(
+    records.getByRole("columnheader", { name: "Project config.yml record" }),
+  ).toBeInViewport()
+  expect(await records.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await panel.screenshot({ path: info.outputPath("recorded-small-en.png") })
+  const last = records.getByRole("row", { name: /Symbol Preset/ })
+  await last.scrollIntoViewIfNeeded()
+  await expect(last).toBeInViewport()
+  await panel.screenshot({ path: info.outputPath("recorded-small-bottom.png") })
+  expect(await readFile(globalFile, "utf8")).toBe(globalText)
+  expect(await readFile(projectFile, "utf8")).toBe(projectText)
+  await writeFile(projectFile, "tui: [")
+  await panel.getByRole("button", { name: "Check again", exact: true }).click()
+  await expect(records).toHaveCount(0)
+  await expect(panel.getByRole("alert")).toContainText("Check")
+  await panel.screenshot({ path: info.outputPath("recorded-failed-en.png") })
+  expect(await readFile(projectFile, "utf8")).toBe("tui: [")
 })
