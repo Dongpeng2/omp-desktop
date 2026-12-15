@@ -1,5 +1,6 @@
 import { lstatSync } from "node:fs"
 import { opendir } from "node:fs/promises"
+import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { assertDocument } from "../files/browse"
 import { DesktopError } from "../ipc"
@@ -63,6 +64,17 @@ export async function captureProjectDocuments(ctx: WorkspaceContext) {
 
   authorize("AGENTS.md")
   const version = stamp()
+  // NTFS에서 교체 전후의 루트 시각이 같아도 첫 목록 대기 중 바뀐 파일을 구분한다.
+  const initial = new Map<TemplatePath, string | null>()
+  for (const path of paths) {
+    authorize(path)
+    try {
+      const file = lstatSync(join(root.displayPath, path), { bigint: true, throwIfNoEntry: false })
+      initial.set(path, file ? `${file.dev}:${file.ino}` : null)
+    } catch {
+      // 정체 미확인: 이후에도 읽을 수 없으면 기존 문서별 사유를 유지한다.
+    }
+  }
 
   function checkRoot() {
     authorize("AGENTS.md")
@@ -103,7 +115,11 @@ export async function captureProjectDocuments(ctx: WorkspaceContext) {
     authorize(path)
     if (typeof file === "string") return { kind: "unreadable", reason: file }
     const { before, parentIdentity, bytes } = file
-    if (parentIdentity !== rootIdentity) throw new DesktopError("stale")
+    if (
+      parentIdentity !== rootIdentity ||
+      initial.get(path) !== (before.exists ? before.identity : null)
+    )
+      throw new DesktopError("stale")
     const name = actual?.[0]
     if (!name && bytes === null) return { kind: "missing", document: null }
     if (!name || !before.exists || bytes === null) throw new DesktopError("stale")
