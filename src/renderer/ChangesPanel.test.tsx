@@ -65,6 +65,7 @@ const mixed = {
   unstaged: "modified",
 } as const
 const diff: GitDiff = {
+  comparisonId: crypto.randomUUID(),
   before: { text: "first\r\nold\r\n", mode: "100644" },
   after: { text: "first\r\n<img src=x>", mode: "100644" },
   blocks: [{ id: crypto.randomUUID(), before: { at: 1, count: 1 }, after: { at: 1, count: 1 } }],
@@ -123,6 +124,7 @@ test("R09-AC1 긴 목록 끝의 미추적 파일에서 긴 블록을 다음 쪽�
   const api = setup({ ...clean, files })
   api.diff.mockResolvedValue(
     ok<GitDiff>({
+      comparisonId: crypto.randomUUID(),
       before: null,
       after: { text: files.map((_, i) => `line-${i + 1}\n`).join(""), mode: "100644" },
       blocks: [
@@ -166,13 +168,19 @@ test("R09-AC1 비교 불가 경로와 충돌은 열지 않고 다른 파일의 �
   api.diff
     .mockResolvedValueOnce(
       ok<GitDiff>({
+        comparisonId: crypto.randomUUID(),
         before: { mode: "100644", text: "echo hi\n" },
         after: { mode: "100755", text: "echo hi\n" },
         blocks: [],
       }),
     )
     .mockResolvedValueOnce(
-      ok<GitDiff>({ before: { mode: "100644", text: "" }, after: null, blocks: [] }),
+      ok<GitDiff>({
+        comparisonId: crypto.randomUUID(),
+        before: { mode: "100644", text: "" },
+        after: null,
+        blocks: [],
+      }),
     )
   const user = userEvent.setup()
   render(<ChangesPanel ko link={link} />)
@@ -227,6 +235,7 @@ test("R09-AC1 중간 줄바꿈만 바뀐 블록과 떨어진 두 번째 블록�
   const api = setup({ ...clean, files: [mixed] })
   api.diff.mockResolvedValue(
     ok<GitDiff>({
+      comparisonId: crypto.randomUUID(),
       before: { mode: "100644", text: "unchanged\nsame\r\nbetween\nlast\n" },
       after: { mode: "100644", text: "unchanged\nsame\nbetween\nend\nlast\n" },
       blocks: [

@@ -33,6 +33,7 @@ const version = z
   .nullable()
 const span = z.strictObject({ at: z.int().min(0).max(50_000), count: z.int().min(0).max(50_000) })
 const diff = z.strictObject({
+  comparisonId: id,
   before: version,
   after: version,
   blocks: z.array(z.strictObject({ id, before: span, after: span })).max(50_000),

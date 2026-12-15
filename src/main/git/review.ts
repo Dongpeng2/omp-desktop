@@ -1,37 +1,61 @@
-import { randomUUID } from "node:crypto"
+import { hash, randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { GitDiff, GitEntry, GitLink, GitSelection } from "../../shared/changes"
 import { DesktopError } from "../ipc"
 import { capture } from "./capture"
 import { gitCommand } from "./command"
 import { compare } from "./compare"
-import type { Version } from "./comparison"
+import type { Comparison, Version } from "./comparison"
+import { planIndex } from "./plan"
 
 type Source = Parameters<typeof capture>[0] & { revision: number }
+type Request = GitSelection & {
+  comparisonId: string
+  action: "stage" | "unstage"
+  selection: "all" | readonly string[]
+}
+
+function origin({ workspace, repository, folder, revision }: Source) {
+  return JSON.stringify([workspace, repository, folder, revision])
+}
+
 function display(version: Version) {
   return version && { mode: version.mode, text: version.bytes.toString("utf8") }
 }
 
 export class Review {
+  private generation = 0
   private current?: {
     link: GitLink
     revision: string
     proof: string
-    projectRevision: number
+    origin: string
     files: Map<string, GitEntry>
+  }
+  private opened?: {
+    id: string
+    side: GitSelection["side"]
+    before: Version
+    after: Version
+    comparison: Comparison
   }
 
   async list(source: Source, link: GitLink) {
+    const generation = ++this.generation
     this.current = undefined
+    this.opened = undefined
+    const scope = origin(source)
+    const owner = { ...link }
     const result = await capture(source)
+    if (generation !== this.generation || scope !== origin(source)) throw new DesktopError("stale")
     const revision = randomUUID()
     const files = new Map<string, GitEntry>()
     for (const [path, { changes }] of result.entries) {
       if (!changes.blocked && !changes.staged && !changes.unstaged && !changes.untracked) continue
       const id = randomUUID()
-      files.set(id, { path, id, ...changes })
+      files.set(id, Object.freeze({ path, id, ...changes }))
     }
-    this.current = { link, revision, files, proof: result.proof, projectRevision: source.revision }
+    this.current = { link: owner, revision, files, proof: result.proof, origin: scope }
     return {
       files: Array.from(files.values()),
       branch: result.ref?.slice("refs/heads/".length) ?? null,
@@ -39,28 +63,109 @@ export class Review {
     }
   }
 
-  async diff(source: Source, { link, id, revision, side }: GitSelection): Promise<GitDiff> {
+  private async read(
+    source: Source,
+    { link, id, revision, side }: GitSelection,
+    desired?: Version,
+  ) {
+    const generation = this.generation
     const current = this.current
     const file = current?.files.get(id)
     if (
       !file?.[side] ||
       !current ||
       current.revision !== revision ||
-      source.revision !== current.projectRevision ||
+      origin(source) !== current.origin ||
       !isDeepStrictEqual(current.link, link)
     )
       throw new DesktopError("stale")
-    const result = await capture(source)
+    const result = await capture(source, desired)
     const entry = result.entries.get(file.path)
-    if (this.current !== current || result.proof !== current.proof || !entry?.changes[side])
+    if (generation !== this.generation || result.proof !== current.proof || !entry?.changes[side])
       throw new DesktopError("stale")
     const { head, index, work } = entry
     const before = side === "staged" ? head : side === "untracked" ? null : index
     const after = side === "staged" ? index : work
     source.check()
     const comparison = await compare(source.folder, before, after, gitCommand)
+    return { result, current, path: file.path, before, after, comparison }
+  }
+
+  async diff(source: Source, request: GitSelection): Promise<GitDiff> {
+    const generation = ++this.generation
+    this.opened = undefined
+    const { id, side } = request
+    const { result, current, before, after, comparison } = await this.read(source, request)
     result.originals()
-    if (this.current !== current) throw new DesktopError("stale")
-    return { before: display(before), after: display(after), blocks: [...comparison.blocks] }
+    if (generation !== this.generation || origin(source) !== current.origin)
+      throw new DesktopError("stale")
+    this.opened = { id, side, before, after, comparison }
+    return {
+      comparisonId: comparison.revision,
+      before: display(before),
+      after: display(after),
+      blocks: [...comparison.blocks],
+    }
+  }
+
+  async plan(source: Source, request: Request) {
+    const { comparisonId, id, side, action, selection } = request
+    const opened = this.opened
+    if (!opened || opened.comparison.revision !== comparisonId) throw new DesktopError("stale")
+    // 첫 await 전에 폐기한다. 검증 실패나 중복 요청으로도 다시 사용할 수 없다.
+    this.opened = undefined
+    const generation = this.generation
+    if (opened.id !== id || opened.side !== side) throw new DesktopError("stale")
+    if (action !== (side === "staged" ? "unstage" : "stage")) throw new DesktopError("invalid")
+    if (selection !== "all" && opened.before?.mode !== opened.after?.mode)
+      throw new DesktopError("unsupported")
+    const blocks = opened.comparison.blocks
+    if (selection !== "all" && (!Array.isArray(selection) || selection.length > blocks.length))
+      throw new DesktopError("invalid")
+    const picked = selection === "all" ? selection : [...selection]
+    const desired = opened.comparison.consume(comparisonId, picked, action)
+    const { result, current, path, before, after, comparison } = await this.read(
+      source,
+      request,
+      desired,
+    )
+    if (
+      generation !== this.generation ||
+      !isDeepStrictEqual(before, opened.before) ||
+      !isDeepStrictEqual(after, opened.after) ||
+      blocks.length !== comparison.blocks.length ||
+      blocks.some(
+        (block, i) =>
+          !isDeepStrictEqual(block.before, comparison.blocks[i]?.before) ||
+          !isDeepStrictEqual(block.after, comparison.blocks[i]?.after),
+      )
+    )
+      throw new DesktopError("stale")
+    result.originals()
+    const index = planIndex(result, path, desired)
+    const scopeSha256 = hash(
+      "sha256",
+      JSON.stringify([
+        current.origin,
+        current.link,
+        current.revision,
+        current.proof,
+        id,
+        path,
+        side,
+        action,
+        comparisonId,
+        before && [before.mode, hash("sha256", before.bytes)],
+        after && [after.mode, hash("sha256", after.bytes)],
+        blocks,
+        picked,
+        index.object,
+        index.candidateSha256,
+      ]),
+    )
+    result.originals()
+    if (generation !== this.generation || origin(source) !== current.origin)
+      throw new DesktopError("stale")
+    return { action, path, desired, scopeSha256, ...index }
   }
 }

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
+import { createHash, hash, randomUUID } from "node:crypto"
 import {
+  copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -9,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -16,11 +18,15 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
+import { deflateSync } from "node:zlib"
 import { expect, onTestFinished, test } from "vitest"
+import type { GitSide } from "../../shared/changes"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { capture } from "./capture"
 import { gitCommand } from "./command"
+import { decodeRawIndex } from "./flags"
+import { planIndex } from "./plan"
 import { Review } from "./review"
 
 function setup(format = "sha1") {
@@ -29,7 +35,9 @@ function setup(format = "sha1") {
   const cwd = join(base, "본체")
   const home = join(base, "home")
   const folder = join(base, "private")
-  for (const path of [cwd, home, folder]) mkdirSync(path)
+  const userData = join(base, "userData")
+  for (const path of [cwd, home, folder, userData]) mkdirSync(path)
+  writeFileSync(join(userData, "existing"), "keep")
   function git(at: string, ...command: string[]) {
     const { executable, args, options } = gitCommand(at)
     return execFileSync(
@@ -61,8 +69,8 @@ function setup(format = "sha1") {
   return { cwd, base, git, options }
 }
 
-function reviewCase() {
-  const { cwd, base, git, options } = setup()
+function reviewCase(format = "sha1") {
+  const { cwd, base, git, options } = setup(format)
   const file = join(cwd, "한글.txt")
   writeFileSync(file, "첫째\n마지막\n")
   git(cwd, "add", ".")
@@ -83,8 +91,8 @@ function reviewCase() {
   return { file, base, before, changes, link, options: { ...options, revision: 1 } }
 }
 
-async function listed() {
-  const { file, base, before, changes, link, options } = reviewCase()
+async function listed(format = "sha1") {
+  const { file, base, before, changes, link, options } = reviewCase(format)
   const { files, branch, revision } = await changes.list(options, link)
   expect(branch).toBe("main")
   function find(path: string) {
@@ -118,7 +126,12 @@ test("R09-AC1 빈 파일은 없는 파일과 다르고 선택·연결·신뢰가
   const { changes, options, selected, base, before, link, find } = await listed()
   expect(
     await changes.diff(options, { ...selected, id: find("새 파일"), side: "untracked" }),
-  ).toEqual({ before: null, after: { text: "", mode: "100644" }, blocks: [] })
+  ).toEqual({
+    comparisonId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    before: null,
+    after: { text: "", mode: "100644" },
+    blocks: [],
+  })
   await expect(changes.diff(options, { ...selected, side: "untracked" })).rejects.toThrow("stale")
   await expect(
     changes.diff(options, { ...selected, id: find("바이너리"), side: "untracked" }),
@@ -130,6 +143,441 @@ test("R09-AC1 빈 파일은 없는 파일과 다르고 선택·연결·신뢰가
   expect(hashes(base)).toEqual(before)
   expect(readdirSync(options.folder)).toEqual([])
 })
+
+test("R09-AC1 같은 선택을 다시 열면 이전 비교와 뒤늦게 끝난 요청은 사용할 수 없다", async () => {
+  const { changes, options, selected, base, before } = await listed()
+  const first = await changes.diff(options, selected)
+  const [, next] = await Promise.all([
+    expect(changes.diff(options, selected)).rejects.toThrow("stale"),
+    changes.diff(options, selected),
+  ])
+  expect(next.comparisonId).not.toBe(first.comparisonId)
+  expect(hashes(base)).toEqual(before)
+})
+
+const formats = ["sha1", "sha256"] as const
+
+function inventory(base: string) {
+  const files = hashes(base)
+  for (const entry of readdirSync(base, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name)
+    const stat = lstatSync(path, { bigint: true })
+    files.set(
+      path,
+      `${stat.dev}:${stat.ino}:${stat.mode}:${entry.isFile() ? stat.mtimeNs : ""}:${files.get(path) ?? ""}`,
+    )
+  }
+  return files
+}
+
+async function listing(options: Parameters<typeof capture>[0]) {
+  const changes = new Review()
+  const source = { ...options, revision: 1 }
+  const link = { projectId: randomUUID(), workspaceId: randomUUID() }
+  const { files, revision } = await changes.list(source, link)
+  function select(path: string, side: GitSide) {
+    const file = files.find((item) => item.path === path)
+    if (!file) throw new Error(`비교 대상 없음: ${path}`)
+    return { id: file.id, side, link, revision }
+  }
+  async function open(path: string, side: GitSide) {
+    const selected = select(path, side)
+    const { comparisonId, blocks } = await changes.diff(source, selected)
+    const action = side === "staged" ? ("unstage" as const) : ("stage" as const)
+    const request = { ...selected, action, comparisonId, selection: "all" as const }
+    return { request, ids: blocks.map(({ id }) => id) }
+  }
+  return { changes, source, select, open }
+}
+
+for (const format of formats) {
+  test.each(["unstaged", "staged"] as const)(
+    `R09-AC1 ${format} %s 두 블록의 모든 조합과 마지막 개행을 표시한 방향으로만 적용한다`,
+    { timeout: 30_000 },
+    async (side) => {
+      const { cwd, base, git, options } = setup(format)
+      const file = join(cwd, "f")
+      writeFileSync(file, "H1\r\n중간\nH2\n")
+      writeFileSync(join(cwd, "keep"), "keep")
+      git(cwd, "add", ".")
+      git(cwd, "commit", "-qm", "first")
+      writeFileSync(file, "I1\r\n중간\nI2")
+      git(cwd, "add", "f")
+      writeFileSync(file, "W1\n중간\nW2\n")
+      const keep = git(cwd, "rev-parse", ":keep")
+      const before = inventory(base)
+      const { changes, source, open } = await listing(options)
+      const expected =
+        side === "staged"
+          ? ["H1\r\n중간\nI2", "I1\r\n중간\nH2\n", "H1\r\n중간\nH2\n"]
+          : ["W1\n중간\nI2", "I1\r\n중간\nW2\n", "W1\n중간\nW2\n"]
+      for (const mask of [0, 1, 2, 3]) {
+        const { request, ids } = await open("f", side)
+        expect(ids).toHaveLength(2)
+        const selection = ids.filter((_, i) => mask & (1 << i))
+        const pending = changes.plan(source, { ...request, selection })
+        if (!mask) {
+          await expect(pending).rejects.toThrow("invalid")
+          continue
+        }
+        const plan = await pending
+        const text = expected[mask - 1] as string
+        expect(plan.desired?.bytes.toString()).toBe(text)
+        const oid = hash(format, `blob ${Buffer.byteLength(text)}\0${text}`)
+        expect(decodeRawIndex(plan.candidate, format).entries).toMatchObject([
+          { relativePath: "f", oid },
+          { relativePath: "keep", oid: keep },
+        ])
+      }
+      expect(inventory(base)).toEqual(before)
+    },
+  )
+}
+
+test.each(formats)(
+  "R09-AC1 %s 생성·삭제·모드 전환은 명시적 전체로만 계획하고 빈 ITA도 일반 항목으로 바꾼다",
+  { timeout: 45_000 },
+  async (format) => {
+    const { cwd, base, git, options } = setup(format)
+    for (const name of ["gone", "removed", "mode", "executable"])
+      writeFileSync(join(cwd, name), "original")
+    git(cwd, "add", ".")
+    git(cwd, "commit", "-qm", "original")
+    git(cwd, "rm", "-q", "removed")
+    rmSync(join(cwd, "gone"))
+    writeFileSync(join(cwd, "mode"), "changed")
+    writeFileSync(join(cwd, "added"), "added")
+    git(cwd, "add", "mode", "added")
+    git(cwd, "update-index", "--chmod=+x", "mode", "executable")
+    writeFileSync(join(cwd, "new"), "new")
+    writeFileSync(join(cwd, "empty"), "")
+    writeFileSync(join(cwd, "intent"), "")
+    git(cwd, "add", "-N", "intent")
+    const before = inventory(base)
+    const { changes, source, open } = await listing(options)
+    for (const [path, side, text] of [
+      ["added", "staged", null],
+      ["gone", "unstaged", null],
+      ["removed", "staged", "original"],
+      ["new", "untracked", "new"],
+      ["mode", "staged", "original"],
+      ["executable", "staged", "original"],
+      ["empty", "untracked", ""],
+      ["intent", "unstaged", ""],
+    ] as const) {
+      const { request, ids } = await open(path, side)
+      if (ids.length) {
+        await expect(changes.plan(source, { ...request, selection: ids })).rejects.toThrow(
+          "unsupported",
+        )
+        await expect(changes.plan(source, request)).rejects.toThrow("stale")
+      }
+      const plan = await changes.plan(
+        source,
+        ids.length ? (await open(path, side)).request : request,
+      )
+      const entry = decodeRawIndex(plan.candidate, format).entries.find(
+        (e) => e.relativePath === path,
+      )
+      if (text === null) {
+        expect(entry).toBeUndefined()
+        expect(plan.desired).toBeNull()
+        expect(plan.object).toBeNull()
+      } else {
+        expect(entry).toMatchObject({
+          mode: "100644",
+          intent: false,
+          oid: hash(format, `blob ${text.length}\0${text}`),
+        })
+        expect(plan.desired?.bytes.toString()).toBe(text)
+        if (path === "new") expect(plan.object?.kind).toBe("new")
+      }
+    }
+    expect(inventory(base)).toEqual(before)
+  },
+)
+
+test.each(formats)(
+  "R09-AC1 %s 새 비교·방향·원래 목록과 출처·블록 식별자가 일치해야 한다",
+  { timeout: 25_000 },
+  async (format) => {
+    const { cwd, base, git, options } = setup(format)
+    writeFileSync(join(cwd, "f"), "old\nsame\nold")
+    git(cwd, "add", ".")
+    git(cwd, "commit", "-qm", "first")
+    writeFileSync(join(cwd, "f"), "index\nsame\nindex")
+    git(cwd, "add", ".")
+    writeFileSync(join(cwd, "f"), "work\nsame\nwork")
+    writeFileSync(join(cwd, "other"), "new")
+    const before = inventory(base)
+    const { changes, source, open } = await listing(options)
+    const previous = await open("f", "staged")
+    const current = await open("f", "staged")
+    await expect(changes.plan(source, previous.request)).rejects.toThrow("stale")
+    await expect(
+      changes.plan(source, { ...current.request, selection: previous.ids }),
+    ).rejects.toThrow("invalid")
+    for (const side of ["staged", "unstaged", "untracked"] as const) {
+      const { request } = await open(side === "untracked" ? "other" : "f", side)
+      const action = side === "staged" ? "stage" : "unstage"
+      await expect(changes.plan(source, { ...request, action })).rejects.toThrow("invalid")
+    }
+    const duplicate = await open("f", "unstaged")
+    const [first] = duplicate.ids
+    if (!first) throw new Error("첫 블록 없음")
+    await expect(
+      changes.plan(source, { ...duplicate.request, selection: [first, first] }),
+    ).rejects.toThrow("invalid")
+    for (const changed of [
+      { id: randomUUID() },
+      { side: "unstaged" as const },
+      { revision: randomUUID() },
+      { link: { projectId: randomUUID(), workspaceId: randomUUID() } },
+    ]) {
+      const { request } = await open("f", "staged")
+      await expect(changes.plan(source, { ...request, ...changed })).rejects.toThrow("stale")
+    }
+    const { request } = await open("f", "staged")
+    await expect(changes.plan({ ...source, revision: 2 }, request)).rejects.toThrow("stale")
+    const latest = await open("f", "staged")
+    await Promise.all([
+      expect(changes.plan(source, latest.request)).rejects.toThrow("stale"),
+      changes.list(source, request.link),
+    ])
+    await expect(changes.plan(source, latest.request)).rejects.toThrow("stale")
+    expect(inventory(base)).toEqual(before)
+  },
+)
+
+for (const format of formats) {
+  test.each(["HEAD", "index", "file", "worktree", "lock"] as const)(
+    `R09-AC1 ${format} %s 교체 후 이전 목록과 비교를 모두 거절한다`,
+    { timeout: 15_000 },
+    async (change) => {
+      const { cwd, base, git, options } = setup(format)
+      writeFileSync(join(cwd, "f"), "old")
+      git(cwd, "add", ".")
+      git(cwd, "commit", "-qm", "first")
+      const linked = join(base, "linked")
+      git(cwd, "worktree", "add", "-qb", "topic", linked)
+      writeFileSync(join(linked, "f"), "new")
+      const { source, changes, open } = await listing({
+        ...options,
+        workspace: inspectRoot(linked),
+      })
+      const { request } = await open("f", "unstaged")
+      const admin = join(cwd, ".git", "worktrees", "linked")
+      if (change === "lock") writeFileSync(join(admin, "index.lock"), "owner")
+      else if (change === "worktree") {
+        renameSync(linked, join(base, "previous"))
+        mkdirSync(linked)
+        for (const name of [".git", "f"])
+          copyFileSync(join(base, "previous", name), join(linked, name))
+        source.workspace = inspectRoot(linked)
+      } else {
+        const path = change === "file" ? join(linked, "f") : join(admin, change)
+        renameSync(path, join(base, "previous"))
+        copyFileSync(join(base, "previous"), path)
+      }
+      const before = inventory(base)
+      const reason = change === "lock" ? "conflict" : "stale"
+      await expect(changes.plan(source, request)).rejects.toThrow(reason)
+      await expect(changes.diff(source, request)).rejects.toThrow(reason)
+      expect(inventory(base)).toEqual(before)
+    },
+  )
+}
+
+test.each(formats)(
+  "R09-AC1 %s 연결 Worktree에서만 후보를 만들고 같아 보이는 본체로 바꾸지 않는다",
+  { timeout: 15_000 },
+  async (format) => {
+    const { cwd, base, git, options } = setup(format)
+    writeFileSync(join(cwd, "f"), "old")
+    git(cwd, "add", ".")
+    git(cwd, "commit", "-qm", "first")
+    const linked = join(base, "linked")
+    git(cwd, "worktree", "add", "-qb", "topic", linked)
+    writeFileSync(join(linked, "f"), "linked")
+    git(linked, "add", ".")
+    writeFileSync(join(linked, "f"), "work")
+    writeFileSync(join(cwd, "f"), "work")
+    const before = inventory(base)
+    const { changes, source, open } = await listing({ ...options, workspace: inspectRoot(linked) })
+    const { request } = await open("f", "unstaged")
+    const plan = await changes.plan(source, request)
+    const admin = join(cwd, ".git", "worktrees", "linked")
+    expect(plan.adminIdentity).toBe(inspectRoot(admin).identity)
+    expect(plan.originalSha256).toBe(hash("sha256", readFileSync(join(admin, "index"))))
+    expect(plan.desired?.bytes.toString()).toBe("work")
+    const next = await open("f", "unstaged")
+    await expect(
+      changes.plan({ ...source, workspace: options.workspace }, next.request),
+    ).rejects.toThrow("stale")
+    expect(inventory(base)).toEqual(before)
+  },
+)
+
+test.each(formats)(
+  "R09-AC1 %s 묶음으로만 남은 원문과 잘못된 느슨한 사본을 새 객체로 오인하지 않는다",
+  { timeout: 30_000 },
+  async (format) => {
+    const { cwd, base, git, options } = setup(format)
+    const path = join(cwd, "f")
+    writeFileSync(path, "old")
+    git(cwd, "add", ".")
+    git(cwd, "commit", "-qm", "first")
+    const old = git(cwd, "rev-parse", ":f")
+    writeFileSync(path, "head")
+    git(cwd, "commit", "-qam", "second")
+    git(cwd, "repack", "-adq")
+    expect(existsSync(join(cwd, ".git", "objects", old.slice(0, 2), old.slice(2)))).toBe(false)
+    writeFileSync(path, "staged")
+    git(cwd, "add", ".")
+    writeFileSync(path, "work")
+    const wanted = git(cwd, "hash-object", "--no-filters", "f")
+    const fan = join(cwd, ".git", "objects", wanted.slice(0, 2))
+    mkdirSync(fan, { recursive: true })
+    writeFileSync(join(fan, wanted.slice(2)), deflateSync("blob 4\0fake"))
+    const before = inventory(base)
+    const { changes, source, open } = await listing(options)
+    const packed = await open("f", "staged")
+    await expect(changes.plan(source, packed.request)).rejects.toThrow("unsupported")
+    const wrong = await open("f", "unstaged")
+    await expect(changes.plan(source, wrong.request)).rejects.toThrow("conflict")
+    expect(inventory(base)).toEqual(before)
+    writeFileSync(path, "old")
+    const previousStores = inventory(base)
+    const historical = await listing(options)
+    const previous = await historical.open("f", "unstaged")
+    await expect(historical.changes.plan(historical.source, previous.request)).rejects.toThrow(
+      "unsupported",
+    )
+    expect(inventory(base)).toEqual(previousStores)
+    writeFileSync(path, "first\nstaged\nlast")
+    const untouched = inventory(base)
+    const fresh = await listing(options)
+    const { request } = await fresh.open("f", "unstaged")
+    const plan = await fresh.changes.plan(fresh.source, request)
+    expect(plan.object?.kind).toBe("new")
+    expect(plan.oid).toBe(git(cwd, "hash-object", "--no-filters", "f"))
+    expect(inventory(base)).toEqual(untouched)
+  },
+)
+
+test.each(formats)(
+  "R09-AC1 %s 인덱스가 없거나 지원하지 않는 항목이 섞이면 일반 파일도 계획하지 않는다",
+  { timeout: 15_000 },
+  async (format) => {
+    const { base, git, cwd, options } = setup(format)
+    writeFileSync(join(cwd, "new"), "ordinary")
+    writeFileSync(join(cwd, "converted"), "work\r\n")
+    writeFileSync(join(cwd, "control"), "a\u202eb")
+    const oid = git(cwd, "hash-object", "-w", "--no-filters", "new")
+    for (const kind of ["absent", "empty", "symlink"]) {
+      if (kind === "empty") {
+        git(cwd, "read-tree", "--empty")
+        writeFileSync(join(cwd, "new"), "not in the object store")
+      }
+      if (kind === "symlink") {
+        writeFileSync(join(cwd, "new"), "ordinary")
+        git(cwd, "update-index", "--add", "--cacheinfo", `120000,${oid},link`)
+      }
+      const before = inventory(base)
+      const { changes, source, open } = await listing(options)
+      await expect(open("converted", "untracked")).rejects.toThrow("stale")
+      await expect(open("control", "untracked")).rejects.toThrow("stale")
+      const { request } = await open("new", "untracked")
+      await expect(changes.plan(source, request)).rejects.toThrow("unsupported")
+      expect(inventory(base)).toEqual(before)
+    }
+  },
+)
+
+test.each(formats)(
+  "R09-AC1 %s 계획 수집 도중 작업 파일이 달라지면 선택을 폐기한다",
+  { timeout: 10_000 },
+  async (format) => {
+    const { file, base, changes, options, selected } = await listed(format)
+    const { comparisonId } = await changes.diff(options, selected)
+    const request = { ...selected, comparisonId, action: "unstage", selection: "all" } as const
+    const before = inventory(base)
+    const pending = changes.plan(options, request)
+    writeFileSync(file, "새 내용")
+    await expect(pending).rejects.toThrow("conflict")
+    await expect(changes.plan(options, request)).rejects.toThrow("stale")
+    expect(readFileSync(file, "utf8")).toBe("새 내용")
+    const after = inventory(base)
+    before.delete(file)
+    after.delete(file)
+    expect(after).toEqual(before)
+  },
+)
+
+test.each(formats)(
+  "R09-AC1 %s 열린 비교 한 번만 원래 인덱스에서 Unstage를 계획한다",
+  async (format) => {
+    const { changes, options, selected, base, before } = await listed(format)
+    const admin = join(options.workspace.displayPath, ".git")
+    const index = join(admin, "index")
+    const stat = lstatSync(index, { bigint: true })
+    const { comparisonId } = await changes.diff(options, selected)
+    const request = { ...selected, comparisonId, action: "unstage", selection: "all" } as const
+    await expect(changes.plan(options, { ...request, comparisonId: randomUUID() })).rejects.toThrow(
+      "stale",
+    )
+    const preparing = changes.plan(options, request)
+    await expect(changes.plan(options, request)).rejects.toThrow("stale")
+    const plan = await preparing
+    const bytes = Buffer.from("첫째\n마지막\n")
+    const oid = createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
+    expect(plan).toMatchObject({
+      path: "한글.txt",
+      action: "unstage",
+      format,
+      rootIdentity: options.workspace.identity,
+      adminIdentity: inspectRoot(admin).identity,
+      originalIdentity: `${stat.dev}:${stat.ino}`,
+      originalSha256: before.get(index),
+      mtime: String(stat.mtimeNs / 100n + 116444736000000000n),
+      scopeSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      candidateSha256: hash("sha256", plan.candidate),
+      desired: { mode: "100644", bytes },
+      oid,
+      object: { kind: "loose" },
+    })
+    expect(decodeRawIndex(plan.candidate, format).entries).toMatchObject([
+      { relativePath: "한글.txt", oid, mode: "100644" },
+    ])
+    await expect(changes.plan(options, request)).rejects.toThrow("stale")
+    expect(hashes(base)).toEqual(before)
+    expect(readdirSync(options.folder)).toEqual([])
+  },
+)
+
+test.each(formats)(
+  "R09-AC1 %s 같은 항목과 다른 볼륨의 연결 인덱스는 준비하지 않는다",
+  async (format) => {
+    const { cwd, base, git, options } = setup(format)
+    writeFileSync(join(cwd, "f"), "old\n")
+    git(cwd, "add", ".")
+    git(cwd, "commit", "-qm", "first")
+    const linked = join(base, "linked")
+    git(cwd, "worktree", "add", "-qb", "topic", linked)
+    writeFileSync(join(linked, "f"), "new\n")
+    const before = hashes(base)
+    const workspace = inspectRoot(linked)
+    const snapshot = await capture({ ...options, workspace })
+    const entry = snapshot.entries.get("f")
+    if (!entry?.index || !entry.work) throw new Error("비교 원문 없음")
+    expect(() => planIndex(snapshot, "f", entry.index)).toThrow("invalid")
+    const other = workspace.identity.startsWith("0:") ? "1:2" : "0:2"
+    expect(() => planIndex({ ...snapshot, rootIdentity: other }, "f", entry.work)).toThrow(
+      "unsupported",
+    )
+    expect(hashes(base)).toEqual(before)
+  },
+)
 
 test("R09-AC1 비교 후 시각을 되돌린 수정과 재조회 전의 선택을 거부한다", async () => {
   const { file, changes, options, selected, link } = await listed()

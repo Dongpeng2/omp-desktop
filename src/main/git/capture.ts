@@ -53,6 +53,21 @@ type Projection = {
   flags: IndexFlag | null
   changes: Changes
 }
+type Target = {
+  oid: string
+  path: string
+  fanIdentity: string | null
+  stat: BigIntStats | undefined
+  packs: string | null
+}
+export type CapturedIndex = {
+  format: Format
+  rootIdentity: string
+  location: { common: string; commonIdentity: string; adminIdentity: string; database: string }
+  original: { stat: BigIntStats; bytes: Buffer } | undefined
+  entries: ReadonlyMap<string, Projection>
+  target: Target | undefined
+}
 const mib = 1024 * 1024
 const empty = Buffer.alloc(0)
 
@@ -235,24 +250,57 @@ function previewable(bytes: Buffer) {
   }
 }
 
-function blobSizes(ids: Set<string>, output: Buffer) {
+function targetState(common: string, oid: string): Target {
+  const objects = join(common, "objects")
+  const fan = join(objects, oid.slice(0, 2))
+  const fanIdentity = present(fan) ? directory(fan) : null
+  const path = join(fan, oid.slice(2))
+  const stat = fanIdentity ? present(path) : undefined
+  if (stat) file(path, stat)
+  const pack = join(objects, "pack")
+  let packs = null
+  if (!stat && present(pack)) {
+    const digest = createHash("sha256").update(directory(pack))
+    for (const name of readdirSync(pack))
+      digest.update(JSON.stringify([name, stamp(file(join(pack, name)))]))
+    packs = digest.digest("hex")
+  }
+  return { oid, path, fanIdentity, stat, packs }
+}
+
+function blobSizes(ids: Set<string>, output: Buffer, target?: Target, length?: number) {
   const lines = output.toString("latin1").split("\n")
-  unchanged(lines.pop() === "" && lines.length === ids.size)
+  unchanged(lines.pop() === "")
+  if (target && !ids.has(target.oid)) {
+    const response = lines.pop()
+    if (!target.stat) supported(response === `${target.oid} missing`)
+    else unchanged(response === `${target.oid} blob ${length}`)
+  }
+  unchanged(lines.length === ids.size)
   const sizes = new Map<string, number>()
   for (const id of ids) {
     const match = /^([a-f0-9]+) blob (0|[1-9]\d*)$/.exec(lines[sizes.size] ?? "")
     unchanged(match?.[1] === id && Number.isSafeInteger(Number(match[2])))
     sizes.set(id, Number(match[2]))
   }
+  if (target && ids.has(target.oid)) unchanged(sizes.get(target.oid) === length)
   return sizes
 }
 
-async function snapshot({ workspace, repository, check }: Source, home: string, identity: string) {
+async function snapshot(
+  { workspace, repository, check }: Source,
+  home: string,
+  identity: string,
+  desired?: Version,
+) {
   const root = workspace.displayPath
   const before = location(workspace, repository, { left: 10_000 })
   const { admin, common } = before
   metadataTree(join(common, "objects"), { left: 20_000 })
-  const metadata = new Map<string, { stamp: string; bytes: Buffer } | undefined>()
+  const metadata = new Map<
+    string,
+    { stamp: string; bytes: Buffer; stat: BigIntStats } | undefined
+  >()
   let metadataLeft = 32 * mib
   function observe(path: string, max: number) {
     const stat = present(path)
@@ -263,7 +311,7 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
     supported(stat.size <= max && stat.size <= metadataLeft)
     metadataLeft -= Number(stat.size)
     const bytes = read(path, file(path, stat))
-    metadata.set(path, { stamp: stamp(stat), bytes })
+    metadata.set(path, { stamp: stamp(stat), bytes, stat })
     return bytes
   }
   if (admin !== common) {
@@ -469,10 +517,25 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
       if (h) ids.add(h.oid)
       if (i && !i.intent) ids.add(i.oid)
     }
+    const target = desired
+      ? targetState(
+          common,
+          createHash(format)
+            .update(`blob ${desired.bytes.length}\0`)
+            .update(desired.bytes)
+            .digest("hex"),
+        )
+      : undefined
+    // 별도 Git 실행 없이 기존 조회의 마지막 줄에만 선택한 원문의 주소를 넣는다.
+    if (target && !target.stat) supported(ids.size && !ids.has(target.oid))
     if (ids.size) {
+      const names = Array.from(ids)
+      if (target && !ids.has(target.oid)) names.push(target.oid)
       const sizes = blobSizes(
         ids,
-        await git(["cat-file", "--batch-check"], `${Array.from(ids).join("\n")}\n`),
+        await git(["cat-file", "--batch-check"], `${names.join("\n")}\n`),
+        target,
+        desired?.bytes.length,
       )
       ids.clear()
       for (const [id, bytes] of blobs) unchanged(sizes.get(id) === bytes.length)
@@ -520,6 +583,13 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
     function originals() {
       origins()
       metadataTree(join(common, "objects"), { left: 20_000 })
+      if (target) {
+        const actual = targetState(common, target.oid)
+        unchanged(actual.fanIdentity === target.fanIdentity && actual.packs === target.packs)
+        unchanged(
+          target.stat ? actual.stat && stamp(target.stat) === stamp(actual.stat) : !actual.stat,
+        )
+      }
       for (const [path, seen] of metadata)
         if (seen) unchanged(read(path, file(path)).equals(seen.bytes))
       for (const [path, previous] of nodes) {
@@ -536,7 +606,9 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
       }
     }
     recheck()
-    const proof = createHash("sha256").update(JSON.stringify([before, ref, oid]))
+    const proof = createHash("sha256").update(
+      JSON.stringify([workspace, repository, before, format, ref, oid]),
+    )
     for (const [path, seen] of metadata) {
       proof.update(JSON.stringify([path, seen?.stamp]))
       if (seen) proof.update(seen.bytes)
@@ -547,7 +619,18 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
       if (work) proof.update(work.bytes)
     }
     originals()
-    return { ref, oid, entries, proof: proof.digest("hex"), originals }
+    return {
+      ref,
+      oid,
+      entries,
+      proof: proof.digest("hex"),
+      originals,
+      format,
+      location: before,
+      rootIdentity: workspace.identity,
+      original: metadata.get(actual),
+      target,
+    }
   } finally {
     if (owned) {
       unchanged(directory(home) === identity && stamp(file(copy)) === stamp(owned))
@@ -556,7 +639,7 @@ async function snapshot({ workspace, repository, check }: Source, home: string, 
   }
 }
 
-export async function capture(source: Source) {
+export async function capture(source: Source, desired?: Version) {
   const { workspace, repository, folder, check } = source
   try {
     check()
@@ -571,7 +654,7 @@ export async function capture(source: Source) {
     const home = mkdtempSync(join(folder, "capture-"))
     const identity = directory(home)
     try {
-      return await snapshot(source, home, identity)
+      return await snapshot(source, home, identity, desired)
     } finally {
       unchanged(
         directory(folder) === parent && directory(home) === identity && !readdirSync(home).length,
