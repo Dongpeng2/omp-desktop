@@ -804,11 +804,16 @@ test("R12-AC8·9 고정 문서와 중복 없는 선택만 받고 승인·경로�
   const read = { ...inspected, document: "AGENTS.md" }
   const compare = { ...inspected, keys: ["tdd", "sdd", "log", "docs", "handoff"] }
   const apply = { ...read, planId: randomUUID() }
+  for (const document of ["WORKLOG.md", "DOCUMENTATION.md", "HANDOFF.md"])
+    expect(
+      rulesApi.create.request.safeParse({ requestId, input: { ...apply, document } }).success,
+    ).toBe(false)
   for (const [op, input] of [
     [rulesApi.inspect, target],
     [rulesApi.read, read],
     [rulesApi.compare, compare],
     [rulesApi.apply, apply],
+    [rulesApi.create, apply],
     [rulesApi.close, review],
     [rulesApi.close, { ...review, planId: apply.planId }],
   ] as const) {
@@ -826,6 +831,7 @@ test("R12-AC8·9 고정 문서와 중복 없는 선택만 받고 승인·경로�
     { ...apply, suggestion: "임의의 추가분" },
   ]) {
     expect(rulesApi.apply.request.safeParse({ requestId, input }).success).toBe(false)
+    expect(rulesApi.create.request.safeParse({ requestId, input }).success).toBe(false)
   }
   for (const input of [
     { ...read, projectId: "bad" },
