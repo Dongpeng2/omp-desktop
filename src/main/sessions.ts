@@ -25,6 +25,7 @@ import { Files } from "./files/controller"
 import { Review, source } from "./git/review"
 import { type bindWindow, DesktopError } from "./ipc"
 import { NotificationStore } from "./notifications/store"
+import { readDefinitions } from "./omp/definition-summary"
 import { history } from "./omp/history"
 import { readRecordedRoles } from "./omp/model-roles"
 import { type Original, SessionSource } from "./omp/original"
@@ -716,6 +717,46 @@ export class Sessions {
     this.shown = undefined
     this.changed(id)
     return null
+  }
+
+  agentDefinitions(connection: () => string) {
+    const active = this.current
+    const state = this.db.prepare(
+      "SELECT selectedProjectId,selectedSessionId FROM appState WHERE id=1",
+    )
+    return readDefinitions(mutationHelper(), () => {
+      const row = state.get()
+      const projectId = row?.selectedProjectId
+      if (
+        typeof projectId !== "string" ||
+        this.closing ||
+        this.blocked.has(projectId) ||
+        this.win.isDestroyed()
+      )
+        throw new DesktopError("denied")
+      if (
+        active !== this.current ||
+        (row?.selectedSessionId ?? undefined) !== active?.sessionId ||
+        (active && active.projectId !== projectId)
+      )
+        throw new DesktopError("conflict")
+      const project = this.projects.require(projectId)
+      const { displayPath } = active ? this.trees.require(projectId, active.workspaceId) : project
+      if (active && readProfile(displayPath).fingerprint !== active.fingerprint)
+        throw new DesktopError("conflict")
+      return {
+        displayPath,
+        identity: inspectRoot(displayPath).identity,
+        connection: JSON.stringify([
+          connection(),
+          projectId,
+          project.revision,
+          active?.workspaceId,
+          active?.sessionId,
+          active?.generation,
+        ]),
+      }
+    })
   }
 
   bind(handle: ReturnType<typeof bindWindow>) {
