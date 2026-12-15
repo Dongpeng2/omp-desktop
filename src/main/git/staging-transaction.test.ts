@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process"
-import { hash, randomUUID } from "node:crypto"
+import { createHash, hash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import {
   copyFileSync,
@@ -21,7 +21,10 @@ import { DatabaseSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
 import { deflateSync, inflateSync } from "node:zlib"
 import { afterAll, beforeAll, expect, test } from "vitest"
+import { DesktopError } from "../ipc"
 import { directory, file, read } from "../protection/git-index"
+import { objectHelper } from "../protection/object-helper.fixture"
+import { Objects } from "../protection/objects"
 import { candidate } from "./candidate"
 import { directGit } from "./candidate-oracle.fixture"
 import { gitCommand, run } from "./command"
@@ -231,12 +234,32 @@ async function take() {
   assert(!line.done)
   return line.value
 }
-const { db, objectRow, current, proposal, o1, i1, source, next, previous, fault } = JSON.parse(await take())
+const { db, objectRow, current, proposal, o1, i1, source, next, previous, fault, restore } = JSON.parse(await take())
 const journal = new DatabaseSync(db)
-journal.exec(\`PRAGMA synchronous=FULL;
-  CREATE TABLE objects(id TEXT PRIMARY KEY, oid TEXT, token TEXT UNIQUE, data TEXT, UNIQUE(id,oid)) STRICT;
+journal.exec("PRAGMA synchronous=FULL")
+if (restore) {
+  assert.notEqual(restore, objectRow.o1Token)
+  assert.equal(o1.split(" ")[1],restore)
+  const armed = journal.prepare(\`INSERT INTO restores
+    SELECT i.id,?,NULL FROM intentions i JOIN objects o ON o.id=i.objectId AND o.oid=i.oid
+    WHERE i.id=? AND i.data=? AND o.id=? AND o.oid=? AND o.token=? AND o.data=?\`)
+    .run(restore,proposal.id,JSON.stringify(proposal),objectRow.id,objectRow.oid,objectRow.o1Token,JSON.stringify(objectRow))
+  assert.equal(armed.changes,1)
+  await barrier("RESTORE")
+  const response = await send(o1,Buffer.from(source,"base64"),fault)
+  assert.equal(response.length,2)
+  assert.match(response[0],/^(CREATED|REUSED) [0-9]+:[1-9][0-9]*$/)
+  assert.equal(response[1],"DONE")
+  const saved = journal.prepare("UPDATE restores SET receipt=? WHERE token=? AND receipt IS NULL")
+    .run(response[0],restore)
+  assert.equal(saved.changes,1)
+  journal.close()
+  process.exit(0)
+}
+journal.exec(\`CREATE TABLE objects(id TEXT PRIMARY KEY, oid TEXT, token TEXT UNIQUE, data TEXT, UNIQUE(id,oid)) STRICT;
   CREATE TABLE intentions(id TEXT PRIMARY KEY, objectId TEXT, oid TEXT, data TEXT,
-    FOREIGN KEY(objectId,oid) REFERENCES objects(id,oid)) STRICT\`)
+    FOREIGN KEY(objectId,oid) REFERENCES objects(id,oid)) STRICT;
+  CREATE TABLE restores(id TEXT PRIMARY KEY REFERENCES intentions(id), token TEXT UNIQUE, receipt TEXT) STRICT\`)
 const original = JSON.stringify(previous ? {...objectRow,previous,proposal} : objectRow)
 journal.prepare("INSERT INTO objects VALUES(?,?,?,?)").run(objectRow.id,objectRow.oid,objectRow.o1Token,original)
 async function barrier(message) {
@@ -316,7 +339,9 @@ function reopen(path: string) {
   try {
     const record = db.prepare("SELECT data FROM objects").get()
     const linked = db.prepare("SELECT * FROM intentions").get()
+    const restore = db.prepare("SELECT * FROM restores").get()
     return {
+      ...(restore && { restore: { ...restore } }),
       objectRow: JSON.parse(String(record?.data)),
       saved: linked && JSON.parse(String(linked.data)),
       objectId: linked?.objectId,
@@ -360,6 +385,19 @@ function launchOwner() {
   const readLine = async () => (await lines.next()).value
   const go = () => parent.stdin.write("GO\n")
   return { parent, closed, readLine, go }
+}
+
+function checkResidue(target: string, temp: string, created: boolean) {
+  const stat = lstatSync(temp, { bigint: true })
+  if (created) {
+    expect(stat.nlink).toBe(1n)
+    expect(stat.size).toBe(0n)
+    expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
+  } else {
+    expect(stat.nlink).toBe(2n)
+    expect(lstatSync(target, { bigint: true }).ino).toBe(stat.ino)
+    expect(inflateSync(readFileSync(temp), { maxOutputLength: raw.length })).toEqual(raw)
+  }
 }
 
 async function exercise(fault: string, format: Format = "sha1", reuse = false) {
@@ -472,18 +510,7 @@ async function exercise(fault: string, format: Format = "sha1", reuse = false) {
       expect(remaining?.bytes).toEqual(next.bytes.subarray(0, length))
       if (fault === "I1-prepared") expect(remaining?.mtime).toBe(before.mtime)
     }
-    if (residue) {
-      const stat = lstatSync(temp, { bigint: true })
-      if (fault === "O1-created") {
-        expect(stat.nlink).toBe(1n)
-        expect(stat.size).toBe(0n)
-        expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
-      } else {
-        expect(stat.nlink).toBe(2n)
-        expect(lstatSync(target, { bigint: true }).ino).toBe(stat.ino)
-        expect(inflateSync(readFileSync(temp), { maxOutputLength: raw.length })).toEqual(raw)
-      }
-    }
+    if (residue) checkResidue(target, temp, fault === "O1-created")
     if (denied) {
       const missing = fault === "missing"
       const retained = missing ? `${target}.held` : target
@@ -523,8 +550,61 @@ test.each([
   await exercise("success", format, reuse)
 })
 
-async function exerciseFresh(format: Format, stop: string) {
+type Sample = Awaited<ReturnType<typeof fixture>>
+
+async function guardedFixture(format: Format) {
   const sample = await fixture(format, true, true)
+  const userData = mkdtempSync(join(base, "data-"))
+  const objects = new Objects(userData, objectHelper)
+  const bytes = sample.source.bytes
+  expect(bytes.length).toBeLessThanOrEqual(1024 * 1024)
+  expect(bytes).toEqual(work)
+  const sha256 = await objects.put(bytes)
+  expect(sha256).toBe(sample.source.sha256)
+  const objectRow = { ...sample.objectRow, backup: { sha256, length: bytes.length } }
+  return {
+    ...sample,
+    db: join(userData, "intent.db"),
+    objectRow,
+    userData,
+    backup: join(objects.directory, sha256),
+  }
+}
+
+type Guarded = Awaited<ReturnType<typeof guardedFixture>>
+
+async function readBackup(sample: Guarded, row: Guarded["objectRow"]) {
+  const { backup, format, oid } = row
+  for (const name of ["checkpoint-objects", "checkpoint-staging"])
+    if (!lstatSync(join(sample.userData, name), { throwIfNoEntry: false })?.isDirectory()) return
+  const bytes = await new Objects(sample.userData, objectHelper).get(backup.sha256)
+  const actual = createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
+  if (
+    bytes.length === backup.length &&
+    bytes.length <= 1024 * 1024 &&
+    hash("sha256", bytes) === backup.sha256 &&
+    actual === oid &&
+    oid === sample.next.oid &&
+    format === sample.objectRow.format
+  )
+    return bytes
+}
+
+function changeRecord(db: string, record: { id: string }) {
+  const writer = new DatabaseSync(db)
+  try {
+    expect(
+      writer.prepare("UPDATE objects SET data=? WHERE id=?").run(JSON.stringify(record), record.id)
+        .changes,
+    ).toBe(1)
+  } finally {
+    writer.close()
+  }
+}
+
+async function exerciseFresh(sample: Sample | Guarded, stop: string) {
+  if ("userData" in sample)
+    expect(await readBackup(sample, sample.objectRow)).toEqual(sample.source.bytes)
   const { root, db, objectRow, current, proposal, o1, i1, source, next, target, before, index } =
     sample
   const config = snapshot(join(root, ".git", "config"))
@@ -599,16 +679,7 @@ async function exerciseFresh(format: Format, stop: string) {
       return
     }
     if (stop === "lost") {
-      const writer = new DatabaseSync(db)
-      try {
-        expect(
-          writer
-            .prepare("UPDATE objects SET data=? WHERE id=?")
-            .run(JSON.stringify(expected), objectRow.id).changes,
-        ).toBe(1)
-      } finally {
-        writer.close()
-      }
+      changeRecord(db, expected)
       go()
       expect(await readLine()).toBe("UNVERIFIED")
       expect(await closed).toEqual([0, null])
@@ -626,6 +697,13 @@ async function exerciseFresh(format: Format, stop: string) {
       objectId: objectRow.id,
       oid: objectRow.oid,
     })
+    if (stop === "original") {
+      expect(parent.kill()).toBe(true)
+      expect(await closed).toEqual([null, "SIGTERM"])
+      expect(snapshot(index)).toStrictEqual(before)
+      expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
+      return
+    }
     go()
     const ready = await readLine()
     if (!ready?.startsWith("READY ")) throw new Error("잠금 준비 실패: " + ready)
@@ -682,11 +760,361 @@ async function exerciseFresh(format: Format, stop: string) {
   }
 }
 
+function evidence(...roots: string[]) {
+  return roots.map((root) =>
+    ["", ...readdirSync(root, { recursive: true, encoding: "utf8" }).sort()].map((name) => {
+      const path = join(root, name)
+      const stat = lstatSync(path, { bigint: true })
+      return [
+        name,
+        stat.dev,
+        stat.ino,
+        stat.mode,
+        stat.nlink,
+        stat.mtimeNs,
+        stat.isFile() && readFileSync(path),
+      ]
+    }),
+  )
+}
+
+function observation(sample: Guarded, rows: ReturnType<typeof reopen>) {
+  const { current, index, target, temp } = sample
+  const { identity, bytes, mtime } = snapshot(index)
+  const result = confirmIndexIntent(rows.saved, current, {
+    identity,
+    bytes,
+    mtime,
+    lockIdentity: lstatSync(index + ".lock", { throwIfNoEntry: false })
+      ? snapshot(index + ".lock").identity
+      : null,
+  })
+  if (
+    !isDeepStrictEqual(rows.objectRow.proposal, sample.proposal) ||
+    rows.objectId !== sample.objectRow.id ||
+    rows.oid !== sample.objectRow.oid ||
+    rows.restore?.receipt === null ||
+    lstatSync(temp, { throwIfNoEntry: false }) ||
+    result.index === "unverified"
+  )
+    return { status: "unverified" }
+  if (!lstatSync(dirname(target), { throwIfNoEntry: false })?.isDirectory() || !sample.checkScope())
+    return { status: "scope mismatch" }
+  const intact = present(target, temp)
+  if (result.index !== "candidate" || intact) return { status: recover(intact, result.index) }
+  return { status: "published, object unverified" }
+}
+
+async function available(sample: Guarded, rows: ReturnType<typeof reopen>) {
+  const { previous, freshened, proposal, ...row } = rows.objectRow
+  if (!previous || !freshened || !proposal || !isDeepStrictEqual(row, sample.objectRow)) return
+  try {
+    return await readBackup(sample, row)
+  } catch (error) {
+    if (!(error instanceof DesktopError && ["conflict", "io"].includes(error.code))) throw error
+  }
+}
+
+async function observe(sample: Guarded) {
+  const rows = reopen(sample.db)
+  const result = observation(sample, rows)
+  if (result.status !== "published, object unverified") return result
+  return { ...result, backup: !!(await available(sample, rows)) }
+}
+
+async function checkObservation(sample: Guarded, expected: object) {
+  const before = evidence(sample.root, sample.userData)
+  expect(await observe(sample)).toStrictEqual(expected)
+  expect(evidence(sample.root, sample.userData)).toStrictEqual(before)
+}
+
+async function missingBlob(format: Format) {
+  const sample = await guardedFixture(format)
+  await exerciseFresh(sample, "protected")
+  renameSync(sample.target, sample.target + ".held")
+  return sample
+}
+
+async function proposeRestore(sample: Guarded) {
+  const { db, target, objectRow, o1 } = sample
+  const bound = reopen(db)
+  const missing = () =>
+    !lstatSync(target, { throwIfNoEntry: false }) &&
+    observation(sample, bound).status === "published, object unverified"
+  if (bound.restore || !missing() || !(await available(sample, bound)))
+    throw new Error("복원 근거 없음")
+  const token = randomUUID()
+  let consumed = false
+  async function confirm(received?: string, fault?: "race" | "created" | "linked" | (() => void)) {
+    if (consumed) return "blocked"
+    consumed = true
+    if (received !== token || token === objectRow.o1Token) return "blocked"
+    const bytes = await available(sample, bound)
+    if (!bytes || !isDeepStrictEqual(reopen(db), bound) || !missing()) return "blocked"
+    const { parent, readLine, closed, go } = launchOwner()
+    try {
+      const request = {
+        db,
+        objectRow: bound.objectRow,
+        proposal: bound.saved,
+        restore: token,
+        fault: fault === "created" || fault === "linked" ? fault : undefined,
+        o1: o1.replace(objectRow.o1Token, token),
+        source: bytes.toString("base64"),
+      }
+      parent.stdin.write(JSON.stringify(request) + "\n")
+      expect(await readLine()).toBe("RESTORE")
+      const restore = { id: sample.proposal.id, token, receipt: null }
+      // 새 부모가 의도를 커밋한 뒤, 이번 O1을 허용하는 마지막 경계에서 다시 확인한다.
+      if (typeof fault === "function") fault()
+      const checked = await available(sample, bound)
+      expect(reopen(db)).toStrictEqual({ ...bound, restore })
+      if (!checked?.equals(bytes) || !missing()) return "blocked"
+      if (fault === "race") copyFileSync(target + ".held", target)
+      const competitor = fault === "race" && snapshot(target)
+      go()
+      const reply = await readLine()
+      if (reply === "EXIT 91") {
+        expect(parent.kill()).toBe(true)
+        expect(await closed).toEqual([null, "SIGTERM"])
+        expect(reopen(db)).toStrictEqual({ ...bound, restore })
+        return "unverified"
+      }
+      const published = snapshot(target)
+      expect(reply).toBe((competitor ? "REUSED " : "CREATED ") + published.identity)
+      if (competitor) expect(published).toStrictEqual(competitor)
+      expect(await readLine()).toBe("DONE")
+      expect(await closed).toEqual([0, null])
+      expect(reopen(db)).toStrictEqual({ ...bound, restore: { ...restore, receipt: reply } })
+      expect(await observe(sample)).toStrictEqual({ status: "applied" })
+      if (reply === "REUSED " + published.identity) return "reused"
+      await sample.verifyCopy()
+      return "restored"
+    } finally {
+      if (!parent.signalCode && parent.exitCode === null) parent.kill()
+      await closed
+    }
+  }
+  return { token, confirm }
+}
+
+async function blocked(sample: Guarded, attempt: () => Promise<string>) {
+  const before = evidence(sample.root, sample.userData)
+  expect(await attempt()).toBe("blocked")
+  expect(evidence(sample.root, sample.userData)).toStrictEqual(before)
+}
+
 for (const format of ["sha1", "sha256"] as const) {
   test.each(["received", "recorded", "lost", "after-index", "success"])(
     "I1F " + format + " %s: 보관 시각 영수증과 인덱스 게시를 구별하고 일반 정리와 대조한다",
     async (stop) => {
-      await exerciseFresh(format, stop)
+      await exerciseFresh(await fixture(format, true, true), stop)
     },
   )
+
+  test.each([
+    ["C1", "conflict"],
+    ["C2", "io"],
+  ])("보호 %s " + format + " 손상·누락 보관본은 최초 의도 기록 전에 거절한다", async (_, code) => {
+    const sample = await guardedFixture(format)
+    const original = snapshot(sample.target)
+    if (code === "conflict") writeFileSync(sample.backup, "훼손")
+    else renameSync(sample.backup, sample.backup + ".held")
+    await expect(exerciseFresh(sample, "protected")).rejects.toMatchObject({ code })
+    expect(lstatSync(sample.db, { throwIfNoEntry: false })).toBeUndefined()
+    expect(lstatSync(sample.index + ".lock", { throwIfNoEntry: false })).toBeUndefined()
+    expect(snapshot(sample.target)).toStrictEqual(original)
+    expect(snapshot(sample.index)).toStrictEqual(sample.before)
+  })
+
+  test("보호 C3·C4 " + format + " 기록 불일치 또는 사본 훼손은 복구 근거가 아니다", async () => {
+    const sample = await missingBlob(format)
+    const recorded = reopen(sample.db).objectRow
+    for (const change of [
+      { backup: { ...recorded.backup, length: 0 } },
+      { oid: hash(format, old) },
+      { format: format === "sha1" ? "sha256" : "sha1" },
+      { backup: { ...recorded.backup, sha256: recorded.previous.sha256 } },
+    ]) {
+      changeRecord(sample.db, { ...recorded, ...change })
+      await checkObservation(sample, { status: "published, object unverified", backup: false })
+    }
+    changeRecord(sample.db, recorded)
+    writeFileSync(sample.backup, "훼손")
+    await checkObservation(sample, { status: "published, object unverified", backup: false })
+  })
+
+  test("보호 C5 " + format + " 원문과 fan이 함께 사라져도 폴더를 다시 만들지 않는다", async () => {
+    const sample = await guardedFixture(format)
+    await exerciseFresh(sample, "protected")
+    const fan = dirname(sample.target)
+    renameSync(sample.target, join(sample.root, "object.held"))
+    expect(readdirSync(fan)).toEqual([])
+    renameSync(fan, fan + ".held")
+    await checkObservation(sample, { status: "scope mismatch" })
+    expect(lstatSync(fan, { throwIfNoEntry: false })).toBeUndefined()
+  })
+
+  test("보호 C6 " + format + " 잠금 전 중단한 원래 인덱스는 미적용이다", async () => {
+    const sample = await guardedFixture(format)
+    await exerciseFresh(sample, "original")
+    await checkObservation(sample, { status: "not-applied" })
+  })
+
+  test("보호 C6·C7·C8 " + format + " 같은 범위·후보의 보관본만 쓰기 없이 확인한다", async () => {
+    const sample = await guardedFixture(format)
+    await exerciseFresh(sample, "protected")
+    await checkObservation(sample, { status: "applied" })
+    renameSync(sample.target, sample.target + ".held")
+    await checkObservation(sample, { status: "published, object unverified", backup: true })
+    for (const change of [{ id: randomUUID() }, { rootIdentity: directory(sample.userData) }]) {
+      const current = { ...sample.current, ...change }
+      await checkObservation({ ...sample, current }, { status: "unverified" })
+    }
+    writeFileSync(sample.index, sample.before.bytes)
+    await checkObservation(sample, { status: "unverified" })
+  })
+
+  test("복원 D1 " + format + " 미확인·잘못된 동의·중복 제출은 쓰지 않는다", async () => {
+    const sample = await missingBlob(format)
+    for (const value of [undefined, randomUUID(), sample.objectRow.o1Token]) {
+      const request = await proposeRestore(sample)
+      await blocked(sample, () => request.confirm(value))
+      await blocked(sample, () => request.confirm(request.token))
+    }
+  })
+
+  test("복원 D2 " + format + " 같은 이름을 이미 차지한 파일은 교체하지 않는다", async () => {
+    const sample = await missingBlob(format)
+    const { target } = sample
+    for (const kind of ["same", "different", "empty", "held"]) {
+      const request = await proposeRestore(sample)
+      if (kind === "held") renameSync(target + ".held", target)
+      else if (kind === "same") copyFileSync(target + ".held", target)
+      else writeFileSync(target, kind === "empty" ? "" : deflateSync(old), { flag: "wx" })
+      await blocked(sample, () => request.confirm(request.token))
+      await expect(proposeRestore(sample)).rejects.toThrow("복원 근거 없음")
+      renameSync(target, target + "." + kind)
+    }
+  })
+
+  test("복원 D2 " + format + " 확인 직후의 선점은 재관찰하되 복원으로 세지 않는다", async () => {
+    const sample = await missingBlob(format)
+    const request = await proposeRestore(sample)
+    const held = snapshot(sample.target + ".held")
+    const index = snapshot(sample.index)
+    expect(await request.confirm(request.token, "race")).toBe("reused")
+    expect(reopen(sample.db).restore?.receipt).toBe("REUSED " + snapshot(sample.target).identity)
+    expect(snapshot(sample.target + ".held")).toStrictEqual(held)
+    expect(snapshot(sample.index)).toStrictEqual(index)
+    await checkObservation(sample, { status: "applied" })
+  })
+
+  test("복원 D3 " + format + " 인덱스 교체와 외부 잠금 뒤에는 새 확인이 필요하다", async () => {
+    const sample = await missingBlob(format)
+    const { index } = sample
+    const lock = index + ".lock"
+    const first = await proposeRestore(sample)
+    renameSync(index, index + ".held")
+    copyFileSync(index + ".held", index)
+    await blocked(sample, () => first.confirm(first.token))
+    renameSync(index, index + ".other")
+    renameSync(index + ".held", index)
+    await blocked(sample, () => first.confirm(first.token))
+    const second = await proposeRestore(sample)
+    writeFileSync(lock, "외부 잠금", { flag: "wx" })
+    await blocked(sample, () => second.confirm(second.token))
+    renameSync(lock, lock + ".held")
+    await blocked(sample, () => second.confirm(second.token))
+    const renewed = await proposeRestore(sample)
+    expect(await renewed.confirm(renewed.token)).toBe("restored")
+    expect(readFileSync(lock + ".held", "utf8")).toBe("외부 잠금")
+  })
+
+  test("복원 D4 " + format + " 확인한 뒤 보관본이 훼손되면 O1 전에 중단한다", async () => {
+    const sample = await missingBlob(format)
+    const request = await proposeRestore(sample)
+    writeFileSync(sample.backup, "훼손")
+    await blocked(sample, () => request.confirm(request.token))
+    await checkObservation(sample, { status: "published, object unverified", backup: false })
+  })
+
+  test.each(["index", "backup"] as const)(
+    "복원 D3·D4 " + format + " 새 부모가 동의를 기록한 뒤 %s 변경은 미결로 보존한다",
+    async (name) => {
+      const sample = await missingBlob(format)
+      const request = await proposeRestore(sample)
+      const fan = dirname(sample.target)
+      const before = evidence(fan)
+      const result = await request.confirm(request.token, () => {
+        writeFileSync(sample[name], "외부 변경")
+      })
+      expect(result).toBe("blocked")
+      expect(readFileSync(sample[name], "utf8")).toBe("외부 변경")
+      expect(reopen(sample.db).restore?.receipt).toBeNull()
+      expect(lstatSync(sample.target, { throwIfNoEntry: false })).toBeUndefined()
+      expect(evidence(fan)).toStrictEqual(before)
+      await checkObservation(sample, { status: "unverified" })
+      await blocked(sample, () => request.confirm(request.token))
+    },
+  )
+
+  test("복원 D5 " + format + " 없거나 정체가 바뀐 fan에는 쓰지 않는다", async () => {
+    const sample = await missingBlob(format)
+    const fan = dirname(sample.target)
+    const missing = await proposeRestore(sample)
+    const changed = await proposeRestore(sample)
+    renameSync(fan, fan + ".held")
+    await blocked(sample, () => missing.confirm(missing.token))
+    expect(lstatSync(fan, { throwIfNoEntry: false })).toBeUndefined()
+    renameSync(mkdtempSync(join(sample.root, "other-")), fan)
+    expect(directory(fan)).not.toBe(sample.objectRow.fan)
+    await blocked(sample, () => changed.confirm(changed.token))
+    await checkObservation(sample, { status: "scope mismatch" })
+  })
+
+  test.each(["created", "linked"] as const)(
+    "복원 D6 " + format + " O1 %s 종료 뒤 미결 기록과 잔류물을 보존한다",
+    async (fault) => {
+      const sample = await missingBlob(format)
+      const request = await proposeRestore(sample)
+      const held = snapshot(sample.target + ".held")
+      const index = snapshot(sample.index)
+      const backup = snapshot(sample.backup)
+      expect(await request.confirm(request.token, fault)).toBe("unverified")
+      const temp = join(dirname(sample.target), `.omp-${request.token}.tmp`)
+      expect(lstatSync(sample.temp, { throwIfNoEntry: false })).toBeUndefined()
+      checkResidue(sample.target, temp, fault === "created")
+      expect(reopen(sample.db).restore).toStrictEqual({
+        id: sample.proposal.id,
+        token: request.token,
+        receipt: null,
+      })
+      expect(snapshot(sample.target + ".held")).toStrictEqual(held)
+      expect(snapshot(sample.index)).toStrictEqual(index)
+      expect(snapshot(sample.backup)).toStrictEqual(backup)
+      const before = evidence(sample.root, sample.userData)
+      await checkObservation(sample, { status: "unverified" })
+      expect(await request.confirm(request.token)).toBe("blocked")
+      await expect(proposeRestore(sample)).rejects.toThrow("복원 근거 없음")
+      expect(evidence(sample.root, sample.userData)).toStrictEqual(before)
+    },
+  )
+
+  test("복원 D7·D8 " + format + " 새 동의와 새 O1으로 같은 객체만 복원한다", async () => {
+    const sample = await missingBlob(format)
+    const index = snapshot(sample.index)
+    const held = snapshot(sample.target + ".held")
+    const backup = snapshot(sample.backup)
+    const request = await proposeRestore(sample)
+    expect(request.token).not.toBe(sample.objectRow.o1Token)
+    expect(await request.confirm(request.token)).toBe("restored")
+    expect(snapshot(sample.index)).toStrictEqual(index)
+    expect(snapshot(sample.target + ".held")).toStrictEqual(held)
+    expect(snapshot(sample.backup)).toStrictEqual(backup)
+    expect(snapshot(sample.target).identity).not.toBe(held.identity)
+    expect(sample.checkScope()).toBe(true)
+    await checkObservation(sample, { status: "applied" })
+    await blocked(sample, () => request.confirm(request.token))
+  })
 }
