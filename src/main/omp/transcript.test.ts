@@ -15,10 +15,11 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, onTestFinished, test } from "vitest"
+import type { ResultAnchor } from "../notifications/store"
 import { inspectRoot } from "../paths"
 import { ToolEvidence } from "../tools/evidence"
 import { type JournalBoundary, journal, readOriginal } from "./original"
-import { anchor, persisted, verifyPrompt } from "./transcript"
+import { anchor, persisted, readResult, verifyPrompt } from "./transcript"
 
 const timestamp = "2026-12-14T06:51:31.531Z"
 const prompt = { id: "p", body: "첫 질문", kind: "prompt" } as const
@@ -63,6 +64,51 @@ function fixture() {
   return { args, file, append, user }
 }
 
+test("R07-AC4 원래 결과만 열고 나중 대화와 이름 변경·숨긴 블록을 구별한다", async () => {
+  const { args, append, user, file } = fixture()
+  user("지난 대화")
+  const mark = await anchor(...args)
+  user(prompt.body)
+  append({
+    type: "message",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "private" },
+        { type: "text", text: "이전 답변" },
+        { type: "text", text: "x", hidden: true },
+      ],
+    },
+  })
+  const result = await persisted(...args, mark, [prompt])
+  expect(result.proof).toBeUndefined()
+  if (!result.anchor) throw Error("결과 연결 없음")
+  const receipt = result.anchor
+  const expected = [
+    { role: "user", text: prompt.body },
+    { role: "assistant", text: "이전 답변" },
+  ]
+  user(prompt.body)
+  append({ type: "message", message: { role: "assistant", content: "최근 답변" } })
+  const changed = readFileSync(file)
+  const slot = JSON.parse(changed.subarray(0, 255).toString())
+  slot.title = "new"
+  slot.pad = slot.pad.slice(3)
+  changed.write(JSON.stringify(slot), 0, "utf8")
+  writeFileSync(file, changed)
+  const old = { ...args[0], title: "new" }
+  const read = (link: ResultAnchor) => readResult(old, args[1], args[2], link)
+  expect(await read(receipt)).toEqual(expected)
+  await expect(read({ ...receipt, startOffset: receipt.startOffset + 1 })).rejects.toBeInstanceOf(
+    Error,
+  )
+  await expect(read({ ...receipt, endOffset: receipt.endOffset - 1 })).rejects.toBeInstanceOf(Error)
+  writeFileSync(file, changed.toString().replace("이전 답변", "다른 답변"))
+  await expect(read(receipt)).rejects.toBeInstanceOf(Error)
+  writeFileSync(file, changed)
+  append({ type: "message", parentId: null, message: { role: "assistant", content: "분기" } })
+  await expect(read(receipt)).rejects.toBeInstanceOf(Error)
+})
 test("R04-AC6 빈 원본에서 전송 전 기준을 잡고 실제 저장된 사용자 입력만 확정한다", async () => {
   const { args, user } = fixture()
   const mark = await anchor(...args)
@@ -206,9 +252,10 @@ test("R05-AC4 실행 중 대조된 도구 이력만 제목 변경과 도구 해�
   append({ type: "message", message: call })
   append({ type: "message", message: reply })
   await expect(anchor(...args)).rejects.toMatchObject({ code: "unsupported" })
-  const { ids, proof } = await persisted(...args, mark, [prompt], live)
+  const { ids, proof, anchor: receipt } = await persisted(...args, mark, [prompt], live)
   expect(ids).toEqual([prompt.id])
-  if (!proof) throw Error("증명 누락")
+  if (!proof || !receipt) throw Error("증명 누락")
+  expect(await readResult(...args, receipt)).toEqual([{ role: "user", text: prompt.body }])
   const next = await anchor(...args, proof)
   const old = readFileSync(file, "utf8")
   for (const bad of [
@@ -224,7 +271,15 @@ test("R05-AC4 실행 중 대조된 도구 이력만 제목 변경과 도구 해�
   }
   writeFileSync(file, old)
   user(prompt.body)
-  expect(await persisted(...args, next, [prompt])).toEqual({ ids: [prompt.id] })
+  expect(await persisted(...args, next, [prompt])).toEqual({
+    ids: [prompt.id],
+    proof: undefined,
+    anchor: {
+      startOffset: proof.offset,
+      endOffset: statSync(file).size,
+      digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    },
+  })
   append({ type: "message", message: call })
   await expect(anchor(...args, proof)).rejects.toMatchObject({ code: "unsupported" })
 })

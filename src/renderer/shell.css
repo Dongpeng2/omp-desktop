@@ -131,7 +131,7 @@ kbd {
   padding: 8px 10px;
   overflow-wrap: anywhere;
 }
-.sidebar-settings {
+.project-tree + button {
   margin-top: 8px;
 }
 .tools p {

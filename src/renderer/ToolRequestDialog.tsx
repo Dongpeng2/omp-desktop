@@ -1,6 +1,8 @@
 import { type ReactNode, useId, useRef, useState } from "react"
+import type { NoticeDisplay } from "../shared/notifications"
 import { type Question, type QuestionField, validAnswer } from "../shared/question"
 import type { ToolAnswer, ToolCall, ToolRequest } from "../shared/tools"
+import { Presented } from "./Inbox"
 import { Close, Modal } from "./Palette"
 import "./tool-request.css"
 
@@ -145,7 +147,9 @@ export function ToolRequestDialog({
   call,
   onAnswer,
   onHide,
+  notice,
 }: {
+  notice?: NoticeDisplay
   ko: boolean
   request: ToolRequest
   call?: ToolCall
@@ -386,6 +390,7 @@ export function ToolRequestDialog({
     <Modal title={title} onClose={onHide} className="tool-request">
       <header>
         <h1>{title}</h1>
+        {notice && <Presented key={notice.receipt} show={notice} ko={ko} />}
         <Close ko={ko} onClose={onHide} />
       </header>
       <div className="request-scroll">{body}</div>

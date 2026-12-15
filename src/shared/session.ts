@@ -54,7 +54,7 @@ export const draft = z.strictObject({
   body: z.string().max(1024 * 1024),
   revision: z.int().nonnegative(),
 })
-const snapshot = z.strictObject({
+export const snapshot = z.strictObject({
   session: sessionSchema,
   workspace,
   generation: id,

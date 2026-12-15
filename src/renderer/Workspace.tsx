@@ -15,12 +15,14 @@ import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "rea
 import { createPortal } from "react-dom"
 import type { FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode, QuitBlocked } from "../shared/ipc"
+import type { NoticeDisplay } from "../shared/notifications"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import type { UpdateSnapshot } from "../shared/updates"
 import { Catalog } from "./Catalog"
 import { CheckpointPanel } from "./CheckpointPanel"
 import { FileBrowser } from "./FileBrowser"
+import { InboxButton, InboxDialog, useInbox } from "./Inbox"
 import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
@@ -90,7 +92,7 @@ export function Workspace({
   onChange: (patch: Partial<Settings>) => void
 }) {
   const { layout, shortcuts } = settings
-  const [modal, setModal] = useState<"palette" | "usage" | SettingsPage | null>(null)
+  const [modal, setModal] = useState<"inbox" | "palette" | "usage" | SettingsPage | null>(null)
   const flush = useRef<(() => Promise<unknown>) | null>(null)
   const projectState = useProjects(ko, flush)
   const { current, selection } = projectState
@@ -104,6 +106,39 @@ export function Workspace({
         workspaceId: view?.workspace.workspaceId ?? current.workspaceId,
       }
     : undefined
+  const inbox = useInbox(!selection.storageReadOnly)
+  const [display, setDisplay] = useState<NoticeDisplay>()
+  const [lookupError, setLookupError] = useState<ErrorCode>()
+  const openInbox = () => {
+    inbox.go("start")
+    if (!inbox.cursor) inbox.refresh()
+    setDisplay(undefined)
+    setLookupError(undefined)
+    setModal("inbox")
+  }
+  async function followNotice(id: string) {
+    setLookupError(undefined)
+    const code = await sessions.follow(id, (target) => {
+      setDisplay(target)
+      if (target.status === "request") setModal(null)
+    })
+    if (code) setLookupError(code)
+  }
+  const activate = useEffectEvent((id: string | null) => {
+    if (
+      modal ||
+      editingFile ||
+      sessions.pending ||
+      selection.storageReadOnly ||
+      document.hidden ||
+      !document.hasFocus() ||
+      document.querySelector("dialog[open]")
+    )
+      return
+    openInbox()
+    if (id) void followNotice(id)
+  })
+  useEffect(() => window.desktop.notifications.onOpen((id) => activate(id)), [])
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
@@ -186,6 +221,7 @@ export function Workspace({
   const [transfer, setTransfer] = useState<Awaited<ReturnType<typeof onTransfer>> | "pending">()
   const close = () => {
     setModal(null)
+    setDisplay(undefined)
     setNotice(undefined)
     setTransfer(undefined)
   }
@@ -269,6 +305,14 @@ export function Workspace({
       <Icon />
     </button>
   )
+  const inboxButton = !selection.storageReadOnly && (
+    <InboxButton
+      ko={ko}
+      count={inbox.page?.unread ?? 0}
+      compact={!layout.left}
+      onClick={openInbox}
+    />
+  )
   const left = (
     <nav className="sidebar" aria-label={projects}>
       <button
@@ -313,12 +357,8 @@ export function Workspace({
           </>
         )}
       </div>
-      <button
-        type="button"
-        className="sidebar-settings"
-        aria-label={names.settings}
-        onClick={actions.settings}
-      >
+      {inboxButton}
+      <button type="button" aria-label={names.settings} onClick={actions.settings}>
         <Settings2 />
         {names.settings}
         <kbd>{shortcuts.settings}</kbd>
@@ -431,6 +471,7 @@ export function Workspace({
             </>
           )}
         </div>
+        {!layout.left && inboxButton}
         {toggle("terminal", layout.terminal, SquareTerminal)}
         {toggle("tools", layout.right, PanelRight)}
       </header>
@@ -467,6 +508,13 @@ export function Workspace({
               ko={ko}
               active={view}
               connected={sessions.connected}
+              focusNotice={
+                display?.status === "request" && display.generation === view.generation
+                  ? display
+                  : undefined
+              }
+              inboxOpen={modal === "inbox"}
+              clearNotice={() => setDisplay(undefined)}
               onMeter={setMeter}
               mode={current?.mode ?? "always-ask"}
               onPermission={projectState.permission}
@@ -580,6 +628,18 @@ export function Workspace({
           />
         </Suspense>
       )}
+      {modal === "inbox" && (
+        <InboxDialog
+          ko={ko}
+          inbox={inbox}
+          show={display}
+          onClose={close}
+          onBack={() => setDisplay(undefined)}
+          open={followNotice}
+          pending={sessions.pending}
+          problem={lookupError}
+        />
+      )}
       {modal === "usage" && view && (
         <UsageDialog
           key={view.generation}
@@ -617,12 +677,15 @@ export function Workspace({
             })),
             { title: setup, run: () => setModal("runtime") },
             { title: catalog, run: () => setModal("catalog") },
+            ...(!selection.storageReadOnly
+              ? [{ title: ko ? "알림함" : "Notifications", run: openInbox }]
+              : []),
             ...(view ? [{ title: ko ? "사용량" : "Usage", run: () => setModal("usage") }] : []),
             { title: diagnostics, run: () => setModal("diagnostics") },
           ]}
         />
       )}
-      {modal && modal !== "palette" && modal !== "usage" && (
+      {modal && modal !== "palette" && modal !== "usage" && modal !== "inbox" && (
         <SettingsDialog
           ko={ko}
           page={modal}

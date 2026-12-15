@@ -7,6 +7,7 @@ import type { ApprovalMode } from "../shared/runtime"
 import { type Scope, scopeSchema } from "../shared/session"
 import { transaction } from "./database"
 import { DesktopError } from "./ipc"
+import { NotificationStore, type ResultAnchor } from "./notifications/store"
 import type { JournalBoundary } from "./omp/original"
 import { SessionIndex } from "./session-index"
 import type { ToolMode } from "./tools/registry"
@@ -227,19 +228,33 @@ export class Requests {
     return { offset: row.offset, hash: row.hash }
   }
 
+  notify(s: Scope, runId: string, kind: "approval" | "question", targetKey: string) {
+    return transaction(this.db, () => {
+      this.index.require(s)
+      return new NotificationStore(this.db).insert({
+        sessionId: s.sessionId,
+        runId,
+        kind,
+        targetKey,
+      })
+    })
+  }
+
   finish(
     s: Scope,
     runId: string,
     state: Finish | "unknown",
     verifiedIds: readonly string[],
     proof?: JournalBoundary,
-  ): void {
-    transaction(this.db, () => {
+    notice?: { anchor?: ResultAnchor },
+  ) {
+    return transaction(this.db, () => {
       this.index.require(s)
+      const endedAt = Date.now()
       const run = this.db
         .prepare(`UPDATE runs SET state = ?, endedAt = ?
         WHERE sessionId = ? AND id = ? AND endedAt IS NULL`)
-        .run(state, Date.now(), s.sessionId, runId)
+        .run(state, endedAt, s.sessionId, runId)
       if (!run.changes) throw new DesktopError("stale")
       if (verifiedIds.length) {
         const remove =
@@ -247,7 +262,7 @@ export class Requests {
           AND (reason IS NULL OR reason = 'unknown')`)
         for (const id of verifiedIds) {
           const removed = remove.run(s.sessionId, runId, id)
-          if (proof && !removed.changes) throw new DesktopError("conflict")
+          if ((proof || notice?.anchor) && !removed.changes) throw new DesktopError("conflict")
         }
       }
       if (proof) {
@@ -266,6 +281,15 @@ export class Requests {
         .prepare(`UPDATE requests SET reason = 'unknown'
         WHERE sessionId = ? AND runId = ? AND reason IS NULL`)
         .run(s.sessionId, runId)
+      if (!notice || (state !== "completed" && state !== "error")) return
+      if (notice.anchor && (!verifiedIds.length || state !== "completed"))
+        throw new DesktopError("conflict")
+      const source = { sessionId: s.sessionId, runId, endedAt }
+      return new NotificationStore(this.db).insert(
+        state === "completed"
+          ? { ...source, kind: state, anchor: notice.anchor }
+          : { ...source, kind: state },
+      )
     })
   }
 
