@@ -70,10 +70,6 @@ async function singleShell(launch: (lang?: string) => Promise<ElectronApplicatio
   await mkdir(root)
   const app = await launch()
   const page = await app.firstWindow()
-  app.on("console", (message) => {
-    const note = message.text()
-    if (/^LEASE \d+ (?:-|\d+) [01] [01]$/.test(note)) console.log(note)
-  })
   await chooseFolder(app, root)
   await page.getByRole("button", { name: "폴더 추가", exact: true }).click()
   await answer(await prompt(app, "이 폴더를 신뢰할까요?"), "폴더 신뢰")

@@ -81,7 +81,12 @@ function validProof(proof: Proof) {
   )
 }
 
-export async function released(helper: Helper, key: string, proof?: Proof): Promise<boolean> {
+export async function released(
+  helper: Helper,
+  key: string,
+  proof?: Proof,
+  cleared?: boolean,
+): Promise<boolean> {
   try {
     checkKey(key)
     let pairs = "0 0 0 0"
@@ -98,8 +103,17 @@ export async function released(helper: Helper, key: string, proof?: Proof): Prom
       [],
       { ...options, timeout: 5000, maxBuffer: 160 },
       (error, stdout, stderr) => {
-        if (stdout === "HELD\n" && /^LEASE \d+ (?:-|\d+) [01] [01]\r?\n$/.test(stderr))
-          console.log(stderr.trim())
+        if (
+          process.env.OMP_TERMINAL_OBSERVATION === "1" &&
+          (error || stderr || stdout !== "EMPTY\n")
+        ) {
+          const phase = cleared === undefined ? "recheck" : cleared ? "closed" : "incomplete"
+          const state =
+            stdout === "HELD\n" && /^LEASE \d+ (?:-|\d+) [01] [01]\r?\n$/.test(stderr)
+              ? stderr.trim().slice(6)
+              : "error"
+          console.log("LEASE " + phase + " " + state)
+        }
         resolve(!error && !stderr && stdout === "EMPTY\n")
       },
     )
@@ -129,6 +143,7 @@ export async function bind(helper: Helper, key: string, utilityPid: number) {
   function fail() {
     if (failed) return
     failed = true
+    if (process.env.OMP_TERMINAL_OBSERVATION === "1") console.log("LEASE bind-error")
     clearTimeout(timer)
     ready.resolve(undefined)
     done.resolve(false)

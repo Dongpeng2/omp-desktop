@@ -51,6 +51,9 @@ export const test = base.extend<{
             TMP: home,
             TMPDIR: home,
             NODE_ENV: "test",
+            ...(process.env.OMP_TERMINAL_OBSERVATION === "1"
+              ? { OMP_TERMINAL_OBSERVATION: "1" }
+              : {}),
             BUN_ENV: "test",
             HTTP_PROXY: "http://127.0.0.1:1",
             HTTPS_PROXY: "http://127.0.0.1:1",
@@ -59,6 +62,16 @@ export const test = base.extend<{
             ...env,
           },
         })
+        if (process.env.OMP_TERMINAL_OBSERVATION === "1")
+          app.on("console", (message) => {
+            const note = message.text()
+            if (
+              /^LEASE (?:(?:closed|incomplete|recheck) (?:\d+ (?:-|\d+) [01] [01]|error)|bind-error|exit-timeout)$/.test(
+                note,
+              )
+            )
+              console.log(note)
+          })
         const page = await app.firstWindow()
         await page.waitForLoadState("domcontentloaded")
         // Playwright의 기본 라이트 강제 설정 대신 실제 Electron 테마를 사용한다.
