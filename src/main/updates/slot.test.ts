@@ -16,8 +16,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { expect, onTestFinished, test } from "vitest"
+import { legacyNotifications } from "../../../tests/fixtures/legacy-notifications"
 import { defaults } from "../../shared/settings"
 import { openDatabase } from "../database"
+import { DraftEncryption } from "../files/draft-encryption"
+import { type DraftKey, EditorDrafts } from "../files/drafts"
+import { objectHelper } from "../protection/object-helper.fixture"
 import { copySlot } from "./slot"
 import { idle } from "./startup"
 
@@ -37,10 +41,50 @@ function original(path: string) {
   return { ino, mtimeNs, digest: hash("sha256", readFileSync(path)) }
 }
 
+test("R08-AC3·R17-AC4 Local State가 없는 새 데이터 위치에서 확인한 Windows 편집본을 복구한다", async () => {
+  const { source, target, file } = slots()
+  const prior = {
+    isEncryptionAvailable: () => false,
+    decryptString: () => {
+      throw new Error("no previous profile")
+    },
+  }
+  const disk = openDatabase(source)
+  const key = {
+    draftId: "d",
+    workspaceId: "w",
+    rootIdentity: "volume:root",
+    relativePath: "한글.md",
+    version: "initial",
+    revision: 0,
+  }
+  const body = { original: "원본", edited: "다음 버전에서 열기", bom: true, generation: "test" }
+  let stored: DraftKey
+  try {
+    disk.exec(`INSERT INTO projects(id,rootKey,displayPath,name,sortOrder) VALUES('p','key','root','프로젝트',0);
+  INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity) VALUES('w','p','local','key','root','volume:root');`)
+    const drafts = new EditorDrafts(disk, new DraftEncryption(prior, () => objectHelper, source))
+    await drafts.prepare()
+    stored = drafts.save(key, body)
+  } finally {
+    disk.close()
+  }
+  const sourceImage = original(file)
+  await copySlot(source, target)
+  expect(original(file)).toEqual(sourceImage)
+  expect(readdirSync(target)).not.toContain("Local State")
+  using copy = openDatabase(target)
+  const drafts = new EditorDrafts(copy, new DraftEncryption(prior, () => objectHelper, target))
+  await drafts.prepare(stored)
+  expect(drafts.read(stored)).toEqual(body)
+  expect(idle(copy)).toBe(false)
+})
+
 test("R17-AC4 구버전의 선택·초안을 보존하고 전환 후보만 변환한다", async () => {
   const { source, target, file } = slots()
   using old = new DatabaseSync(file)
-  old.exec(`DROP TABLE mutations; DROP TABLE requests; DROP TABLE worktreeIntents;
+  old.exec(`${legacyNotifications}
+    DROP TABLE editorDrafts; DROP TABLE terminalLeases; DROP TABLE toolSessions; DROP TABLE mutations; DROP TABLE requests; DROP TABLE worktreeIntents;
     DROP TABLE usageCursor;
     ALTER TABLE usage DROP COLUMN rowHash;
     ALTER TABLE usage DROP COLUMN costReason;

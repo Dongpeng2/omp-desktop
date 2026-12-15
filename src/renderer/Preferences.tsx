@@ -31,35 +31,65 @@ type Props = {
 
 export function Preferences({ ko, settings, onChange }: Props) {
   return (
-    <section className="preferences">
-      <h2>{ko ? "언어 및 외관" : "Language and appearance"}</h2>
-      <label className="setting-row">
-        {ko ? "언어" : "Language"}
-        <select
-          value={settings.locale}
-          onChange={(event) => onChange({ locale: event.target.value as Settings["locale"] })}
-        >
-          <option value="auto">{ko ? "자동" : "Automatic"}</option>
-          <option lang="ko" value="ko">
-            한국어
-          </option>
-          <option lang="en" value="en">
-            English
-          </option>
-        </select>
-      </label>
-      <label className="setting-row">
-        {ko ? "테마" : "Theme"}
-        <select
-          value={settings.theme}
-          onChange={(event) => onChange({ theme: event.target.value as Settings["theme"] })}
-        >
-          <option value="system">{ko ? "시스템" : "System"}</option>
-          <option value="light">{ko ? "라이트" : "Light"}</option>
-          <option value="dark">{ko ? "다크" : "Dark"}</option>
-        </select>
-      </label>
-    </section>
+    <>
+      <section className="preferences">
+        <h2>{ko ? "언어 및 외관" : "Language and appearance"}</h2>
+        <label className="setting-row">
+          {ko ? "언어" : "Language"}
+          <select
+            value={settings.locale}
+            onChange={(event) => onChange({ locale: event.target.value as Settings["locale"] })}
+          >
+            <option value="auto">{ko ? "자동" : "Automatic"}</option>
+            <option lang="ko" value="ko">
+              한국어
+            </option>
+            <option lang="en" value="en">
+              English
+            </option>
+          </select>
+        </label>
+        <label className="setting-row">
+          {ko ? "테마" : "Theme"}
+          <select
+            value={settings.theme}
+            onChange={(event) => onChange({ theme: event.target.value as Settings["theme"] })}
+          >
+            <option value="system">{ko ? "시스템" : "System"}</option>
+            <option value="light">{ko ? "라이트" : "Light"}</option>
+            <option value="dark">{ko ? "다크" : "Dark"}</option>
+          </select>
+        </label>
+      </section>
+      <section className="preferences">
+        <h2>{ko ? "알림" : "Notifications"}</h2>
+        <label className="setting-row">
+          {ko ? "데스크톱 알림" : "Desktop notifications"}
+          <input
+            type="checkbox"
+            checked={settings.notifications.desktop}
+            onChange={(event) =>
+              onChange({
+                notifications: { ...settings.notifications, desktop: event.target.checked },
+              })
+            }
+          />
+        </label>
+        <label className="setting-row">
+          {ko ? "알림 소리" : "Notification sound"}
+          <input
+            type="checkbox"
+            disabled={!settings.notifications.desktop}
+            checked={settings.notifications.sound}
+            onChange={(event) =>
+              onChange({
+                notifications: { ...settings.notifications, sound: event.target.checked },
+              })
+            }
+          />
+        </label>
+      </section>
+    </>
   )
 }
 

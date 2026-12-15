@@ -7,6 +7,7 @@ import { type bindWindow, DesktopError } from "./ipc"
 import type { Projects } from "./projects"
 import type { Runtime } from "./runtime"
 import type { Sessions } from "./sessions"
+import type { Terminals } from "./terminal/terminals"
 
 function projectPath(path: string, ko: boolean) {
   return { label: ko ? "프로젝트 경로" : "Project path", value: path, code: true }
@@ -53,6 +54,7 @@ export function bindProjects(
   runtime: Runtime,
   korean: () => boolean,
   sessions: Sessions | undefined,
+  terminals?: Terminals,
 ) {
   let pending: ReturnType<Projects["candidate"]> | undefined
   function projects() {
@@ -74,6 +76,7 @@ export function bindProjects(
     }
   }
   function select(projectId: string) {
+    sessions?.requireFilesClosed()
     if (!db) throw new DesktopError("io")
     db.prepare("UPDATE appState SET selectedProjectId=?, selectedSessionId=NULL WHERE id=1").run(
       projectId,
@@ -94,6 +97,7 @@ export function bindProjects(
             : "OMP settings, extensions, MCP servers, tools, commands and Git hooks in this folder may run with your user permissions. Their access is not confined to this folder. Trust only sources you know.",
           action: ko ? "폴더 신뢰" : "Trust folder",
         })
+      sessions?.requireFilesClosed()
       return select(projects().accept(candidateId).projectId)
     } finally {
       store?.cancel(candidateId)
@@ -131,9 +135,10 @@ export function bindProjects(
     if (!project || project.revision !== revision) throw new DesktopError("stale")
     const ko = korean()
     if (!sessions) throw new DesktopError("io")
+    sessions.requireFilesClosed()
     return runtime.exclusive(async () => {
-      await sessions.revoke(projectId, (running, recovered) =>
-        confirm(win, ko, {
+      await sessions.revoke(projectId, async (running, recovered) => {
+        await confirm(win, ko, {
           title: ko ? "프로젝트 신뢰를 철회할까요?" : "Revoke project trust?",
           fields: [
             projectPath(project.displayPath, ko),
@@ -160,8 +165,9 @@ export function bindProjects(
               ? "실행을 차단하고 권한을 always-ask로 되돌립니다. 세션과 파일은 유지합니다."
               : "Block execution and reset permissions to always-ask. Sessions and files will stay intact."),
           action: ko ? "철회" : "Revoke",
-        }),
-      )
+        })
+        await terminals?.shutdown(projectId)
+      })
       projects().revoke(projectId, revision)
       return list()
     })

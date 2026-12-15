@@ -92,22 +92,46 @@ const Highlight = memo(function Highlight({ lang, text }: { lang: Language; text
   return <code>{painted?.text === text && painted.lang === lang ? painted.content : text}</code>
 })
 
+function Code({ name, children }: { name?: string; children: ReactNode }) {
+  const lang = name && Object.hasOwn(aliases, name) ? aliases[name] : name
+  if (
+    lang &&
+    Object.hasOwn(grammars, lang) &&
+    typeof children === "string" &&
+    children.length <= 32768
+  )
+    return <Highlight lang={lang as Language} text={children} />
+  return <code>{children}</code>
+}
+
 const components: Components = {
   a: ({ children }) => <>{children}</>,
   img: ({ alt }) => <>{alt}</>,
-  code: ({ className, children }) => {
-    const name = className?.slice("language-".length).toLowerCase()
-    const lang = name && Object.hasOwn(aliases, name) ? aliases[name] : name
-    if (
-      lang &&
-      Object.hasOwn(grammars, lang) &&
-      typeof children === "string" &&
-      children.length <= 32768
-    )
-      return <Highlight lang={lang as Language} text={children} />
-    return <code>{children}</code>
-  },
+  code: ({ className, children }) => (
+    <Code name={className?.slice("language-".length).toLowerCase()}>{children}</Code>
+  ),
 }
+
+export const Preview = memo(function Preview({
+  text,
+  language,
+}: {
+  text: string
+  language: string
+}) {
+  if (language === "md" || language === "markdown") {
+    return (
+      <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>
+        {text}
+      </Markdown>
+    )
+  }
+  return (
+    <pre>
+      <Code name={language}>{text}</Code>
+    </pre>
+  )
+})
 
 const Turn = memo(function Turn({
   ko,
@@ -129,9 +153,7 @@ const Turn = memo(function Turn({
       </header>
       <div>
         {role === "assistant" ? (
-          <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>
-            {text}
-          </Markdown>
+          <Preview text={text} language="md" />
         ) : role === "tool" && !text ? (
           ko ? (
             "저장된 이력에서는 결과 내용을 표시하지 않습니다."
@@ -182,12 +204,11 @@ function Transcript({ ko, messages, stream }: Props) {
   })
   const follow = useRef(true)
   const viewportHeight = list.scrollRect?.height
-  useLayoutEffect(() => {
-    // 입력창·대기열이 커질 때도 맨 아래를 보던 경우에만 따라간다.
-    if (viewportHeight && follow.current) list.scrollToEnd()
-  }, [list, viewportHeight])
-
   const height = list.getTotalSize()
+  useLayoutEffect(() => {
+    // 원본 교체와 도구 카드 실측은 항목 수가 그대로여도 끝 위치를 바꾼다.
+    if (height && viewportHeight && follow.current) list.scrollToEnd()
+  }, [list, viewportHeight, height])
   const live: Message | undefined =
     stream === undefined ? undefined : { role: "assistant", text: stream }
   const start = ko ? "처음으로 이동" : "Jump to start"

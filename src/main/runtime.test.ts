@@ -125,6 +125,40 @@ test("R04-AC5 세션마다 기동 중과 연결 후의 이벤트를 구분하고
   expect(second.mock.calls).toEqual([[{ type: "notice", source: "startup" }]])
 })
 
+test("R05-AC2·3 등록 요청을 한 검증 세션에만 질문과 승인 채널을 연다", async () => {
+  const { runtime, launch, cwd, open } = await connected()
+  await open()
+  const question = { type: "extension_ui_request", id: "f", method: "form", html: "<form></form>" }
+  const restricted = launch.mock.lastCall?.[3]
+  expect(() => restricted?.(question)).toThrow("unsupported")
+  expect(launch.mock.lastCall?.[4]?.args).not.toContain("--tools")
+  const receive = vi.fn()
+  const link = await runtime.startSession(cwd, "always-ask", randomUUID(), vi.fn(), receive, "plan")
+  const args = launch.mock.lastCall?.[4]?.args ?? []
+  expect(args).toContain("--no-tools")
+  expect(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 2)).toEqual([
+    "--tools",
+    "ask",
+  ])
+  const dispatch = launch.mock.lastCall?.[3]
+  dispatch?.(question)
+  expect(receive).toHaveBeenCalledWith(question)
+  expect(() => dispatch?.({ type: "notice", source: "session-persistence" })).toThrow("io")
+  // 제어 세션에서는 지원하지 않는 폼도 소유자에게 도착해야 취소 응답을 보낼 수 있다.
+  dispatch?.({ ...question, method: "editor" })
+  expect(receive).toHaveBeenLastCalledWith({ ...question, method: "editor" })
+  expect(() => restricted?.(question)).toThrow("unsupported")
+  await runtime.finish(link.rpc)
+})
+
+test("R05-AC2 지원하지 않는 서명에서 도구 등록을 요청하면 새 연결을 열지 않는다", async () => {
+  const { runtime, launch, cwd } = await connected("19.6.0", 2, v1)
+  const before = launch.mock.calls.length
+  await expect(
+    runtime.startSession(cwd, "always-ask", randomUUID(), vi.fn(), vi.fn(), "implement"),
+  ).rejects.toMatchObject({ code: "unsupported" })
+  expect(launch.mock.calls.length).toBe(before)
+})
 test.each([
   ["19.6.0", v0],
   ["19.6.1", v1],

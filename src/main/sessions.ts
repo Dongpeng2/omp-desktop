@@ -3,8 +3,9 @@ import { lstatSync } from "node:fs"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
-import { recordedRolesApi } from "../shared/catalog"
-import { chatApi, type Receipt, type Send, type SessionKey } from "../shared/chat"
+import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
+import { filesApi } from "../shared/files"
+import { type NoticeDisplay, notificationApi } from "../shared/notifications"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
 import {
@@ -18,12 +19,15 @@ import {
 import { usageApi } from "../shared/usage"
 import { Chat } from "./chat"
 import { confirm } from "./dialogs"
+import { Files } from "./files/controller"
 import { type bindWindow, DesktopError } from "./ipc"
+import { NotificationStore } from "./notifications/store"
 import { history } from "./omp/history"
 import { readRecordedRoles } from "./omp/model-roles"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
-import { type Frame, type Rpc, RpcError } from "./omp/rpc"
+import { type Rpc, RpcError } from "./omp/rpc"
+import { readResult } from "./omp/transcript"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
 import { Objects } from "./protection/objects"
@@ -32,16 +36,29 @@ import { Recovery } from "./protection/recovery"
 import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
+import { ToolChannel } from "./tools/channel"
+import { fileReview, planReview } from "./tools/consent"
+import { Registry, type ToolMode } from "./tools/registry"
+import type { ChatClient } from "./tools/session"
 import { idle } from "./updates/startup"
 import { live } from "./usage/live"
 import { report } from "./usage/report"
 import { Worktrees } from "./worktrees"
 
 declare const __MUTATION_SHA256__: string
+function mutationHelper() {
+  return {
+    path: join(app.isPackaged ? process.resourcesPath : __dirname, "protection", "mutation.exe"),
+    sha256: __MUTATION_SHA256__,
+  }
+}
 type Location = Pick<Workspace, "projectId" | "workspaceId">
+type Activation = { mode?: ToolMode; prior?: ToolMode }
 type Connection = Awaited<ReturnType<Runtime["startSession"]>> & {
   mode: ApprovalMode
-  listen(handler: (frame: Frame) => void): void
+  client: ChatClient
+  channel: ToolChannel
+  listen(control: Chat): void
   source: SessionSource
   workspace: Workspace
   original: Awaited<ReturnType<SessionSource["open"]>>
@@ -57,16 +74,25 @@ export class Sessions {
   private readonly trees: Worktrees
   private current?: Active
   private readonly recovery: Recovery
+  readonly files: Files
   private objects?: Objects
   private readonly openSessions = new Map<string, Active>()
   private readonly requests: Requests
+  private readonly notifications: NotificationStore
+  private shown?: {
+    id: string
+    receipt: string
+    generation?: string
+    availability: string
+    request: boolean
+  }
   private readonly blocked = new Set<string>()
   private readonly sending = new Set<string>()
   private closing = false
   private editor?: SessionKey
   private pendingFlush?: { id: string; done: (proof: Receipt | null | false) => void }
   get needsFlush() {
-    return this.editor !== undefined
+    return this.editor !== undefined || this.files.editing
   }
 
   requireUpdate() {
@@ -81,7 +107,12 @@ export class Sessions {
     this.requireIdle()
   }
 
+  requireFilesClosed() {
+    if (this.files.editing) throw new DesktopError("busy")
+  }
+
   requireIdle(projectId?: string) {
+    this.requireFilesClosed()
     for (const item of this.openSessions.values()) {
       if ((!projectId || item.projectId === projectId) && item.control.busy)
         throw new DesktopError("busy")
@@ -89,6 +120,7 @@ export class Sessions {
   }
 
   deselect() {
+    this.files.reset()
     this.recovery.clear()
     this.current = undefined
     this.editor = undefined
@@ -107,16 +139,92 @@ export class Sessions {
     this.saved(s)
     return link
   }
-  private async submit(input: Send) {
+  private async submit<T>(input: SessionKey, start: (owner: Chat) => Promise<T>, queued = false) {
     const item = this.require(input)
-    if (input.kind !== "prompt") return item.control.send(input)
+    if (queued) return start(item.control)
     if (this.sending.has(item.workspaceId)) throw new DesktopError("busy")
     this.sending.add(item.workspaceId)
     try {
-      return await item.control.send(input)
+      return await start(item.control)
     } finally {
       this.sending.delete(item.workspaceId)
     }
+  }
+  private toolFields(key: SessionKey, link: Connection) {
+    const ko = this.korean()
+    if (this.require(key) !== this.current || this.blocked.has(key.projectId) || this.closing)
+      throw new DesktopError("stale")
+    return [
+      { label: ko ? "세션" : "Chat", value: sessionName(link.original.title, ko), code: false },
+      { label: ko ? "작업 위치" : "Workspace", value: link.workspace.displayPath, code: true },
+    ]
+  }
+  private async switchTools(s: SessionKey, mode?: ToolMode) {
+    const active = this.require(s)
+    const prior = this.requests.tools(s)
+    const check = () => {
+      if (
+        this.current !== active ||
+        this.require(s) !== active ||
+        this.closing ||
+        this.blocked.has(s.projectId) ||
+        active.control.busy ||
+        this.requests.held(s).length
+      )
+        throw new DesktopError("busy")
+      if (prior === "plan" && mode !== "plan") throw new DesktopError("denied")
+      if (
+        this.requests.tools(s) !== prior ||
+        this.projects.require(s.projectId).mode !== active.mode
+      )
+        throw new DesktopError("stale")
+    }
+    check()
+    if (prior === mode) return this.open(s, s)
+    if (mode) {
+      const ko = this.korean()
+      const plan = mode === "plan"
+      await confirm(this.win, ko, {
+        title: plan
+          ? ko
+            ? "이 세션에서 계획 도구를 켤까요?"
+            : "Enable planning tools for this chat?"
+          : ko
+            ? "이 세션에서 구현 도구를 켤까요?"
+            : "Enable implementation tools for this chat?",
+        fields: [
+          {
+            label: ko ? "작업 위치" : "Workspace",
+            value: active.workspace.displayPath,
+            code: true,
+          },
+          { label: ko ? "세션" : "Chat", value: sessionName(active.original.title, ko) },
+          {
+            label: ko ? "범위" : "Scope",
+            value: plan
+              ? ko
+                ? "질문·할 일·파일 읽기. 계획 승인 전에는 파일을 변경하지 않습니다."
+                : "Questions, tasks and file reads. Files cannot change until you approve a plan."
+              : ko
+                ? "질문·할 일·파일 읽기와 생성·수정·삭제"
+                : "Questions, tasks, reading, creating, editing and deleting files",
+          },
+        ],
+        notice: ko
+          ? "이 세션에서 계속 사용합니다. 읽은 파일은 모델에 전송됩니다. 구현 시 폴더의 파일과 Git 인덱스가 복구용으로 이 기기에 암호화 없이 보관되며 자동 삭제되지 않습니다."
+          : "Stays on for this chat. Files read are sent to the model. During implementation, folder files and the Git index are kept locally for recovery, unencrypted and without automatic deletion.",
+        action: plan
+          ? ko
+            ? "계획 도구 켜기"
+            : "Enable planning"
+          : ko
+            ? "구현 도구 켜기"
+            : "Enable implementation",
+      })
+      check()
+    }
+    await this.runtime.finish(active.rpc)
+    return this.open(s, s, undefined, { mode, prior })
   }
   private async conflict(key: SessionKey, workspace: Workspace) {
     const others = () =>
@@ -160,6 +268,29 @@ export class Sessions {
     const control = new Chat(key, link, this.requests, {
       cwd: displayPath,
       mode: link.mode,
+      reviewFile: (request, remember, signal) => {
+        const fields = this.toolFields(key, link)
+        return confirm(
+          this.win,
+          this.korean(),
+          fileReview(this.korean(), fields, request, remember),
+          signal,
+        )
+      },
+      confirmPlan: (text, todos, model) => {
+        const ko = this.korean()
+        const fields = this.toolFields(key, link)
+        fields.push({ label: ko ? "모델" : "Model", value: model, code: true })
+        return confirm(this.win, ko, planReview(ko, fields, text, todos))
+      },
+      context: () => ({
+        ...this.protection(key, () => {
+          const active = this.require(key)
+          if (active.rpc !== link.rpc || this.projects.require(key.projectId).mode !== link.mode)
+            throw new DesktopError("stale")
+        }),
+        ...key,
+      }),
       check: () => {
         const current = this.require(key)
         if (current.rpc !== link.rpc || this.projects.require(key.projectId).mode !== link.mode)
@@ -175,8 +306,9 @@ export class Sessions {
           this.win.webContents.send("chat:update", event)
       },
       displayed: () => this.current?.generation === key.generation,
+      notice: (id) => this.changed(id, key),
     })
-    link.listen((frame) => control.event(frame))
+    link.listen(control)
     return control
   }
 
@@ -224,7 +356,32 @@ export class Sessions {
     }
   }
 
+  private checkEditor(proof: Receipt | null) {
+    const key = this.editor
+    const selected = this.db
+      .prepare(`SELECT a.selectedSessionId AS sessionId, p.id AS projectId
+      FROM appState a JOIN projects p ON a.selectedProjectId=p.id
+      WHERE a.selectedSessionId IS NOT NULL AND p.retiredAt IS NULL AND p.trustedIdentity IS NOT NULL`)
+      .get()
+    if (!proof) {
+      if (selected) throw new DesktopError("stale")
+      return
+    }
+    if (
+      !key ||
+      selected?.projectId !== key.projectId ||
+      selected.sessionId !== key.sessionId ||
+      proof.sessionId !== key.sessionId ||
+      proof.workspaceId !== key.workspaceId ||
+      proof.projectId !== key.projectId ||
+      proof.generation !== key.generation ||
+      this.index.draft(key).revision !== proof.revision
+    )
+      throw new DesktopError("stale")
+  }
+
   async freeze() {
+    this.requireFilesClosed()
     const key = this.editor
     if (!key) return
     if (this.pendingFlush || this.win.isDestroyed() || !this.win.isEnabled())
@@ -244,21 +401,7 @@ export class Sessions {
       this.win.webContents.send("chat:flush", { id, release: false })
       const proof = await promise
       if (proof === false || this.editor !== key) throw new DesktopError("busy")
-      const selected = this.db
-        .prepare(`SELECT 1 FROM appState a JOIN projects p ON a.selectedProjectId=p.id
-       WHERE p.id=? AND p.retiredAt IS NULL AND p.trustedIdentity IS NOT NULL AND a.selectedSessionId=?`)
-        .get(key.projectId, key.sessionId)
-      if (
-        proof
-          ? !selected ||
-            proof.sessionId !== key.sessionId ||
-            proof.workspaceId !== key.workspaceId ||
-            proof.projectId !== key.projectId ||
-            proof.generation !== key.generation ||
-            this.index.draft(key).revision !== proof.revision
-          : !!selected
-      )
-        throw new DesktopError("stale")
+      this.checkEditor(proof)
       return thaw
     } catch (error) {
       thaw()
@@ -269,7 +412,7 @@ export class Sessions {
     }
   }
 
-  async beforeClose() {
+  async beforeClose(closeTerminals?: () => Promise<void>) {
     if (this.closing) throw new DesktopError("busy")
     this.closing = true
     let thaw: (() => void) | undefined
@@ -296,8 +439,9 @@ export class Sessions {
           action: ko ? "중단 후 종료" : "Stop and quit",
           destructive: true,
         })
-        await this.stop(entries)
       }
+      await closeTerminals?.()
+      if (active.length) await this.stop(entries)
       await this.release()
       return resume
     } catch (error) {
@@ -318,7 +462,16 @@ export class Sessions {
     win.once("closed", () => this.recovery.clear())
     this.index = new SessionIndex(db)
     this.requests = new Requests(db)
+    this.notifications = new NotificationStore(db)
     this.trees = new Worktrees(db, projects)
+    this.files = new Files(
+      win,
+      db,
+      korean,
+      (w, generation) => this.fileContext(w, generation),
+      mutationHelper,
+      userData,
+    )
   }
 
   // Opening chat options and paging a just-finished turn may still be in flight
@@ -337,6 +490,7 @@ export class Sessions {
     }
   }
   private async change<T>(run: () => Promise<T>) {
+    this.requireFilesClosed()
     if (this.waiting || this.closing || this.blocked.size) throw new DesktopError("busy")
     if (this.reads.size) {
       this.waiting = true
@@ -347,6 +501,7 @@ export class Sessions {
       }
     }
     if (this.closing || this.blocked.size) throw new DesktopError("busy")
+    this.requireFilesClosed()
     return this.runtime.exclusive(run)
   }
 
@@ -354,10 +509,7 @@ export class Sessions {
     assertAccess()
     const w = this.trees.require(s.projectId, s.workspaceId)
     const project = this.projects.require(s.projectId)
-    const helper = {
-      path: join(app.isPackaged ? process.resourcesPath : __dirname, "protection", "mutation.exe"),
-      sha256: __MUTATION_SHA256__,
-    }
+    const helper = mutationHelper()
     this.objects ??= new Objects(this.userData, helper)
     const root = inspectRoot(w.displayPath)
     return {
@@ -374,6 +526,30 @@ export class Sessions {
             ? root
             : undefined,
       assertAccess,
+    }
+  }
+
+  private fileContext({ projectId, workspaceId }: Location, generation: string): WorkspaceContext {
+    const { revision } = this.projects.require(projectId)
+    // 편집은 대화 프로세스가 아닌 선택한 작업 위치에 속한다. OMP가 끊겨도 입력을 보존한다.
+    const assertAccess = () => {
+      const project = this.projects.require(projectId)
+      if (
+        this.closing ||
+        this.blocked.has(projectId) ||
+        this.win.isDestroyed() ||
+        project.revision !== revision ||
+        !this.db
+          .prepare(`SELECT 1 FROM appState a LEFT JOIN sessions s ON a.selectedSessionId=s.id
+       WHERE a.id=1 AND selectedProjectId=? AND CASE WHEN selectedSessionId IS NULL THEN ? ELSE s.workspaceId END=?`)
+          .get(projectId, project.workspaceId, workspaceId)
+      )
+        throw new DesktopError("stale")
+    }
+    return {
+      ...this.protection({ projectId, workspaceId }, assertAccess),
+      sessionId: null,
+      generation,
     }
   }
 
@@ -448,24 +624,103 @@ export class Sessions {
     return { owner, choice, current }
   }
 
+  notificationSource(id: string, owner: SessionKey) {
+    const source = this.require(owner)
+    const item = this.notifications.detail(id)
+    if (
+      item.sessionId !== source.sessionId ||
+      item.availability !== "active" ||
+      item.readAt !== null ||
+      this.closing ||
+      this.blocked.has(source.projectId)
+    )
+      return
+    if (item.targetKey && !source.control.pending(item.runId, item.targetKey)) return
+    return { kind: item.kind, sessionId: item.sessionId, selected: source === this.current }
+  }
+
+  onNotifications?: (count: number, id: string, owner?: SessionKey) => void
+  get unread() {
+    return this.notifications.unread()
+  }
+  private changed(id: string, owner?: SessionKey) {
+    if (this.win.isDestroyed() || this.win.webContents.isDestroyed()) return
+    this.win.webContents.send("notifications:changed", id)
+    this.onNotifications?.(this.unread, id, owner)
+  }
+
+  private async openNotice(id: string, editor: Receipt | null) {
+    this.shown = undefined
+    if (this.pendingFlush || this.closing) throw new DesktopError("busy")
+    this.checkEditor(editor)
+    const item = this.notifications.detail(id)
+    const { availability, runId, targetKey, sessionId } = item
+    const receipt = randomUUID()
+    let opened: Snapshot | undefined
+    const show = (status: NoticeDisplay["status"], messages?: NoticeDisplay["messages"]) => {
+      const generation = opened?.generation
+      this.shown = { id, receipt, generation, availability, request: status === "request" }
+      const requestId = status === "request" ? (targetKey ?? undefined) : undefined
+      return { opened, display: { id, receipt, generation, status, requestId, messages } }
+    }
+    if (availability !== "active") return show(availability)
+    const pending = () =>
+      targetKey && this.openSessions.get(sessionId)?.control.pending(runId, targetKey)
+    if (targetKey && !pending()) return show("handled")
+    const scope = { projectId: item.projectId, workspaceId: item.workspaceId, sessionId }
+    opened = await this.open(scope, scope)
+    if (targetKey) return show(pending() ? "request" : "handled")
+    if (item.kind === "error") return show("error")
+    if (!item.anchor) return show("unconfirmed")
+    const current = this.require({ ...item, generation: opened.generation })
+    let messages: NoticeDisplay["messages"]
+    try {
+      messages = await readResult(
+        current.original,
+        current.workspace.displayPath,
+        current.agent,
+        item.anchor,
+      )
+    } catch (error) {
+      if (!(error instanceof RpcError || error instanceof DesktopError)) throw error
+      return show("unconfirmed")
+    }
+    if (current !== this.current || current !== this.require(current))
+      throw new DesktopError("stale")
+    return messages.length ? show("result", messages) : show("unconfirmed")
+  }
+
+  private markShown(id: string, receipt: string) {
+    const proof = this.shown
+    if (!proof || proof.id !== id || proof.receipt !== receipt) throw new DesktopError("stale")
+    const item = this.notifications.detail(id)
+    if (item.availability !== proof.availability) throw new DesktopError("stale")
+    if (proof.generation) {
+      const link = this.require({ ...item, generation: proof.generation })
+      if (
+        link !== this.current ||
+        (proof.request && (!item.targetKey || !link.control.pending(item.runId, item.targetKey)))
+      )
+        throw new DesktopError("stale")
+    }
+    this.notifications.acknowledge(id)
+    this.shown = undefined
+    this.changed(id)
+    return null
+  }
+
   bind(handle: ReturnType<typeof bindWindow>) {
-    handle(recordedRolesApi, (key) => {
-      const selected = this.db.prepare(`SELECT w.displayPath FROM appState a
-        JOIN workspaces w ON w.projectId=a.selectedProjectId AND w.retiredAt IS NULL
-        WHERE w.projectId=? AND w.id=? AND a.selectedSessionId=?`)
-      const checkSelection = () => {
-        const row = selected.get(key.projectId, key.workspaceId, key.sessionId)
-        if (!row || row.displayPath !== this.current?.workspace.displayPath)
-          throw new DesktopError("stale")
-      }
-      checkSelection()
-      const { owner, choice, current } = this.usageSession(key)
-      const roles = readRecordedRoles(owner.workspace.displayPath, owner.fingerprint, choice.models)
-      if (owner.control.usageOptions() !== choice) throw new DesktopError("stale")
-      current()
-      checkSelection()
-      return roles
-    })
+    this.files.bind(handle)
+    handle(filesApi.review, (request) =>
+      this.change(() =>
+        this.files.review(request, ({ projectId, workspaceId }) =>
+          this.trees.require(projectId, workspaceId),
+        ),
+      ),
+    )
+    handle(notificationApi.list, ({ cursor }) => this.notifications.inbox(cursor))
+    handle(notificationApi.open, ({ id, editor }) => this.change(() => this.openNotice(id, editor)))
+    handle(notificationApi.seen, ({ id, receipt }) => this.markShown(id, receipt))
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)
@@ -517,7 +772,26 @@ export class Sessions {
       return this.observe(() => control.view(), !control.busy)
     })
     handle(chatApi.choose, (s) => this.require(s).control.choose(s.model, s.thinking))
-    handle(chatApi.send, (s) => this.submit(s))
+    handle(chatApi.send, (s) => this.submit(s, (owner) => owner.send(s), s.kind !== "prompt"))
+    handle(chatApi.implement, (s) => this.submit(s, (owner) => owner.implement(s)))
+    handle(chatApi.answer, async (s) => {
+      await this.require(s).control.answer(s.runId, s.id, s.value)
+      return null
+    })
+    handle(chatApi.forget, (s) => {
+      this.require(s).control.forget()
+      return null
+    })
+    handle(chatApi.editPlan, (s) => {
+      this.require(s).control.editPlan(s.revision, s.proposal)
+      return null
+    })
+    handle(chatApi.review, (s) => this.require(s).control.review(s.revision))
+    handle(chatApi.cancelReview, (s) => {
+      this.require(s).control.cancelReview(s.id)
+      return null
+    })
+    handle(sessionApi.tools, (s) => this.change(() => this.switchTools(s, s.mode ?? undefined)))
     handle(chatApi.remove, (s) => this.require(s).control.remove(s.runId, s.id))
     handle(chatApi.stop, (s) => this.require(s).control.stop(s.runId))
     handle(chatApi.resolve, (s) => {
@@ -530,13 +804,10 @@ export class Sessions {
       return null
     })
     handle(sessionApi.list, ({ projectId, folder, query }) =>
-      this.index
-        .list(projectId, folder, query)
-        .map((s) =>
-          this.openSessions.get(s.sessionId)?.control.running
-            ? { ...s, state: "running" as const }
-            : s,
-        ),
+      this.index.list(projectId, folder, query).map((s) => {
+        const owner = this.openSessions.get(s.sessionId)?.control
+        return owner?.running ? { ...s, state: owner.status } : s
+      }),
     )
     handle(sessionApi.create, (w) => this.change(() => this.open(w)))
     handle(sessionApi.open, (s) => this.change(() => this.open(s, s)))
@@ -630,7 +901,19 @@ export class Sessions {
   private exited(rpc: Rpc) {
     const link = Array.from(this.openSessions.values()).find((s) => s.rpc === rpc)
     if (!link) return
-    link.control.disconnect()
+    const closing = link.control.disconnect()
+    if (closing) {
+      void closing.then(
+        () => this.detached(link),
+        () => {
+          if (!this.win.isDestroyed())
+            this.win.webContents.send("session:disconnected", link.control.key)
+        },
+      )
+    } else this.detached(link)
+  }
+  private detached(link: Active) {
+    if (this.openSessions.get(link.sessionId)?.rpc !== link.rpc) return
     this.openSessions.delete(link.sessionId)
     if (this.current === link) {
       this.recovery.clear()
@@ -660,11 +943,16 @@ export class Sessions {
     )
       throw new DesktopError("conflict")
     if (!("control" in link && link.control instanceof Chat && link.control.running))
-      await checkRestricted(link.rpc)
+      await checkRestricted(link.rpc, false, link.client.toolMode)
     await link.source.verify(saved)
   }
 
-  private async connect(w: Location, s?: Scope, restore?: Edit): Promise<Connection> {
+  private async connect(
+    w: Location,
+    s?: Scope,
+    restore?: Edit,
+    activation?: Activation,
+  ): Promise<Connection> {
     const saved = s && this.saved(s, restore)
     const workspace = this.trees.require(w.projectId, w.workspaceId)
     const cached = s && this.openSessions.get(s.sessionId)
@@ -678,30 +966,57 @@ export class Sessions {
         throw error
       }
     }
+    const toolMode = activation ? activation.mode : s ? this.requests.tools(s) : undefined
     const seed = randomUUID()
     const { mode } = this.projects.require(w.projectId)
-    let receive: ((frame: Frame) => void) | undefined
+    const channel = new ToolChannel()
+    let current: Chat | undefined
     const transport = await this.runtime.startSession(
       workspace.displayPath,
       mode,
       seed,
       (rpc) => this.exited(rpc),
-      (frame) => receive?.(frame),
+      (frame) => {
+        if (toolMode) channel.accept(frame, !!current?.listening)
+        current?.event(frame)
+      },
+      toolMode,
     )
     const { rpc, agent } = transport
+    channel.attach(rpc)
     try {
-      await checkRestricted(rpc)
+      const initial = toolMode ? "ask" : undefined
+      await checkRestricted(rpc, false, initial)
       this.trees.require(w.projectId, w.workspaceId)
       const source = new SessionSource(rpc, workspace.displayPath, seed, agent)
       const original = await source.open(saved)
+      if (toolMode) {
+        const check = () => {
+          this.trees.require(w.projectId, w.workspaceId)
+          if (
+            !transport.chat ||
+            this.closing ||
+            this.blocked.has(w.projectId) ||
+            this.projects.require(w.projectId).mode !== mode ||
+            !s ||
+            this.requests.tools(s) !== (activation ? activation.prior : toolMode)
+          )
+            throw new DesktopError("stale")
+          transport.chat.check()
+        }
+        await checkRestricted(rpc, false, "ask")
+        await new Registry(rpc).select(toolMode, check)
+      }
       const link = {
         ...transport,
+        client: { request: rpc.request.bind(rpc), toolMode },
         source,
         workspace,
         original,
         mode,
-        listen: (handler: (frame: Frame) => void) => {
-          receive = handler
+        channel,
+        listen(control: Chat) {
+          current = control
         },
       }
       await this.check(link, original)
@@ -712,10 +1027,15 @@ export class Sessions {
     }
   }
 
-  private async open(w: Location, s?: Scope, restore?: Edit): Promise<Snapshot> {
+  private async open(
+    w: Location,
+    s?: Scope,
+    restore?: Edit,
+    activation?: Activation,
+  ): Promise<Snapshot> {
     if (this.closing || this.blocked.has(w.projectId)) throw new DesktopError("busy")
     const existing = s && this.openSessions.get(s.sessionId)
-    const link = await this.connect(w, s, restore)
+    const link = await this.connect(w, s, restore, activation)
     try {
       const page = existing?.control.running ? existing.page : await history(link.rpc)
       // 새 작업 화면에서는 current가 비어도 이전 원본에 대한 점유는 남아 있다.
@@ -748,11 +1068,20 @@ export class Sessions {
             .filter((x) => x.sessionId === session.sessionId)
             .map((x) => x.runId),
         )
+      if (activation) {
+        if (existing || activation.prior !== this.requests.tools(key))
+          throw new DesktopError("stale")
+        this.requests.setToolMode(key, activation.mode)
+      }
+      this.files.reset()
       this.current = { ...link, ...key, control, page, cursor: page.nextCursor }
       this.openSessions.set(key.sessionId, this.current)
       this.editor = key
       return {
-        session: { ...session, state: existing?.control.running ? "running" : session.state },
+        session: {
+          ...session,
+          state: existing?.control.running ? existing.control.status : session.state,
+        },
         workspace: link.workspace,
         generation: key.generation,
         model,

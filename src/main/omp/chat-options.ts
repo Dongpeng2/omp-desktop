@@ -2,6 +2,7 @@ import { z } from "zod"
 import { catalogSchema } from "../../shared/catalog"
 import type { ModelChoice, Options } from "../../shared/chat"
 import { draft } from "../../shared/session"
+import { matchesTools, type ToolMode } from "../tools/registry"
 import { readModels } from "./catalog"
 import { type Rpc, RpcError } from "./rpc"
 
@@ -15,7 +16,7 @@ const state = z.object({
   thinkingLevel: level.optional(),
   configuredThinkingLevel: selector.optional(),
   thinkingLevels: z.array(selector).max(64),
-  dumpTools: z.tuple([]),
+  dumpTools: z.unknown(),
   goal: z.null(),
   autoCompactionEnabled: z.literal(false),
   interruptMode: z.enum(["wait", "immediate"]),
@@ -33,14 +34,19 @@ const state = z.object({
   }),
 })
 type State = z.infer<typeof state>
+type ChatRpc = Pick<Rpc, "request"> & { readonly toolMode?: ToolMode }
 
 function same(a: ModelChoice, b?: ModelChoice) {
   return a.provider === b?.provider && a.id === b.id
 }
 
-async function readState(rpc: Rpc, preparing = false) {
+async function readState(rpc: ChatRpc, preparing = false) {
   const result = state.safeParse(await rpc.request("get_state"))
-  if (!result.success || (!preparing && result.data.interruptMode !== "wait"))
+  if (
+    !result.success ||
+    !matchesTools(result.data.dumpTools, rpc.toolMode) ||
+    (!preparing && result.data.interruptMode !== "wait")
+  )
     throw new RpcError("unsupported")
   const s = result.data
   const { steering, followUp, liveSteered } = s.queuedMessages
@@ -60,7 +66,7 @@ function idle(s: State) {
   return s
 }
 
-export async function prepareChat(rpc: Rpc): Promise<void> {
+export async function prepareChat(rpc: ChatRpc): Promise<void> {
   idle(await readState(rpc, true))
   await rpc.request("set_interrupt_mode", { mode: "wait" })
   idle(await readState(rpc))
@@ -80,7 +86,7 @@ function fixed(s: State) {
 }
 
 async function describe(
-  rpc: Rpc,
+  rpc: ChatRpc,
   models: Options["models"],
   confirmed?: ModelChoice,
   selected?: State,
@@ -108,12 +114,12 @@ async function describe(
   }
 }
 
-export async function options(rpc: Rpc, confirmed?: ModelChoice): Promise<Options> {
+export async function options(rpc: ChatRpc, confirmed?: ModelChoice): Promise<Options> {
   const models = await readModels(rpc)
   return describe(rpc, models, confirmed)
 }
 
-async function switchModel(rpc: Rpc, target: z.infer<typeof model>) {
+async function switchModel(rpc: ChatRpc, target: z.infer<typeof model>) {
   const result = model.safeParse(
     await rpc.request("set_model", { provider: target.provider, modelId: target.id }),
   )
@@ -135,7 +141,7 @@ function matches(s: State, before: State) {
   )
 }
 
-async function restore(rpc: Rpc, before: State) {
+async function restore(rpc: ChatRpc, before: State) {
   let s = idle(await readState(rpc))
   if (!same(s.model, before.model)) s = await switchModel(rpc, before.model)
   if (!matches(s, before) && before.configuredThinkingLevel !== undefined) {
@@ -146,7 +152,7 @@ async function restore(rpc: Rpc, before: State) {
 }
 
 export async function chooseModel(
-  rpc: Rpc,
+  rpc: ChatRpc,
   choice: ModelChoice,
   thinking?: string,
 ): Promise<Options> {
@@ -187,7 +193,7 @@ export async function chooseModel(
 }
 
 export async function checkChat(
-  rpc: Rpc,
+  rpc: ChatRpc,
   expected: ModelChoice,
   thinking: string | undefined,
   streaming: boolean,

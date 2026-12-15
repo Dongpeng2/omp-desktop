@@ -125,6 +125,12 @@
   gap: 6px 16px;
   padding-block: 8px;
 }
+.setting-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
+}
 .setting-row select,
 .shortcut-field {
   width: min(100%, 180px);

@@ -22,10 +22,14 @@ function confirmationSession() {
 }
 
 export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: AbortSignal) {
+  const draft = data.draftReview || data.draftDiscard
+  if ((draft && data.login) || (data.draftReview && data.draftDiscard))
+    return Promise.resolve(false)
+  const preview = data.draftReview?.text !== undefined
   const origin = owner.webContents.mainFrame
   const bounds = owner.getBounds()
   const area = screen.getDisplayMatching(bounds).workArea
-  const width = Math.min(520, area.width)
+  const width = Math.min(preview ? 760 : 520, area.width)
   const maximum = Math.min(600, area.height)
   const panel = new BrowserWindow({
     parent: owner,
@@ -35,7 +39,8 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
     modal: true,
     frame: false,
     show: false,
-    resizable: false,
+    resizable: !!data.draftReview,
+    ...(preview && { minWidth: Math.min(640, area.width), minHeight: Math.min(440, area.height) }),
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -104,7 +109,7 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
     }
     signal.addEventListener("abort", cancel, { once: true })
     panel.on("focus", focus)
-    panel.on("blur", disarm)
+    panel.on("blur", draft ? cancel : disarm)
     panel.on("hide", cancel)
     panel.on("closed", cancel)
     contents.on("render-process-gone", cancel)
@@ -138,7 +143,7 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
       )
         return cancel()
       if (action === "ready" && phase === "sent" && Number.isSafeInteger(value) && value > 0) {
-        const height = Math.min(value, maximum)
+        const height = preview ? maximum : Math.min(value, maximum)
         const x = Math.max(
           area.x,
           Math.min(area.x + area.width - width, Math.round(bounds.x + (bounds.width - width) / 2)),

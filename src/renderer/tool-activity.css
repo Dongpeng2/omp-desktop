@@ -1,0 +1,84 @@
+button.call-summary {
+  position: relative;
+  width: 100%;
+  padding-inline: 6px 26px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.call-summary > svg {
+  position: absolute;
+  inset-inline-end: 4px;
+}
+.call-summary bdi {
+  flex: 1 1 40px;
+}
+.todo-phase [data-state="in_progress"],
+.call-summary [data-state="running"],
+.call-summary [data-state="waiting"] {
+  color: var(--accent);
+}
+.call-problem,
+.call-summary [data-state="failed"] {
+  color: var(--error);
+}
+.call-summary [data-state="unverified"] {
+  color: var(--warning);
+}
+.activity-dialog[open] {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+}
+.activity-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 12px 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.activity-scroll {
+  overflow: auto;
+  padding: 12px 20px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.activity-scroll .call-summary[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.activity-scroll .call-summary {
+  min-height: 36px;
+}
+.todo-phase + .todo-phase {
+  margin-top: 20px;
+}
+.todo-phase li {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding-block: 8px;
+}
+.activity-scroll li + li {
+  border-top: 1px solid var(--line);
+}
+.todo-phase bdi {
+  white-space: pre-wrap;
+}
+.call-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding-block: 8px 16px;
+}
+.call-details pre {
+  margin-top: 4px;
+  font: 14px / 1.5 var(--mono);
+  tab-size: 4;
+  overflow: auto;
+  max-height: clamp(96px, 28dvh, 300px);
+  background: var(--input);
+  border-radius: var(--row-radius);
+  padding: 8px 12px;
+}

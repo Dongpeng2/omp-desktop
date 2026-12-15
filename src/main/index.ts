@@ -2,20 +2,25 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from "electron"
 import { chatApi } from "../shared/chat"
+import { filesApi } from "../shared/files"
 import { appApi, type QuitBlocked } from "../shared/ipc"
+import { runtimeApi } from "../shared/runtime-api"
 import { sessionApi } from "../shared/session"
+import { terminalApi } from "../shared/terminal"
 import { usageApi } from "../shared/usage"
 import { background } from "./background"
 import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
 import { bindDialogs, korean } from "./dialogs"
 import { bindWindow, DesktopError } from "./ipc"
+import { delivery } from "./notifications/delivery"
 import { Preferences } from "./preferences"
 import { bindProjects } from "./project-actions"
 import { Projects } from "./projects"
 import { bindReports } from "./report"
 import { Runtime } from "./runtime"
 import { Sessions } from "./sessions"
+import { Terminals } from "./terminal/terminals"
 import { transfer } from "./transfer"
 import { bindUpdates } from "./updates"
 import { launch } from "./updates/launch"
@@ -94,6 +99,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       win.webContents.mainFrame.url !== url ||
       pending !== 1 ||
       runtime.active ||
+      terminals?.active ||
       closing ||
       win.getChildWindows().length
     )
@@ -169,6 +175,13 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         (checking && channel !== appApi.snapshot.channel)
       )
         throw new DesktopError("busy")
+      if (
+        ((channel === filesApi.read.channel || channel === filesApi.review.channel) &&
+          (runtime.active || closing || win.getChildWindows().length > 0)) ||
+        (channel === runtimeApi.install.channel && terminals?.locked) ||
+        (channel === terminalApi.open.channel && (runtime.active || closing))
+      )
+        throw new DesktopError("busy")
       const read =
         channel === usageApi.live.channel ||
         channel === usageApi.report.channel ||
@@ -195,27 +208,91 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   )
   const runtime = new Runtime(win, db, shared, ko, updates.omp)
   const projects = db ? new Projects(db) : undefined
+  const terminals = db && projects ? new Terminals(win, db, projects, ko) : undefined
+  terminals?.bind(handle)
   const sessions =
     db && projects ? new Sessions(win, db, projects, runtime, ko, userData) : undefined
   runtime.bind(handle, sessions)
   sessions?.bind(handle)
-  bindProjects(handle, win, db, projects, runtime, ko, sessions)
+  bindProjects(handle, win, db, projects, runtime, ko, sessions, terminals)
   bindReports(handle, win, diagnostics, runtime, ko)
   win.once("closed", () => db?.close())
+  let refreshNotifications: (() => void) | undefined
   handle(appApi.snapshot, () => preferences.current)
   handle(appApi.settingsTransfer, async ({ action, revision }) => {
     const result = await transfer(win, preferences, action, revision)
-    if (result.applied) updateFrame()
+    if (result.applied) {
+      updateFrame()
+      refreshNotifications?.()
+    }
     return result
   })
   handle(appApi.preferences, ({ revision, patch }) => {
     const code = preferences.update(revision, patch)
     if (code) throw new DesktopError(code)
     if (patch.theme) updateFrame()
+    if (patch.locale || patch.notifications) refreshNotifications?.()
     return preferences.current
   })
   if (!checking) {
-    const tray = background(win, ko, boot?.mainWindow)
+    const tray = background(
+      win,
+      ko,
+      boot?.mainWindow,
+      sessions
+        ? (id) => {
+            if (
+              approved ||
+              closing ||
+              reserved ||
+              freezing ||
+              win.webContents.isDestroyed() ||
+              win.webContents.mainFrame.url !== url
+            )
+              return
+            win.webContents.send("notifications:open-inbox", id)
+          }
+        : undefined,
+      sessions ? boot?.notificationRoute : undefined,
+    )
+    if (sessions) {
+      tray.count(sessions.unread)
+      sessions.onNotifications = (count, id, owner) => {
+        tray.count(count)
+        if (!tray.notices) return
+        if (!owner) {
+          tray.notices.clear(id)
+          return
+        }
+        const { settings, readOnly } = preferences.current
+        if (
+          readOnly ||
+          !settings.notifications.desktop ||
+          approved ||
+          closing ||
+          reserved ||
+          freezing ||
+          win.webContents.mainFrame.url !== url
+        )
+          return
+        if (win.getChildWindows().some((child) => child.isModal() && child.isVisible())) return
+        try {
+          const item = sessions.notificationSource(id, owner)
+          if (!item) return
+          const foreground =
+            item.selected && win.isVisible() && win.isFocused() && !win.isMinimized()
+          const options = delivery(item, settings.notifications, foreground, ko())
+          if (options) tray.notices.show(id, options)
+        } catch {
+          // OS restrictions must not change the committed request or its read receipt.
+          diagnostics.record("io", "chat")
+        }
+      }
+      refreshNotifications = () => {
+        tray.count(sessions.unread)
+        if (!preferences.current.settings.notifications.desktop) tray.notices?.clear()
+      }
+    }
     function warn(reason: QuitBlocked) {
       if (
         win.isDestroyed() ||
@@ -272,7 +349,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         )
           throw new DesktopError("busy")
         resume = await runtime.exclusive(async () => {
-          if (sessions) return sessions.beforeClose()
+          if (sessions) return sessions.beforeClose(terminals && (() => terminals.shutdown()))
           await runtime.release()
         })
         if (runtime.pids.length || pending) throw new DesktopError("busy")
@@ -310,6 +387,7 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
         !reserved &&
         !pending &&
         !sessions?.needsFlush &&
+        !terminals?.active &&
         !runtime.active &&
         !runtime.pids.length
       )

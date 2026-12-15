@@ -25,6 +25,23 @@ function SettingsView() {
   )
 }
 
+test("R07-AC3 Windows 알림이 꺼져 있을 때는 소리를 내지 않고 다시 켤 때 이전 선택을 유지한다", async () => {
+  const user = userEvent.setup()
+  render(<SettingsView />)
+  const desktop = screen.getByRole("checkbox", { name: "데스크톱 알림" }) as HTMLInputElement
+  const sound = screen.getByRole("checkbox", { name: "알림 소리" }) as HTMLInputElement
+  expect(desktop.checked).toBe(true)
+  expect(sound.checked).toBe(false)
+  await user.click(sound)
+  await user.click(desktop)
+  expect(sound.disabled).toBe(true)
+  await user.click(desktop)
+  expect(sound.disabled).toBe(false)
+  expect(sound.checked).toBe(true)
+  await user.selectOptions(screen.getByRole("combobox", { name: "언어" }), "en")
+  expect(screen.getByRole("checkbox", { name: "Notification sound", checked: true })).toBeTruthy()
+})
+
 test("R01-AC3 자동 언어에서 영어와 한국어를 직접 선택할 수 있다", async () => {
   const user = userEvent.setup()
   render(<SettingsView />)
@@ -50,6 +67,10 @@ test("R01-AC6 Tab으로 팔레트 단축키를 찾아 물리 키 조합으로 �
   render(<SettingsView />)
   await user.tab()
   await user.tab()
+  await user.tab()
+  expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: "데스크톱 알림" }))
+  await user.tab()
+  expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: "알림 소리" }))
   await user.tab()
   const palette = screen.getByRole("textbox", { name: "명령 팔레트", description: /Ctrl/ })
   expect(document.activeElement).toBe(palette)

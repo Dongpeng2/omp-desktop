@@ -11,14 +11,18 @@ import {
   SquarePen,
   SquareTerminal,
 } from "lucide-react"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import type { FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode, QuitBlocked } from "../shared/ipc"
+import type { NoticeDisplay } from "../shared/notifications"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import type { UpdateSnapshot } from "../shared/updates"
 import { Catalog } from "./Catalog"
 import { CheckpointPanel } from "./CheckpointPanel"
+import { FileBrowser } from "./FileBrowser"
+import { InboxButton, InboxDialog, useInbox } from "./Inbox"
 import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
@@ -33,18 +37,10 @@ import { Updates } from "./Updates"
 import { type Meter, UsageDialog, UsageStatus } from "./Usage"
 import { useSessions } from "./useSessions"
 
-function runtimeLabel({ state, current }: RuntimeStatus, ko: boolean) {
-  if (!current) {
-    if (state === "checking") return ko ? "OMP 확인 중" : "Checking OMP"
-    return ko ? "OMP 연결 안 됨" : "OMP disconnected"
-  }
-  if (state !== "management") return `${ko ? "OMP 연결됨" : "OMP connected"} · v${current.version}`
-
-  const noModels = current.management === "noModels"
-  return ko
-    ? `OMP v${current.version} 설치됨 · 대화 불가: ${noModels ? "모델 없음" : "연결 시작 실패"}`
-    : `OMP v${current.version} installed · Chat unavailable: ${noModels ? "no models" : "startup failed"}`
-}
+const TerminalDeck = lazy(() => import("./TerminalDeck"))
+const FileEditor = lazy(() =>
+  import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })),
+)
 
 function QuitNotice({ ko }: { ko: boolean }) {
   const [reason, set] = useState<QuitBlocked>()
@@ -96,21 +92,53 @@ export function Workspace({
   onChange: (patch: Partial<Settings>) => void
 }) {
   const { layout, shortcuts } = settings
-  const [modal, setModal] = useState<"palette" | "usage" | SettingsPage | null>(null)
+  const [modal, setModal] = useState<"inbox" | "palette" | "usage" | SettingsPage | null>(null)
   const flush = useRef<(() => Promise<unknown>) | null>(null)
   const projectState = useProjects(ko, flush)
   const { current, selection } = projectState
   const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
-  const connected =
-    view && sessions.connected && !sessions.pending
-      ? {
-          projectId: view.session.projectId,
-          workspaceId: view.session.workspaceId,
-          sessionId: view.session.sessionId,
-          generation: view.generation,
-        }
-      : undefined
+  const [editingFile, setDocument] = useState<{ target: FileTarget; entry: FileEntry }>()
+  const [epoch, setEpoch] = useState(0)
+  const target = current?.trusted
+    ? {
+        projectId: current.projectId,
+        workspaceId: view?.workspace.workspaceId ?? current.workspaceId,
+      }
+    : undefined
+  const inbox = useInbox(!selection.storageReadOnly)
+  const [display, setDisplay] = useState<NoticeDisplay>()
+  const [lookupError, setLookupError] = useState<ErrorCode>()
+  const openInbox = () => {
+    inbox.go("start")
+    if (!inbox.cursor) inbox.refresh()
+    setDisplay(undefined)
+    setLookupError(undefined)
+    setModal("inbox")
+  }
+  async function followNotice(id: string) {
+    setLookupError(undefined)
+    const code = await sessions.follow(id, (target) => {
+      setDisplay(target)
+      if (target.status === "request") setModal(null)
+    })
+    if (code) setLookupError(code)
+  }
+  const activate = useEffectEvent((id: string | null) => {
+    if (
+      modal ||
+      editingFile ||
+      sessions.pending ||
+      selection.storageReadOnly ||
+      document.hidden ||
+      !document.hasFocus() ||
+      document.querySelector("dialog[open]")
+    )
+      return
+    openInbox()
+    if (id) void followNotice(id)
+  })
+  useEffect(() => window.desktop.notifications.onOpen((id) => activate(id)), [])
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
@@ -182,6 +210,7 @@ export function Workspace({
   const [transfer, setTransfer] = useState<Awaited<ReturnType<typeof onTransfer>> | "pending">()
   const close = () => {
     setModal(null)
+    setDisplay(undefined)
     setNotice(undefined)
     setTransfer(undefined)
   }
@@ -202,7 +231,12 @@ export function Workspace({
     terminal: () => changeLayout({ terminal: !layout.terminal }),
   }
   const keydown = useEffectEvent((event: KeyboardEvent) => {
-    if (modal) return
+    if (
+      modal ||
+      editingFile ||
+      (event.target instanceof Element && event.target.closest("dialog[open]"))
+    )
+      return
     const chord = binding(event)
     if (!chord) return
     const id = (Object.keys(shortcuts) as Action[]).find((key) => shortcuts[key] === chord)
@@ -234,7 +268,7 @@ export function Workspace({
       id: "files",
       name: ko ? "파일" : "Files",
       icon: FileStack,
-      hint: ko ? "파일 목록을 아직 불러오지 않았습니다." : "Files haven’t been loaded.",
+      hint: ko ? "폴더를 신뢰한 후 파일을 열 수 있습니다." : "Trust this folder to open files.",
     },
     {
       id: "agents",
@@ -259,6 +293,14 @@ export function Workspace({
     >
       <Icon />
     </button>
+  )
+  const inboxButton = !selection.storageReadOnly && (
+    <InboxButton
+      ko={ko}
+      count={inbox.page?.unread ?? 0}
+      compact={!layout.left}
+      onClick={openInbox}
+    />
   )
   const left = (
     <nav className="sidebar" aria-label={projects}>
@@ -304,12 +346,8 @@ export function Workspace({
           </>
         )}
       </div>
-      <button
-        type="button"
-        className="sidebar-settings"
-        aria-label={names.settings}
-        onClick={actions.settings}
-      >
+      {inboxButton}
+      <button type="button" aria-label={names.settings} onClick={actions.settings}>
         <Settings2 />
         {names.settings}
         <kbd>{shortcuts.settings}</kbd>
@@ -348,7 +386,15 @@ export function Workspace({
         <Close ko={ko} onClose={actions.tools} />
       </div>
       <div role="tabpanel" id="tool-content" aria-labelledby={active.id} className="tool-content">
-        {active.id === "changes" && current?.trusted ? (
+        {active.id === "files" && target ? (
+          <FileBrowser
+            key={target.workspaceId}
+            ko={ko}
+            target={target}
+            onOpen={(entry) => setDocument({ entry, target })}
+            epoch={epoch}
+          />
+        ) : active.id === "changes" && current?.trusted ? (
           <CheckpointPanel
             ko={ko}
             link={
@@ -379,13 +425,23 @@ export function Workspace({
     </section>
   )
   const terminal = (
-    <section aria-label={names.terminal} className="terminal">
-      <div className="flex items-center justify-between">
-        <h2>{names.terminal}</h2>
-        <Close ko={ko} onClose={actions.terminal} />
-      </div>
-      <p>{needsFolder ?? (ko ? "터미널이 연결되지 않았습니다." : "Terminal not connected.")}</p>
-    </section>
+    <Suspense
+      fallback={
+        <section aria-label={names.terminal} className="terminal">
+          <h2>{names.terminal}</h2>
+          <p>{needsFolder ?? (ko ? "셸 확인 중…" : "Checking shells…")}</p>
+        </section>
+      }
+    >
+      <TerminalDeck
+        ko={ko}
+        projects={selection.projects}
+        visible={layout.terminal}
+        suspended={modal !== null || !!editingFile}
+        onHide={actions.terminal}
+        target={target}
+      />
+    </Suspense>
   )
   return (
     <>
@@ -404,6 +460,7 @@ export function Workspace({
             </>
           )}
         </div>
+        {!layout.left && inboxButton}
         {toggle("terminal", layout.terminal, SquareTerminal)}
         {toggle("tools", layout.right, PanelRight)}
       </header>
@@ -440,9 +497,17 @@ export function Workspace({
               ko={ko}
               active={view}
               connected={sessions.connected}
+              focusNotice={
+                display?.status === "request" && display.generation === view.generation
+                  ? display
+                  : undefined
+              }
+              inboxOpen={modal === "inbox"}
+              clearNotice={() => setDisplay(undefined)}
               onMeter={setMeter}
               mode={current?.mode ?? "always-ask"}
               onPermission={projectState.permission}
+              onTools={sessions.tools}
               flush={flush}
             />
           ) : (
@@ -546,6 +611,30 @@ export function Workspace({
         )}
         {view && <UsageStatus ko={ko} value={shown} open={() => setModal("usage")} />}
       </footer>
+      {editingFile && (
+        <Suspense fallback={<p role="status">{ko ? "파일을 여는 중…" : "Opening file…"}</p>}>
+          <FileEditor
+            ko={ko}
+            {...editingFile}
+            onClose={() => {
+              setDocument(undefined)
+              setEpoch((value) => value + 1)
+            }}
+          />
+        </Suspense>
+      )}
+      {modal === "inbox" && (
+        <InboxDialog
+          ko={ko}
+          inbox={inbox}
+          show={display}
+          onClose={close}
+          onBack={() => setDisplay(undefined)}
+          open={followNotice}
+          pending={sessions.pending}
+          problem={lookupError}
+        />
+      )}
       {modal === "usage" && view && (
         <UsageDialog
           key={view.generation}
@@ -583,12 +672,15 @@ export function Workspace({
             })),
             { title: setup, run: () => setModal("runtime") },
             { title: catalog, run: () => setModal("catalog") },
+            ...(!selection.storageReadOnly
+              ? [{ title: ko ? "알림함" : "Notifications", run: openInbox }]
+              : []),
             ...(view ? [{ title: ko ? "사용량" : "Usage", run: () => setModal("usage") }] : []),
             { title: diagnostics, run: () => setModal("diagnostics") },
           ]}
         />
       )}
-      {modal && modal !== "palette" && modal !== "usage" && (
+      {modal && modal !== "palette" && modal !== "usage" && modal !== "inbox" && (
         <SettingsDialog
           ko={ko}
           page={modal}
