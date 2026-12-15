@@ -441,6 +441,11 @@ test.each(formats)(
     writeFileSync(join(fan, wanted.slice(2)), deflateSync("blob 4\0fake"))
     const before = inventory(base)
     const { changes, source, open } = await listing(options)
+    const peek = await open("f", "staged")
+    await expect(changes.preview(source, peek.request)).resolves.toMatchObject({
+      result: { text: "head" },
+    })
+    expect(inventory(base)).toEqual(before)
     const packed = await open("f", "staged")
     await expect(changes.plan(source, packed.request)).rejects.toThrow("unsupported")
     const wrong = await open("f", "unstaged")
@@ -830,6 +835,13 @@ test("R09-AC1 커밋 전 빈 인덱스 부재를 확인하며 신뢰가 바뀌�
   writeFileSync(join(cwd, "f"), "untracked")
   const { entries } = await capture(options)
   expect(entries.get("f")?.changes).toEqual({ untracked: true })
+  const { changes, source, open } = await listing(options)
+  const { request } = await open("f", "untracked")
+  await expect(changes.preview(source, request)).resolves.toMatchObject({
+    result: { text: "untracked" },
+  })
+  await expect(changes.preview(source, request)).rejects.toThrow("stale")
+  expect(existsSync(join(cwd, ".git", "index"))).toBe(false)
   let trusted = true
   const pending = capture({
     ...options,

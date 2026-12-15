@@ -153,6 +153,9 @@
   min-height: 24px;
   cursor: pointer;
 }
+.changes-hunk input:focus-visible {
+  outline-offset: 2px;
+}
 .changes-line {
   display: grid;
   grid-template-columns: 5ch 1ch minmax(0, 1fr) auto;

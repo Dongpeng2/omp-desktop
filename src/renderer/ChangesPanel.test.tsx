@@ -258,6 +258,43 @@ test("R09-AC1 중간 줄바꿈만 바뀐 블록과 떨어진 두 번째 블록�
   expect(screen.getByText("last")).toBeTruthy()
 })
 
+test("R09-AC1 선택한 결과를 표시할 수 없으면 원문 비교가 아닌 선택을 줄이도록 안내한다", async () => {
+  const api = setup({ ...clean, files: [mixed] })
+  api.diff.mockResolvedValue(ok(diff))
+  api.preview.mockResolvedValue({
+    requestId: crypto.randomUUID(),
+    ok: false,
+    error: { code: "unsupported", messageKey: "unsupported", retryable: false },
+  })
+  const user = userEvent.setup()
+  render(<ChangesPanel ko link={link} />)
+  await user.click(button("Git 변경"))
+  await user.click(button("미스테이징: src/view.ts"))
+  await user.click(button("스테이징 미리보기 · 파일 전체"))
+  expect(screen.getByRole("alert").textContent).toContain("더 적은 변경 묶음")
+  expect(screen.getByRole("alert").textContent).not.toContain("원문을 비교")
+})
+test.each(["size", "lines"] as const)(
+  "R09-AC1 결과 한도(%s)를 삭제로 보이지 않고 새 비교로 안내한다",
+  async (limit) => {
+    const api = setup({ ...clean, files: [mixed] })
+    api.diff.mockResolvedValue(ok(diff))
+    api.preview.mockResolvedValue(ok({ limit }))
+    const user = userEvent.setup()
+    render(<ChangesPanel ko link={link} />)
+    await user.click(button("Git 변경"))
+    await user.click(button("미스테이징: src/view.ts"))
+    await user.click(button("스테이징 미리보기 · 파일 전체"))
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain(limit === "size" ? "1 MiB" : "50,000줄")
+    expect(alert.textContent).toContain("더 적은 변경 묶음")
+    expect(screen.queryByRole("button", { name: /미리보기/ })).toBeNull()
+    await user.keyboard("{Escape}")
+    await user.click(button("미스테이징: src/view.ts"))
+    expect(api.diff).toHaveBeenCalledTimes(2)
+    expect(api.preview).toHaveBeenCalledTimes(1)
+  },
+)
 test("R09-AC1 선택한 변경만 되돌린 인덱스 결과에서 나머지 스테이징과 파일 목록 포커스를 보존한다", async () => {
   const api = setup({ ...clean, files: [mixed] })
   const first = crypto.randomUUID()

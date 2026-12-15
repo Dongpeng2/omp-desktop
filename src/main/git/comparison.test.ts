@@ -136,6 +136,30 @@ it("R09-AC1 부분 Stage는 선택한 블록과 원래 인덱스의 나머지 �
   })
 })
 
+it("R09-AC1 일부 선택 초과는 재확인 후 별도 분류하며 원본 변경이 우선한다", async () => {
+  const large = "A".repeat(526_000)
+  const tail = "B".repeat(526_000)
+  const before = file(large + "\n=\n")
+  const after = file("=\n" + tail + "\n")
+  function oid({ bytes }: NonNullable<Version>) {
+    return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
+  }
+  const patch = Buffer.from(
+    `diff --git a/a b/b\nindex ${oid(before)}..${oid(after)} 100644\n--- a/a\n+++ b/b\n@@ -1,2 +1,2 @@\n-${large}\n =\n+${tail}\n`,
+  )
+  for (const changed of [false, true]) {
+    const { review, source, request, blocks } = await openReview("unstaged", before, after, patch)
+    if (changed)
+      source.check.mockImplementation(() => {
+        throw new DesktopError("stale")
+      })
+    const selected = { ...request, action: "stage" as const, selection: [block(blocks, 1).id] }
+    if (changed) await expect(review.preview(source, selected)).rejects.toThrow("stale")
+    else await expect(review.preview(source, selected)).resolves.toEqual({ limit: "size" })
+    await expect(review.preview(source, selected)).rejects.toThrow("stale")
+  }
+})
+
 it("R09-AC1 전체 Stage 결과에서 빈 파일 추가와 삭제를 구별한다", async () => {
   const empty = file("")
   const patch = Buffer.alloc(0)

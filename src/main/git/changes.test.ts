@@ -63,6 +63,11 @@ test("R09-AC1 미리보기는 비교와 선택만 받고 인덱스 결과 이외
   const data = { path: "한글.txt", action: "stage", selection: "all", result }
   const envelope = { requestId, ok: true, data }
   expect(response.parse(envelope)).toEqual(envelope)
+  for (const limit of ["size", "lines"]) {
+    const limited = { ...envelope, data: { limit } }
+    expect(response.parse(limited)).toEqual(limited)
+    expect(response.safeParse({ ...envelope, data: { limit, result: null } }).success).toBe(false)
+  }
   for (const change of [
     { location: "internal" },
     { scopeSha256: "proof" },

@@ -143,6 +143,8 @@ type Selection = {
   error?: ErrorCode
   preparing?: boolean
   preview?: GitPreview
+  limit?: "size" | "lines"
+  unsupportedPreview?: boolean
 }
 
 function Repository({
@@ -198,7 +200,13 @@ function Repository({
         action: side === "staged" ? "unstage" : "stage",
         selection,
       })
-      const result = reply.ok ? { diff, preview: reply.data } : { error: reply.error.code }
+      const result = !reply.ok
+        ? reply.error.code === "unsupported"
+          ? { unsupportedPreview: true }
+          : { error: reply.error.code }
+        : "limit" in reply.data
+          ? reply.data
+          : { diff, preview: reply.data }
       setSelected((current) => (current === pending ? { file, side, ...result } : current))
     } catch {
       setSelected((current) =>
@@ -339,6 +347,19 @@ function Repository({
             />
           ) : selected.preparing ? (
             <p role="status">{ko ? "인덱스 결과 확인 중…" : "Checking the index result…"}</p>
+          ) : selected.limit || selected.unsupportedPreview ? (
+            <p role="alert">
+              {selected.limit
+                ? ko
+                  ? `결과가 ${selected.limit === "size" ? "1 MiB" : "50,000줄"} 한도를 넘습니다.`
+                  : `The result exceeds ${selected.limit === "size" ? "1 MiB" : "50,000 lines"}.`
+                : ko
+                  ? "이 선택을 미리 볼 수 없습니다."
+                  : "This selection cannot be previewed."}{" "}
+              {ko
+                ? "파일 목록에서 비교를 다시 열고 더 적은 변경 묶음이나 파일 전체를 선택하세요."
+                : "Reopen the comparison from the file list and select fewer blocks or the whole file."}
+            </p>
           ) : selected.error ? (
             <Problem ko={ko} code={selected.error} file />
           ) : (

@@ -71,6 +71,10 @@ test("R09-AC1 Git 변경에서 같은 파일의 두 범위를 구분하고 실�
       const block = panel.getByRole("checkbox", { name: /변경 묶음 선택.*-1,1/ })
       await block.press("Space")
       await expect(block).toBeChecked()
+      await expect(block).toBeFocused()
+      expect(
+        await block.evaluate((el) => Number.parseFloat(getComputedStyle(el).outlineOffset)),
+      ).toBeGreaterThan(0)
       const operation = undo ? "스테이징 해제" : "스테이징"
       const review = button(page, operation + " 미리보기 · 2개 중 1개")
       await expect(review).toBeVisible()
@@ -103,6 +107,27 @@ test("R09-AC1 Git 변경에서 같은 파일의 두 범위를 구분하고 실�
     const changes = page.getByRole("tabpanel", { name: "Changes" })
     const gitView = button(page, "Git changes")
     if ((await gitView.getAttribute("aria-pressed")) === "false") await gitView.click()
+    const mixed = button(page, "Unstaged: 두 변경.txt")
+    await mixed.click()
+    const selected = changes.getByRole("checkbox").first()
+    await selected.press("Space")
+    await expect(selected).toBeChecked()
+    await expect(selected).toBeFocused()
+    await page.screenshot({ path: info.outputPath("dark-selection.png") })
+    await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+    expect(
+      await page.evaluate(
+        () => matchMedia("(forced-colors: active) and (prefers-reduced-motion: reduce)").matches,
+      ),
+    ).toBe(true)
+    await page.screenshot({ path: info.outputPath("contrast-selection.png") })
+    await changes.getByRole("button", { name: /^Preview Stage/ }).press("Enter")
+    await expect(changes.getByRole("heading", { name: "Index after Stage" })).toBeFocused()
+    await expect(changes).toContainText("첫 수정")
+    await page.screenshot({ path: info.outputPath("contrast-preview.png") })
+    await page.keyboard.press("Escape")
+    await expect(mixed).toBeFocused()
+    await page.emulateMedia({ forcedColors: null, reducedMotion: null })
     await button(page, "Untracked: 도움말.md").click()
     await expect(changes).toContainText("새 안내")
     await expect(button(page, "Back to files")).toBeInViewport()
@@ -131,6 +156,46 @@ test("R09-AC1 Git 변경에서 같은 파일의 두 범위를 구분하고 실�
     expect(await readFile(file, "utf8")).toBe("새 첫 문장\n선택한 본문\n")
     expect(await readFile(multi, "utf8")).toBe(onDisk)
     expect(await readFile(index)).toEqual(before)
+  } finally {
+    await app.close()
+    await rm(work, { recursive: true, force: true, maxRetries: 5 })
+  }
+})
+
+test("R09-AC1 첫 커밋 전에도 디스크와 인덱스 부재를 보존하며 결과를 본다", async ({
+  launch,
+}, info) => {
+  const app = await launch("ko", {}, 1)
+  const work = await mkdtemp(join(await realpath(tmpdir()), "desk-git-new-"))
+  try {
+    const { executable, args, options } = gitCommand(work)
+    execFileSync(executable, [...args, "init", "--template=", "-q", "-b", "main"], options)
+    const name = "자세한 프로젝트 시작 안내와 첫 번째 변경 사항.txt"
+    const body = "첫 커밋 전의 파일\n"
+    await writeFile(join(work, name), body)
+    const index = join(work, ".git", "index")
+    await expect(readFile(index)).rejects.toMatchObject({ code: "ENOENT" })
+    const page = await app.firstWindow()
+    await chooseFolder(app, work)
+    await button(page, "폴더 추가").click()
+    await answer(await prompt(app, "이 폴더를 신뢰할까요?"), "폴더 신뢰")
+    await expect(button(page, "신뢰 철회")).toBeVisible()
+    const toggle = button(page, "오른쪽 패널")
+    if ((await toggle.getAttribute("aria-pressed")) === "false") await toggle.click()
+    await page.getByRole("tab", { name: "변경 사항" }).click()
+    const panel = page.getByRole("tabpanel", { name: "변경 사항" })
+    await expect(panel).toContainText("작업 위치 복구")
+    await button(page, "Git 변경").click()
+    await button(page, "미추적: " + name).click()
+    await expect(panel).toContainText(body.trim())
+    await page.screenshot({ path: info.outputPath("no-index-file.png") })
+    await button(page, "스테이징 미리보기 · 파일 전체").press("Enter")
+    await expect(panel.getByRole("heading", { name: "스테이징 후 인덱스" })).toBeFocused()
+    await expect(panel).toContainText(body.trim())
+    await expect(panel).toContainText("변경 사항을 적용하지 않았습니다")
+    await page.screenshot({ path: info.outputPath("no-index-result.png") })
+    expect(await readFile(join(work, name), "utf8")).toBe(body)
+    await expect(readFile(index)).rejects.toMatchObject({ code: "ENOENT" })
   } finally {
     await app.close()
     await rm(work, { recursive: true, force: true, maxRetries: 5 })
