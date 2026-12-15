@@ -299,8 +299,8 @@ export function RuntimeSetup({
     management:
       current?.management === "noModels"
         ? ko
-          ? "관리 전용 · 기본 모델을 확인할 수 없습니다."
-          : "Management only. No available model."
+          ? "관리 전용 · 사용할 수 있는 모델 후보가 없습니다."
+          : "Management only. No models are available."
         : ko
           ? "관리 전용 · 기본 연결을 시작하지 못했습니다."
           : "Management only. Normal startup failed.",
