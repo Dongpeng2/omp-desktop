@@ -435,15 +435,23 @@ test("R08-AC4·5 150% Git Bash가 좁은 패널에서 커서와 전체 명령을
   const command = "echo this-key-sequence-starts-at-column-one > typed.txt"
   const cursor = live.locator(".xterm-rows .xterm-cursor")
   await expect(cursor).toBeVisible()
-  const fits = await cursor.evaluate((caret, count) => {
-    const grid = caret.closest(".xterm-screen")?.getBoundingClientRect()
-    const pane = caret.closest("[role=tabpanel]")
-    const cell = caret.getBoundingClientRect()
-    if (!grid || !pane || !cell.width) return false
-    const end = cell.left - grid.left + (count + 1) * cell.width
-    return end < grid.width && end > pane.clientWidth
-  }, command.length)
-  expect(fits).toBe(true)
+  await expect
+    .poll(() =>
+      cursor.evaluate((caret, count) => {
+        const grid = caret.closest(".xterm-screen")?.getBoundingClientRect()
+        const pane = caret.closest("[role=tabpanel]")
+        const cell = caret.getBoundingClientRect()
+        if (!grid || !pane || !cell.width) return null
+        const end = cell.left - grid.left + (count + 1) * cell.width
+        return {
+          compact: window.innerWidth <= 640 && pane.clientWidth > 0,
+          scrollable: pane.scrollWidth > pane.clientWidth,
+          oneLine: end < grid.width,
+          crossesViewport: end > pane.clientWidth,
+        }
+      }, command.length),
+    )
+    .toEqual({ compact: true, scrollable: true, oneLine: true, crossesViewport: true })
   await page.keyboard.type(command)
   await expect.poll(() => live.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
   await expect

@@ -1,8 +1,138 @@
-import { readFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { button, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
 
+test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분리하고 실제 설정과 입력을 보존한다", async ({
+  launch,
+  workspace,
+  agent,
+  ompEnv,
+  chat,
+}, info) => {
+  test.setTimeout(86000)
+  const source = join(agent, "config.yml")
+  const secret = "custom-private-sentinel"
+  const project = join(workspace, ".omp", "config.yml")
+  const global = JSON.stringify({
+    mcp: { shared: false },
+    modelRoles: {
+      default: "vllm/alpha",
+      smol: "vllm/gamma:low",
+      slow: "vllm/alpha",
+      advisor: "vllm/absent",
+      [secret]: "vllm/alpha",
+    },
+  })
+  const local = JSON.stringify({
+    modelRoles: { slow: "vllm/gamma", plan: "vllm/gamma:low", advisor: "vllm/alpha:low" },
+  })
+  await mkdir(join(workspace, ".omp"), { recursive: true })
+  await writeFile(source, global)
+  await writeFile(project, local)
+  const app = await launch("ko", ompEnv, 1.5)
+  const page = await connect(app, workspace)
+  const main = await app.browserWindow(page)
+  await main.evaluate((w) => w.setContentSize(1536, 960))
+  await button(page, "Local 세션 시작").click()
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  await expect(input).toBeEditable({ timeout: 12000 })
+  await input.fill("기존 초안 유지")
+  await button(page, "설정").click()
+  await button(page, "제공자·모델").click()
+  const dialog = page.getByRole("dialog", { name: "설정", exact: true })
+  await expect(dialog).toBeVisible()
+  await dialog.screenshot({ path: info.outputPath("role-settings.png") })
+  const load = button(page, "역할 설정 확인")
+  await load.click({ timeout: 4500 })
+  const table = dialog.getByRole("table", { name: "기록된 설정" })
+  await expect(table.getByRole("columnheader")).toHaveText(["역할", "전역", "프로젝트"])
+  await expect(table.getByRole("row", { name: /Default/ }).getByRole("cell")).toHaveText([
+    "vllm/alpha",
+    "미지정",
+  ])
+  await expect(table.getByRole("row", { name: /Smol/ }).getByRole("cell")).toHaveText([
+    "vllm/gamma:low",
+    "미지정",
+  ])
+  await expect(table.getByRole("row", { name: /Plan/ }).getByRole("cell")).toHaveText([
+    "미지정",
+    "vllm/gamma:low",
+  ])
+  await expect(table.getByRole("row")).toHaveCount(6)
+  const slow = table.getByRole("row", { name: /Slow/ }).getByRole("cell")
+  await expect(slow.first()).toHaveAccessibleName("vllm/alpha 프로젝트 값 우선")
+  await expect(slow.last()).toHaveText("vllm/gamma")
+  await expect(slow.last()).toHaveAccessibleDescription("기록 기준 예상")
+  await expect(table.getByRole("row", { name: /Advisor/ }).getByRole("cell")).toHaveText([
+    "사용 불가",
+    "확인 필요",
+  ])
+  await expect(dialog).not.toContainText(/vllm\/(?:absent|alpha:low)/)
+  await expect(
+    table.getByRole("row", { name: /Plan/ }).getByRole("cell").last(),
+  ).toHaveAccessibleDescription("기록 기준 예상")
+  await expect(dialog).not.toContainText(secret)
+  await expect(load).toBeFocused()
+  await page.keyboard.press("Shift+Tab")
+  await expect(button(page, "목록 조회")).toBeFocused()
+  await page.keyboard.press("Tab")
+  await expect(load).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(table).toBeVisible()
+  await expect(load).toBeFocused()
+  await dialog.screenshot({ path: info.outputPath("role-layers.png") })
+  await button(page, "목록 조회").click()
+  await dialog.getByRole("searchbox", { name: "제공자·모델 검색" }).fill("vllm/alpha")
+  const details = dialog.locator("details").filter({ hasText: "vllm/alpha" })
+  await details.locator("summary").press("Enter")
+  await expect(details).toContainText("전역: Default, Slow · 확인 불가: Advisor")
+  await expect(details).toContainText("프로젝트: 확인 불가: Advisor")
+  await expect(details).not.toContainText(/gamma|absent|custom-private-sentinel/)
+  await details.scrollIntoViewIfNeeded()
+  await dialog.screenshot({ path: info.outputPath("model-role-details.png") })
+  await page.keyboard.press("Escape")
+  await expect(input).toHaveValue("기존 초안 유지")
+  expect(chat.calls).toHaveLength(0)
+  expect(await readFile(source, "utf8")).toBe(global)
+  expect(await readFile(project, "utf8")).toBe(local)
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await main.evaluate((w) => w.setSize(640, 440))
+  await main.dispose()
+  await button(page, "Providers & models").click()
+  await expect(page.getByRole("table", { name: "Recorded settings" })).toHaveCount(0)
+  await button(page, "Check role settings").click()
+  const en = page.getByRole("table", { name: "Recorded settings" })
+  await expect(en.getByRole("columnheader")).toHaveText(["Role", "Global", "Project"])
+  await expect(en.getByRole("cell", { name: /Overridden by project/ })).toHaveCount(1)
+  await expect(en.getByRole("row", { name: /Advisor/ }).getByRole("cell")).toHaveText([
+    "Unavailable",
+    "Check setting",
+  ])
+  await expect(
+    en
+      .getByRole("row", { name: /Default/ })
+      .getByRole("cell")
+      .first(),
+  ).toHaveAccessibleDescription("Expected from settings")
+  await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toContainText(
+    "Advisor off",
+  )
+  await en.getByRole("row", { name: /Advisor/ }).scrollIntoViewIfNeeded()
+  await expect(en.getByRole("row", { name: /Advisor/ })).toBeInViewport({ ratio: 1 })
+  expect(await en.evaluate((t) => t.scrollWidth <= t.clientWidth + 1)).toBe(true)
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true })
+  await settings.screenshot({ path: info.outputPath("role-small-dark.png") })
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+  await settings.screenshot({ path: info.outputPath("role-contrast.png") })
+  await page.keyboard.press("Escape")
+  await expect(settings).not.toBeVisible()
+  expect(chat.calls).toHaveLength(0)
+  expect(await readFile(source, "utf8")).toBe(global)
+  expect(await readFile(project, "utf8")).toBe(local)
+})
 test("R04-AC1·4·5 실제 한글 조각, 접수와 완료, 실행 전 선택과 원본 설정 유지", async ({
   launch,
   workspace,

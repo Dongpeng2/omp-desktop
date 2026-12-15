@@ -1,0 +1,238 @@
+import { randomUUID } from "node:crypto"
+import { EventEmitter } from "node:events"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type BrowserWindow, type IpcMainInvokeEvent, ipcMain } from "electron"
+import { expect, onTestFinished, test, vi } from "vitest"
+import { recordedRolesApi } from "../shared/catalog"
+import { chatApi } from "../shared/chat"
+import { sessionApi } from "../shared/session"
+import { openDatabase } from "./database"
+import { bindWindow, DesktopError } from "./ipc"
+import { readProfile } from "./omp/profile"
+import type { Rpc } from "./omp/rpc"
+import { Projects } from "./projects"
+import { Runtime } from "./runtime"
+import { Sessions } from "./sessions"
+import { OmpUpdates } from "./updates/omp"
+
+vi.mock("electron", () => ({
+  ipcMain: { handle: vi.fn() },
+  safeStorage: {
+    isEncryptionAvailable() {
+      throw new Error("역할 조회 중 암호 저장소 접근 금지")
+    },
+  },
+}))
+
+const model = { provider: "vllm", id: "alpha", name: "private-name", reasoning: true }
+const channel = "runtime:recorded-roles"
+
+async function connected(models = [model]) {
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-roles-"))
+  const db = openDatabase(home)
+  const env = process.env
+  onTestFinished(() => {
+    process.env = env
+    vi.mocked(ipcMain.handle).mockClear()
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  process.env = { HOME: home, USERPROFILE: home }
+  const cwd = join(home, "작업")
+  const store = join(home, ".omp", "agent", "sessions", "workspace")
+  mkdirSync(store, { recursive: true })
+  mkdirSync(join(cwd, ".omp"), { recursive: true })
+  const file = join(cwd, ".omp", "config.yml")
+  writeFileSync(
+    join(home, ".omp", "agent", "config.yml"),
+    "modelRoles: {default: vllm/alpha, custom: private/key}",
+  )
+  writeFileSync(file, "modelRoles: {default: private/other, slow: vllm/alpha:low}")
+  const projects = new Projects(db)
+  const project = projects.accept(projects.candidate(cwd).candidateId)
+  const { projectId, workspaceId } = project
+  const mainFrame = { url: "app://fixture" }
+  const sender = Object.assign(new EventEmitter(), { mainFrame })
+  const win = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents: sender,
+  }) as unknown as BrowserWindow
+  const runtime = new Runtime(win, db, home, () => true, new OmpUpdates(vi.fn()))
+  const sessions = new Sessions(win, db, projects, runtime, () => true, home)
+  const log = vi.fn()
+  sessions.bind(bindWindow(win, mainFrame.url, log))
+  const invoke = (name: string, input: unknown) => {
+    const handle = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === name)?.[1]
+    if (!handle) throw new Error(`Missing handler: ${name}`)
+    const event = { sender, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
+    return handle(event, { requestId: randomUUID(), input })
+  }
+
+  // 새 연결과 대화 선택기 준비까지 합성 응답을 재생한다. 이후 조회는 RPC를 쓰면 안 된다.
+  let sessionId = ""
+  const request = vi.fn(async (command: string) => {
+    if (command === "new_session") {
+      sessionId = randomUUID()
+      const slot = JSON.stringify({ type: "title", v: 1, title: "", updatedAt: "", pad: "" })
+      const header = JSON.stringify({ type: "session", version: 3, id: sessionId, cwd })
+      writeFileSync(join(store, `${sessionId}.jsonl`), `${slot.padEnd(255)}\n${header}\n`)
+      return { cancelled: false }
+    }
+    if (command === "get_state")
+      return {
+        sessionId,
+        sessionFile: join(store, `${sessionId}.jsonl`),
+        messageCount: 0,
+        model: { ...model, api: "openai-completions" },
+        thinkingLevels: ["low"],
+        dumpTools: [],
+        goal: null,
+        autoCompactionEnabled: false,
+        interruptMode: "wait",
+        steeringMode: "one-at-a-time",
+        followUpMode: "one-at-a-time",
+        isSettled: true,
+        isStreaming: false,
+        isCompacting: false,
+        hasPendingAsyncWork: false,
+        queuedMessageCount: 0,
+        queuedMessages: { steering: [], followUp: [], liveSteered: 0 },
+      }
+    if (command === "get_messages_page") return { messages: [], totalMessages: 0 }
+    if (command === "set_interrupt_mode") return
+    if (command === "get_available_models") return { models }
+    if (command === "get_available_thinking_levels") return { levels: ["low"] }
+    throw new Error(command)
+  })
+  const { agent, fingerprint } = readProfile(cwd)
+  function verify() {
+    if (readProfile(cwd).fingerprint !== fingerprint) throw new DesktopError("conflict")
+  }
+  const check = vi.fn(verify)
+  const start = vi.spyOn(runtime, "startSession").mockImplementation(async (_path, _, seed) => {
+    sessionId = seed
+    return {
+      agent,
+      fingerprint,
+      rpc: { request, close: vi.fn() } as unknown as Rpc,
+      chat: { check, paths: [] },
+    }
+  })
+  const opened = sessionApi.create.response.parse(
+    await invoke(sessionApi.create.channel, { projectId, workspaceId }),
+  )
+  if (!opened.ok) throw new Error(opened.error.code)
+  const key = {
+    projectId,
+    workspaceId,
+    sessionId: opened.data.session.sessionId,
+    generation: opened.data.generation,
+  }
+  const view = chatApi.view.response.parse(await invoke(chatApi.view.channel, key))
+  if (!view.ok || !view.data.options) throw new Error("missing choices")
+  request.mockClear()
+  start.mockClear()
+  check.mockClear()
+  return { invoke, key, log, request, start, sessions, projects, project, db, file, check, verify }
+}
+
+test("R11-AC5 현재 연결의 후보와 대조한 두 층만 반환하고 RPC와 새 연결은 사용하지 않는다", async () => {
+  const { invoke, key, log, request, start } = await connected()
+  const reply = await invoke(channel, key)
+  const unset = { smol: "unset", plan: "unset", advisor: "unset" }
+  const choice = { provider: "vllm", id: "alpha" }
+  expect(reply).toStrictEqual({
+    requestId: expect.any(String),
+    ok: true,
+    data: {
+      global: { ...unset, default: choice, slow: "unset" },
+      project: { ...unset, default: "unavailable", slow: { ...choice, thinking: "low" } },
+    },
+  })
+  const { global } = reply.data
+  for (const extra of [
+    { merged: global },
+    { global: { ...global, custom: "private" } },
+    { global: { ...global, plan: "private/other" } },
+    { global: { ...global, plan: { ...choice, name: "private" } } },
+    { global: { ...global, plan: { ...choice, thinking: "high" } } },
+  ])
+    expect(
+      recordedRolesApi.response.safeParse({ ...reply, data: { ...reply.data, ...extra } }).success,
+    ).toBe(false)
+  expect(log).not.toHaveBeenCalled()
+  expect(request).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+})
+
+test("R11-AC5 폐기된 작업 위치는 연결이 남아 있어도 만료로 거절한다", async () => {
+  const { invoke, key, db, request } = await connected()
+  db.prepare("UPDATE workspaces SET retiredAt=1 WHERE id=?").run(key.workspaceId)
+  expect(await invoke(channel, key)).toMatchObject({ ok: false, error: { code: "stale" } })
+  expect(request).not.toHaveBeenCalled()
+})
+
+test("R11-AC5 같은 연결의 후보가 비어도 따로 조회하지 않고 두 층 모두 확인 필요로 남긴다", async () => {
+  const { invoke, key, request, start } = await connected([])
+  const unknown = {
+    default: "unknown",
+    smol: "unknown",
+    slow: "unknown",
+    plan: "unknown",
+    advisor: "unknown",
+  }
+  expect(await invoke(channel, key)).toMatchObject({
+    ok: true,
+    data: { global: unknown, project: unknown },
+  })
+  expect(request).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+})
+
+test("R11-AC5 호출자가 경로·지문·후보를 지정하거나 다른 범위·세대를 지정하면 읽지 않는다", async () => {
+  const { invoke, key, sessions, request, check, log } = await connected()
+  for (const extra of [{ cwd: "private" }, { fingerprint: "private" }, { models: [model] }]) {
+    expect(await invoke(channel, { ...key, ...extra })).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    })
+  }
+  for (const name of Object.keys(key)) {
+    expect(await invoke(channel, { ...key, [name]: randomUUID() })).toMatchObject({
+      ok: false,
+      error: { code: "stale" },
+    })
+  }
+  sessions.deselect()
+  expect(await invoke(channel, key)).toMatchObject({ ok: false, error: { code: "stale" } })
+  expect(check).not.toHaveBeenCalled()
+  expect(request).not.toHaveBeenCalled()
+  expect(JSON.stringify(log.mock.calls)).not.toContain("private")
+})
+
+test("R11-AC5 기존 연결의 신뢰를 철회하면 후보와 원문을 돌려주지 않는다", async () => {
+  const { invoke, key, projects, project, request } = await connected()
+  projects.revoke(key.projectId, project.revision)
+  expect(await invoke(channel, key)).toMatchObject({ ok: false, error: { code: "denied" } })
+  expect(request).not.toHaveBeenCalled()
+})
+
+test("R11-AC5 프로젝트 설정만 바뀌면 실패 응답과 진단에 원문 대신 충돌 코드만 남긴다", async () => {
+  const { invoke, key, file, log, request } = await connected()
+  writeFileSync(file, "modelRoles: {default: private/changed}")
+  expect(await invoke(channel, key)).toStrictEqual({
+    requestId: expect.any(String),
+    ok: false,
+    error: { code: "conflict", messageKey: "error.conflict", retryable: false },
+  })
+  expect(log.mock.calls).toEqual([["conflict", channel]])
+  expect(request).not.toHaveBeenCalled()
+})
+
+test("R11-AC5 마지막 연결 검사 중 선택이 해제되면 읽은 결과를 폐기한다", async () => {
+  const { invoke, key, check, sessions, verify } = await connected()
+  check.mockImplementationOnce(verify).mockImplementationOnce(() => sessions.deselect())
+  expect(await invoke(channel, key)).toMatchObject({ ok: false, error: { code: "stale" } })
+})

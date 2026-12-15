@@ -26,6 +26,22 @@ const status = z.strictObject({
     .optional(),
 })
 export type RuntimeStatus = z.infer<typeof status>
+
+export function managementReason(
+  reason: NonNullable<RuntimeStatus["current"]>["management"],
+  ko: boolean,
+) {
+  if (reason === "noModels")
+    return ko
+      ? "관리 전용 · 사용할 수 있는 모델 후보가 없습니다."
+      : "Management only. No models are available."
+  if (reason === "startupFailed")
+    return ko
+      ? "관리 전용 · 기본 연결을 시작하지 못했습니다."
+      : "Management only. Normal startup failed."
+  return ko ? "관리 전용" : "Management only"
+}
+
 const target = z.enum(["managed", "update"])
 const offer = z.strictObject({
   releaseId: z.uuid(),
