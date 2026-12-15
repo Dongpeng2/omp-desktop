@@ -19,7 +19,32 @@ test("R11-AC1 로그인 후보와 실제 사용 가능한 로컬 모델을 분�
   await button(page, "목록 조회").click()
   await expect(dialog).toContainText("openai-codex")
   await expect(dialog).toContainText("Alpha")
+  await expect(dialog.getByText(/인증 방식을 보고하지 않습니다/)).toHaveCount(1)
+  await expect(dialog).not.toContainText(/저장된 인증 정보|인증 정보 저장 여부/)
+  await expect(dialog.getByRole("combobox", { name: "상태 필터" })).toBeVisible()
   await page.screenshot({ path: info.outputPath("catalog.png") })
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
+  await button(page, "Providers & models").click()
+  await button(page, "Load catalog").click()
+  await expect(dialog.getByText(/Sign-in method: not reported by this OMP version/)).toHaveCount(1)
+  const search = dialog.getByRole("searchbox", { name: "Search providers and models" })
+  await search.fill("openai-codex")
+  await expect(dialog.getByText("openai-codex", { exact: true })).toBeVisible()
+  await expect(dialog.getByText("openai-codex-device", { exact: true })).toBeVisible()
+  await expect(dialog).toContainText("No auth source reported")
+  await expect(dialog).not.toContainText(/Saved credentials|whether credentials are saved/)
+  expect(
+    await dialog.evaluate((el) =>
+      Array.from(el.querySelectorAll("section")).every(
+        (group) => group.scrollWidth <= group.clientWidth + 1,
+      ),
+    ),
+  ).toBe(true)
+  await page.screenshot({ path: info.outputPath("catalog-small-dark.png") })
 })
 
 for (const missing of [true, false]) {

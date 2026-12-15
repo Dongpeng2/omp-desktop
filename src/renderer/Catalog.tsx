@@ -16,8 +16,8 @@ function LoginState({ ko, login }: { ko: boolean; login: Provider | undefined })
     return (
       <span className="col-span-2 hint">
         {ko
-          ? "로그인 목록에 없음 · 인증 정보 확인 불가"
-          : "Not listed for login · Credentials unknown"}
+          ? "로그인 목록에 없음 · 인증 상태 보고 없음"
+          : "Not in login list · Auth status not reported"}
       </span>
     )
   }
@@ -26,8 +26,8 @@ function LoginState({ ko, login }: { ko: boolean; login: Provider | undefined })
     <div className="catalog-state hint">
       {login.available ? (
         <span>
-          <span className="@min-[520px]:sr-only">{ko ? "로그인 " : "Login: "}</span>
-          {ko ? "가능" : "Available"}
+          <span className="@min-[520px]:sr-only">{ko ? "로그인 " : "Login "}</span>
+          {ko ? "제공" : "offered"}
         </span>
       ) : (
         <span className="text-(--warning)">
@@ -35,11 +35,19 @@ function LoginState({ ko, login }: { ko: boolean; login: Provider | undefined })
         </span>
       )}
       {login.authenticated ? (
-        <span>{ko ? "저장된 인증 정보 있음 (미검증)" : "Saved credentials (unverified)"}</span>
+        <span>
+          <span className="@min-[520px]:sr-only">{ko ? "인증 출처 " : "Auth source "}</span>
+          {ko ? "있음 (미검증)" : "reported (unverified)"}
+        </span>
       ) : (
         <span>
-          <span className="@min-[520px]:sr-only">{ko ? "인증 정보 " : "Saved credentials: "}</span>
-          {ko ? "없음" : "None"}
+          {ko ? (
+            <>
+              <span className="@min-[520px]:sr-only">보고된 인증 출처 </span>없음
+            </>
+          ) : (
+            "No auth source reported"
+          )}
         </span>
       )}
     </div>
@@ -132,9 +140,13 @@ function Results({ ko, data }: { ko: boolean; data: CatalogData | undefined }) {
           >
             <option value="all">{ko ? "모든 상태" : "All statuses"}</option>
             <option value="models">{ko ? "모델 후보 있음" : "With model candidates"}</option>
-            <option value="saved">{ko ? "인증 정보 저장됨" : "Credentials saved"}</option>
-            <option value="missing">{ko ? "인증 정보 미설정" : "No saved credentials"}</option>
-            <option value="unknown">{ko ? "인증 정보 확인 불가" : "Credentials unknown"}</option>
+            <option value="saved">{ko ? "인증 출처 있음" : "Auth source reported"}</option>
+            <option value="missing">
+              {ko ? "보고된 인증 출처 없음" : "No auth source reported"}
+            </option>
+            <option value="unknown">
+              {ko ? "인증 상태 보고 없음" : "Auth status not reported"}
+            </option>
             <option value="unavailable">{ko ? "로그인 불가" : "Login unavailable"}</option>
           </select>
         </div>
@@ -150,7 +162,7 @@ function Results({ ko, data }: { ko: boolean; data: CatalogData | undefined }) {
                 {ko ? "로그인" : "Login"}
               </span>
               <span className="catalog-column" aria-hidden="true">
-                {ko ? "인증 정보" : "Credentials"}
+                {ko ? "인증 출처 보고" : "Auth source"}
               </span>
               <span className="catalog-total">
                 {ko
@@ -389,9 +401,12 @@ export function Catalog({ ko, session }: { ko: boolean; session?: SessionKey }) 
         </button>
       </div>
       <p className="hint mt-1">
-        {ko
-          ? "모델 후보와 인증 정보 저장 여부만 조회합니다. 인증 유효성이나 연결은 검사하지 않습니다."
-          : "Lists model candidates and whether credentials are saved. No credential or connection checks."}
+        {data?.providers.length
+          ? ko
+            ? "이 버전의 OMP는 인증 방식을 보고하지 않습니다. "
+            : "Sign-in method: not reported by this OMP version. "
+          : null}
+        {ko ? "인증 유효성이나 연결은 검사하지 않습니다." : "No credential or connection checks."}
       </p>
       {session && <RecordedSettings key={session.generation} ko={ko} session={session} />}
       {pending && (

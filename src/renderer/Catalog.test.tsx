@@ -121,6 +121,7 @@ test("R11-AC1 확장 제외 범위를 확인한 뒤 조회하고, 미선택 설�
   expect(screen.queryByRole("alert")).toBeNull()
   expect(screen.getByText("사용 가능한 모델 후보가 없습니다.")).toBeTruthy()
   expect(screen.getByText("로그인 제공자가 없습니다.")).toBeTruthy()
+  expect(screen.queryByText(/인증 방식을 보고하지/)).toBeNull()
 })
 
 const profiles = {
@@ -141,23 +142,68 @@ const profiles = {
   ],
 }
 
-test("R11-AC1 로그인 노출과 저장 정보, 로그인 목록에 없는 모델 후보를 독립적으로 표시한다", async () => {
+test("R11-AC1 이름과 출처가 같아도 로그인 항목을 합치거나 방식을 추정하지 않는다", async () => {
+  const { user, catalog } = setup(false)
+  const label = "Sign-in method: not reported by this OMP version."
+  const provider = { id: "service", name: "Service", available: true, authenticated: true }
+  catalog
+    .mockResolvedValueOnce({
+      ok: true,
+      data: {
+        providers: [provider, { ...provider, id: "service-device", name: "Service (device)" }],
+        models: [],
+      },
+    })
+    .mockResolvedValueOnce({ ok: true, data: { providers: [], models: profiles.models } })
+    .mockResolvedValueOnce({ ok: false, error: { code: "timeout" } })
+  await user.click(button("Load catalog"))
+  expect(screen.getAllByText(label, { exact: false })).toHaveLength(1)
+  const primary = screen.getByText("service").closest("li")
+  const device = screen.getByText("service-device").closest("li")
+  expect(primary).not.toBe(device)
+  expect(primary?.querySelector("h3")?.textContent).toBe("Service")
+  expect(device?.querySelector("h3")?.textContent).toBe("Service (device)")
+  for (const row of [primary, device]) {
+    expect(row?.textContent).toContain("Login offered")
+    expect(row?.textContent).toContain("Auth source reported (unverified)")
+    expect(row?.textContent).not.toMatch(/OAuth|API key|Device code|saved/i)
+  }
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: "Filter by status" }),
+    "Auth source reported",
+  )
+  expect(screen.getByText("Providers: 2")).toBeTruthy()
+  await user.click(button("Refresh"))
+  expect(screen.queryByText(label, { exact: false })).toBeNull()
+  const filter = screen.getByRole("combobox", { name: "Filter by status" })
+  expect(screen.getByDisplayValue("Auth source reported")).toBe(filter)
+  expect(screen.getByText("No matches for this search and filter.")).toBeTruthy()
+  await user.selectOptions(filter, "Auth status not reported")
+  expect(screen.getByText("two").closest("li")?.textContent).toContain(
+    "Not in login list · Auth status not reported",
+  )
+  await user.click(button("Refresh"))
+  expect(screen.getByRole("alert").textContent).toMatch(/timed out/i)
+  expect(screen.queryByText(label, { exact: false })).toBeNull()
+})
+test("R11-AC1 로그인 노출과 출처 보고, 로그인 목록에 없는 모델 후보를 독립적으로 표시한다", async () => {
   const { user, catalog } = setup()
   catalog.mockResolvedValueOnce({ ok: true, data: profiles })
   await user.click(button("목록 조회"))
   expect(screen.getByText(/인증 유효성이나 연결은 검사하지 않습니다/)).toBeTruthy()
+  expect(screen.getAllByText(/이 버전의 OMP는 인증 방식을 보고하지 않습니다/)).toHaveLength(1)
   const local = screen.getByText("로컬 하나").closest("li")?.textContent
-  expect(local).toContain("로그인 가능")
-  expect(local).toContain("인증 정보 없음")
+  expect(local).toContain("로그인 제공")
+  expect(local).toContain("보고된 인증 출처 없음")
   expect(local).toContain("one/alpha")
   expect(local).toContain("추론 지원")
   expect(local).toContain("컨텍스트 128,000")
   expect(local).toContain("최대 출력 4,096")
   const unavailable = screen.getByText("다른 제공자").closest("li")?.textContent
   expect(unavailable).toContain("로그인 불가")
-  expect(unavailable).toContain("저장된 인증 정보 있음 (미검증)")
+  expect(unavailable).toContain("인증 출처 있음 (미검증)")
   expect(unavailable).toContain("모델 후보 없음")
-  expect(screen.getByText("two").closest("li")?.textContent).toContain("인증 정보 확인 불가")
+  expect(screen.getByText("two").closest("li")?.textContent).toContain("인증 상태 보고 없음")
   expect(screen.getByText("two/alpha")).toBeTruthy()
   expect(screen.getAllByText("같은 이름")).toHaveLength(2)
 })
@@ -187,7 +233,7 @@ test("R11-AC1 제공자명·모델명·전체 식별자 검색과 상태 필터�
   expect(screen.queryByText("one/beta")).toBeNull()
   await user.clear(search)
   await user.type(search, "같은")
-  await user.selectOptions(filter, "인증 정보 미설정")
+  await user.selectOptions(filter, "보고된 인증 출처 없음")
   expect(screen.getByText("one/alpha")).toBeTruthy()
   expect(screen.queryByText("two/alpha")).toBeNull()
   await user.selectOptions(filter, "로그인 불가")
@@ -198,7 +244,7 @@ test("R11-AC1 제공자명·모델명·전체 식별자 검색과 상태 필터�
   expect(screen.queryByText("로컬 하나")).toBeNull()
 })
 
-test("R11-AC1 인증 확인 불가 필터는 미설정과 구분하고 해당 제공자의 모델 수와 상세만 남긴다", async () => {
+test("R11-AC1 인증 상태 보고 없음 필터는 출처 없음과 구분하고 해당 제공자의 모델 수와 상세만 남긴다", async () => {
   const { user, catalog } = setup()
   const request = Promise.withResolvers<unknown>()
   catalog.mockReturnValueOnce(request.promise)
@@ -212,7 +258,7 @@ test("R11-AC1 인증 확인 불가 필터는 미설정과 구분하고 해당 �
   await user.tab()
   const filter = screen.getByRole("combobox", { name: "상태 필터" })
   expect(document.activeElement).toBe(filter)
-  await user.selectOptions(filter, "인증 정보 확인 불가")
+  await user.selectOptions(filter, "인증 상태 보고 없음")
   const summary = screen.getByRole("status").textContent
   expect(summary).toContain("제공자 1개")
   expect(summary).toContain("모델 후보 1개")
