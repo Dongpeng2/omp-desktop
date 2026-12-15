@@ -117,6 +117,14 @@ for (const missing of [true, false]) {
       await expect(dialog).toContainText("사용 가능한 모델 후보가 없습니다.")
       await expect(dialog).toContainText("openai-codex")
     }
+    await button(page, "진단 센터").click()
+    const report = dialog.getByRole("textbox", { name: "보고서 미리보기" })
+    await expect(report).toHaveValue(/RPC-UI v2/)
+    await page.screenshot({ path: info.outputPath("diagnostic-reason.png") })
+    const summary = await report.inputValue()
+    expect(summary).not.toMatch(/vllm|absent|127.0.0.1/i)
+    expect(summary).not.toContain(agent)
+    expect(summary).toContain(reason)
     await page.keyboard.press("Escape")
     await expect(status).toBeFocused()
     await page.keyboard.press("Control+Comma")
@@ -140,6 +148,15 @@ for (const missing of [true, false]) {
     await expect(bar.getByRole("button", { name: "Terminal" })).toBeInViewport({ ratio: 1 })
     await status.click()
     await expect(dialog).toContainText("Chat is disabled. Check Providers & models and reconnect.")
+    await button(page, "Diagnostics").click()
+    const englishReport = dialog.getByRole("textbox", { name: "Report preview" })
+    await expect(englishReport).toHaveValue(/RPC-UI v2/)
+    await page.screenshot({ path: info.outputPath("diagnostic-small.png") })
+    expect(await englishReport.inputValue()).toContain(
+      missing
+        ? "Management only. No models are available."
+        : "Management only. Normal startup failed.",
+    )
     await button(page, "General").click()
     await page.getByRole("combobox", { name: "Language" }).selectOption("ko")
     await page.keyboard.press("Escape")
