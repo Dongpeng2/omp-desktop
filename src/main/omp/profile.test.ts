@@ -3,6 +3,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -16,6 +17,7 @@ import { expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
 import { readRecordedRoles } from "./model-roles"
 import { readProfile } from "./profile"
+import { readRecordedSettings } from "./settings-boolean"
 
 function isolated() {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-profile-"))
@@ -30,6 +32,167 @@ const catalog = [
   { provider: "local", id: "alpha", name: "비공개 표시명", reasoning: true },
   { provider: "other", id: "alpha", name: "비공개 표시명", reasoning: false },
 ]
+
+test.each(["global", "project"])("R11-AC7 %s 파일 부재·미지정·네 항목 기록을 구별한다", (scope) => {
+  const { agent, cwd, env, home } = isolated()
+  const dir = scope === "global" ? agent : join(cwd, ".omp")
+  const read = () => readRecordedSettings(cwd, readProfile(cwd, env).fingerprint, env)
+  const absent = {
+    colorBlindMode: "absent",
+    "tui.scrollbar": "absent",
+    "model.loopGuard.checkAssistantContent": "absent",
+    symbolPreset: "absent",
+  }
+  expect(read()).toStrictEqual({ global: absent, project: absent })
+  expect(existsSync(dir)).toBe(false)
+  const { fingerprint } = readProfile(cwd, env)
+  expect(readRecordedRoles(cwd, fingerprint, catalog, env).global.default).toBe("unset")
+
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, "config.yml")
+  writeFileSync(file, "# 빈 설정\n")
+  const unset = {
+    colorBlindMode: "unset",
+    "tui.scrollbar": "unset",
+    "model.loopGuard.checkAssistantContent": "unset",
+    symbolPreset: "unset",
+  }
+  expect(read()).toStrictEqual({ global: absent, project: absent, [scope]: unset })
+
+  Object.defineProperty(env, "OPENAI_API_KEY", {
+    get() {
+      throw new Error("credential read")
+    },
+  })
+  const bytes = Buffer.from(
+    "\uFEFF# 앞 𐐀\r\ncolorBlindMode: true\r\ntui:\r\n  scrollbar: false # 기록\r\n" +
+      "model:\r\n  loopGuard:\r\n    checkAssistantContent: true\r\nsymbolPreset: 'nerd'\r\n" +
+      "apiKey: synthetic-neighbor\r\ndoubleEscapeAction: clear\r\nmodelRoles: {default: local/alpha}",
+  )
+  writeFileSync(file, bytes)
+  const before = readdirSync(home, { recursive: true }).sort()
+  const result = read()
+  expect(result).toStrictEqual({
+    global: absent,
+    project: absent,
+    [scope]: {
+      colorBlindMode: true,
+      "tui.scrollbar": false,
+      "model.loopGuard.checkAssistantContent": true,
+      symbolPreset: "nerd",
+    },
+  })
+  expect(JSON.stringify(result)).not.toContain(JSON.stringify(home).slice(1, -1))
+  expect(JSON.stringify(result)).not.toContain("synthetic-neighbor")
+  expect(readFileSync(file)).toStrictEqual(bytes)
+  expect(readdirSync(home, { recursive: true }).sort()).toStrictEqual(before)
+})
+
+test.each([
+  ["True", "nerd", "nerd"],
+  ["yes", "'nerd'", "nerd"],
+  ['"true"', '"unicode"', "unicode"],
+  ["1", "ascii", "ascii"],
+  ["FALSE", "Nerd", "unknown"],
+  ["'false'", "[nerd]", "unknown"],
+  ["null", '"ne\\x72d"', "unknown"],
+  ["", "|-\n  nerd", "unknown"],
+])("R11-AC7 불리언과 기호 프리셋의 원문 표기를 구별한다 (%#)", (flag, preset, expected) => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  writeFileSync(join(agent, "config.yml"), `colorBlindMode: ${flag}\nsymbolPreset: ${preset}`)
+  const { fingerprint } = readProfile(cwd, env)
+  expect(readRecordedSettings(cwd, fingerprint, env).global).toStrictEqual({
+    colorBlindMode: "unknown",
+    "tui.scrollbar": "unset",
+    "model.loopGuard.checkAssistantContent": "unset",
+    symbolPreset: expected,
+  })
+})
+
+test.each([
+  ["tui.scrollbar: false", "tui.scrollbar"],
+  ['"tui.scrollbar": false\ntui:\n  scrollbar: true', "tui.scrollbar"],
+  ["tui: fullscreen", "tui.scrollbar"],
+  ["tui: {scrollbar: true}", "tui.scrollbar"],
+  ["model.loopGuard: false", "model.loopGuard.checkAssistantContent"],
+  ["model:\n  loopGuard.checkAssistantContent: true", "model.loopGuard.checkAssistantContent"],
+  [
+    "model:\n  loopGuard:\n    checkAssistantContent.old: true",
+    "model.loopGuard.checkAssistantContent",
+  ],
+  ["symbolPreset.old: ascii\nsymbolPreset: nerd", "symbolPreset"],
+] as const)("R11-AC7 모호한 경로만 확인 필요로 남긴다 (%#)", (source, key) => {
+  const { agent, cwd, env } = isolated()
+  const project = join(cwd, ".omp")
+  mkdirSync(agent, { recursive: true })
+  mkdirSync(project)
+  writeFileSync(join(agent, "config.yml"), "{colorBlindMode: true, symbolPreset: ascii}")
+  writeFileSync(join(project, "config.yml"), `colorBlindMode: false\n${source}`)
+  const { fingerprint } = readProfile(cwd, env)
+  expect(readRecordedSettings(cwd, fingerprint, env)).toStrictEqual({
+    global: {
+      colorBlindMode: "unknown",
+      "tui.scrollbar": "unknown",
+      "model.loopGuard.checkAssistantContent": "unknown",
+      symbolPreset: "unknown",
+    },
+    project: {
+      colorBlindMode: false,
+      "tui.scrollbar": "unset",
+      "model.loopGuard.checkAssistantContent": "unset",
+      symbolPreset: "unset",
+      [key]: "unknown",
+    },
+  })
+})
+
+test("R11-AC7 설정이나 모델 원본이 달라지면 두 기록을 모두 거절한다", () => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  const config = join(agent, "config.yml")
+  const models = join(agent, "models.yml")
+  writeFileSync(config, "symbolPreset: ascii")
+  writeFileSync(models, "providers: {local: {apiKey: synthetic-neighbor}}")
+  const first = readProfile(cwd, env)
+  const records = readRecordedSettings(cwd, first.fingerprint, env)
+  expect(records.global.symbolPreset).toBe("ascii")
+  expect(JSON.stringify(records)).not.toContain("synthetic-neighbor")
+  writeFileSync(config, "symbolPreset: nerd")
+  expect(() => readRecordedSettings(cwd, first.fingerprint, env)).toThrow(/^conflict$/)
+  const second = readProfile(cwd, env)
+  writeFileSync(models, "providers: {}")
+  expect(() => readRecordedSettings(cwd, second.fingerprint, env)).toThrow(/^conflict$/)
+})
+
+test("R11-AC7 재판독에서 링크·환경 덮어쓰기·다른 설정 형식과 프로필을 거절한다", () => {
+  const { agent, home, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  const file = join(agent, "config.yml")
+  writeFileSync(file, "colorBlindMode: false")
+  const { fingerprint } = readProfile(cwd, env)
+  const read = () => readRecordedSettings(cwd, fingerprint, env)
+  const alias = join(home, "alias")
+  linkSync(file, alias)
+  expect(read).toThrow(/^denied$/)
+  rmSync(alias)
+  const project = join(cwd, ".omp")
+  symlinkSync(agent, project, "junction")
+  expect(read).toThrow(/^denied$/)
+  rmSync(project)
+  for (const other of [
+    join(cwd, ".env"),
+    join(agent, "config.yaml"),
+    join(agent, "settings.json"),
+  ]) {
+    writeFileSync(other, "{}")
+    expect(read).toThrow(/^unsupported$/)
+    rmSync(other)
+  }
+  const redirected = { ...env, PI_CODING_AGENT_DIR: join(home, "other") }
+  const profile = readProfile(cwd, redirected)
+  expect(() => readRecordedSettings(cwd, profile.fingerprint, redirected)).toThrow(/^unsupported$/)
+})
 
 test("R11-AC5 기록된 두 층에서 확인한 후보만 표시하고 원본과 지문을 보존한다", () => {
   const { agent, cwd, env } = isolated()

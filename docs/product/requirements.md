@@ -14,7 +14,7 @@
 | R08 | Q12, Q13 | 파일 탐색·검색·편집·저장·선택 영역 피드백·외부 IDE, 프로젝트/Worktree별 다중 터미널·셸 선택·명령 단축 실행·출력 공유 제어 | [개발 도구](../specs/developer-tools.md) |
 | R09 | Q17, Q33–34 | Git Diff·블록별 Stage/Unstage/Revert·커밋·Pull/Push·브랜치·Worktree·병합·PR·AI 리뷰, 기존 인증 우선·GUI 로그인·프로젝트별 GitHub 계정 보호 | [Git](../specs/developer-tools.md) |
 | R10 | Q35, Q43 | 작업별 체크포인트·변경 비교·선택 복원, 미커밋·부분 스테이징·외부 및 타 세션 편집 보존 | [복원](../specs/developer-tools.md) |
-| R11 | Q28–29 | 설치된 OMP가 제공하는 범위의 전체 Provider·모델 관리, 인증·사용자 정의 및 로컬 모델·상세 설정·Default/Smol/Slow/Plan/Advisor 역할 | [모델](../specs/omp-management.md) |
+| R11 | Q28–29 | 설치된 OMP가 제공하는 범위의 전체 Provider·모델 관리, 인증·사용자 정의 및 로컬 모델·상세 설정·Default/Smol/Slow/Plan/Advisor 역할, CLI 설정 화면 전체 항목의 검색·공유·편집·초기화 | [모델·설정](../specs/omp-management.md) |
 | R12 | Q30–31, Q38 | 글로벌/프로젝트 Skills 검색·설치·업데이트·삭제·활성화·실행·직접/AI 작성, MCP 등록·인증·연결·로그·도구, 프로젝트 규칙·템플릿·문서 초기화 | [설정](../specs/omp-management.md) |
 | R13 | Q39 | 격리된 개발 서버 미리보기, OMP 브라우저 제어·스크린샷·요소 지정 수정 요청 | [브라우저](../specs/developer-tools.md) |
 | R14 | Q14, Q43 | 트레이 상주와 실제 종료 구분, 종료 확인, 정상·비정상 재시작 시 화면·초안·미저장 파일·작업과 복구 지점 복원, 재실행 전 확인 | [수명 주기](../specs/operations.md) |
