@@ -8,8 +8,10 @@ import {
   filesApi,
   type RetainedDraft,
 } from "../../shared/files"
+import { rulesApi } from "../../shared/rules"
 import { choose, confirm } from "../dialogs"
 import { type bindWindow, DesktopError } from "../ipc"
+import { RulePreview } from "../omp/project-rules"
 import { within } from "../paths"
 import type { Helper } from "../protection/mutation"
 import { assertOwner, type WorkspaceContext } from "../protection/records"
@@ -38,6 +40,7 @@ export class Files {
   private readonly storage: DraftEncryption
   private scans = new Map<string, FileTarget & { control: AbortController }>()
   private generation = randomUUID()
+  private readonly rules = new RulePreview((target) => this.context(target, this.generation))
   private current?: Active
   private busy = false
   constructor(
@@ -50,6 +53,8 @@ export class Files {
   ) {
     this.storage = new DraftEncryption(safeStorage, helper, directory)
     this.drafts = new EditorDrafts(db, this.storage)
+    win.webContents.on("did-start-navigation", () => this.rules.reset())
+    win.webContents.on("render-process-gone", () => this.rules.reset())
     win.once("closed", () => {
       this.storage.close()
       this.release()
@@ -61,6 +66,7 @@ export class Files {
   }
   reset() {
     this.generation = randomUUID()
+    this.rules.reset()
     for (const scan of this.scans.values()) scan.control.abort()
     this.scans.clear()
   }
@@ -215,6 +221,10 @@ export class Files {
     return true as const
   }
   bind(handle: ReturnType<typeof bindWindow>) {
+    handle(rulesApi.inspect, (q) => this.rules.inspect(q))
+    handle(rulesApi.read, (q) => this.rules.read(q))
+    handle(rulesApi.compare, (q) => this.rules.compare(q))
+    handle(rulesApi.close, ({ reviewId }) => this.rules.close(reviewId))
     handle(filesApi.list, (q) => this.scan(q))
     handle(filesApi.search, (q) => this.scan(q))
     handle(filesApi.cancel, (q) => {
