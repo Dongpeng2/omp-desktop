@@ -210,6 +210,12 @@ test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 �
     "Partial answer",
   )
   await expect(button(page, "Stop")).toBeEnabled()
+  await expect(button(page, "Stop")).toHaveCSS("background-color", "rgb(120, 180, 255)")
+  await expect(
+    main
+      .getByRole("region", { name: "Conversation history" })
+      .getByText("First question", { exact: true }),
+  ).toHaveCSS("background-color", "rgb(39, 53, 73)")
   await page.screenshot({ path: info.outputPath("dark-english-stream.png") })
   try {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
@@ -219,7 +225,7 @@ test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 �
     await expect(list).toContainText("Next question")
     await expect(button(page, "Stop")).toBeInViewport({ ratio: 1 })
     await expect(input).toBeInViewport({ ratio: 1 })
-    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(27, 28, 31)")
+    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(23, 29, 38)")
     await expect(main.getByText("Partial answer / 한글 조각", { exact: true })).toBeInViewport({
       ratio: 0.5,
       timeout: 3200,

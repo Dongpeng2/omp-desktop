@@ -68,16 +68,16 @@ kbd {
 .mark {
   flex: none;
   width: 22px;
-  height: 12px;
-  transform: skewY(-27deg);
-  background: linear-gradient(
-    90deg,
-    var(--accent) 0 29%,
-    transparent 29% 35%,
-    var(--accent) 35% 64%,
-    transparent 64% 70%,
-    var(--accent) 70%
-  );
+  height: 22px;
+  background: center / contain no-repeat url("../main/mark.png");
+}
+:root[data-theme="dark"] .mark {
+  background-image: url("../main/mark-dark.png");
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mark {
+    background-image: url("../main/mark-dark.png");
+  }
 }
 .workspace-location {
   display: flex;
@@ -344,7 +344,7 @@ dialog::backdrop {
 }
 .command-results [aria-current="true"] {
   background: var(--selected);
-  color: var(--accent);
+  color: var(--selected-fg);
   font-weight: 600;
 }
 .command-results .hint {
@@ -394,7 +394,6 @@ dialog::backdrop {
   }
 }
 @media (forced-colors: active) {
-  .mark,
   .dot {
     background: CanvasText;
   }

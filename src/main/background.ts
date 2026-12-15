@@ -18,7 +18,9 @@ export function background(
 ) {
   const handle = win.getNativeWindowHandle()
   if (bind && !bind(handle, true)) throw new DesktopError("io")
-  const tray = new Tray(mark())
+  const image = mark()
+  win.setIcon(image)
+  const tray = new Tray(image)
   tray.setToolTip("OMP Desktop")
   let generation = 0
   let hidden: number | undefined
@@ -62,7 +64,9 @@ export function background(
     })
   }
   function icon() {
-    tray.setImage(mark())
+    const current = mark()
+    win.setIcon(current)
+    tray.setImage(current)
     count(unread)
   }
   const menu = (ko: boolean) =>
