@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import type { FileTarget } from "../shared/files"
 import {
   type RuleApplication,
+  type RuleChange,
   type RuleComparison,
   type RuleDocument,
   type RuleInspection,
@@ -77,6 +78,7 @@ export function ProjectRules({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<{ name: RuleDocument; status: RuleApplication["status"] }>()
+  const [creation, setCreation] = useState(false)
   const active = useRef<string | undefined>(undefined)
   const mounted = useRef(true)
   const lang = ko ? 0 : 1
@@ -97,6 +99,7 @@ export function ProjectRules({
     setBusy(true)
     setError(undefined)
     setResult(undefined)
+    setCreation(false)
     setOpen(undefined)
     setPreview(undefined)
     const api = window.desktop.rules
@@ -156,21 +159,32 @@ export function ProjectRules({
     }
   }
 
-  async function apply(name: RuleDocument) {
+  async function apply({ name, kind }: Extract<RuleChange, { kind: "append" | "create" }>) {
     if (!target || !review || !preview || busy) return
     setBusy(true)
     setError(undefined)
     const { reviewId } = review
     const { planId } = preview
+    const scope = { ...target, reviewId, planId }
+    const api = window.desktop.rules
+    setCreation(kind === "create")
     try {
       const response = await value(
-        window.desktop.rules.apply({ ...target, reviewId, planId, document: name }),
+        kind === "create"
+          ? api.create({ ...scope, document: "AGENTS.md" })
+          : api.apply({ ...scope, document: name }),
       )
       if (mounted.current) setResult({ name, status: response.status })
     } catch (reason) {
       if (!mounted.current) return
       const code = failure(reason)
       if (code === "cancelled") setResult({ name, status: "unchanged" })
+      else if (kind === "create" && code === "conflict")
+        setError(
+          ko
+            ? "AGENTS.md를 만들지 않았습니다. 같은 이름의 파일이나 진행 중인 작업이 있는지 다시 확인하세요."
+            : "AGENTS.md was not created. Inspect again for a file with the same name or work in progress.",
+        )
       else if (code === "busy" || code === "conflict")
         setError(
           ko
@@ -197,6 +211,12 @@ export function ProjectRules({
     }
   }
 
+  const missing = review?.documents.some(
+    (doc) => doc.name === "AGENTS.md" && doc.status === "missing",
+  )
+  const canCreate =
+    missing && preview && !preview.readOnly && keys.every((key) => key === "tdd" || key === "sdd")
+
   return (
     <div className="min-w-0 wrap-anywhere break-keep">
       <div className="actions justify-between">
@@ -217,7 +237,13 @@ export function ProjectRules({
           disabled={busy || !target}
           onClick={() => load("inspect")}
         >
-          {review ? (ko ? "다시 확인" : "Inspect again") : ko ? "문서 확인" : "Inspect files"}
+          {review || creation
+            ? ko
+              ? "다시 확인"
+              : "Inspect again"
+            : ko
+              ? "문서 확인"
+              : "Inspect files"}
         </button>
       </div>
       <p className="hint mt-1">
@@ -249,9 +275,13 @@ export function ProjectRules({
           <bdi>{result.name}</bdi>
           {" · "}
           {result.status === "applied"
-            ? ko
-              ? "구역을 추가했습니다."
-              : "Sections added."
+            ? creation
+              ? ko
+                ? "문서를 만들었습니다."
+                : "File created."
+              : ko
+                ? "구역을 추가했습니다."
+                : "Sections added."
             : result.status === "unchanged"
               ? ko
                 ? "미반영"
@@ -296,7 +326,7 @@ export function ProjectRules({
                         className="secondary"
                         disabled={busy}
                         aria-expanded={showing}
-                        aria-label={ko ? name + " " + label : label + " " + name}
+                        aria-label={ko ? `${name} ${label}` : `${label} ${name}`}
                         onClick={() => load(name)}
                       >
                         {label}
@@ -342,9 +372,13 @@ export function ProjectRules({
             </div>
             <div className="actions justify-between mt-3">
               <span className="hint">
-                {ko
-                  ? "기존 문서에만 한 번에 하나씩 추가할 수 있습니다."
-                  : "Append to one existing file at a time."}
+                {missing
+                  ? ko
+                    ? "AGENTS.md를 만들려면 TDD나 SDD 또는 둘만 선택하세요."
+                    : "To create AGENTS.md, select only TDD, SDD or both."
+                  : ko
+                    ? "한 번에 한 문서에 구역을 추가할 수 있습니다."
+                    : "Append to one existing file at a time."}
               </span>
               <button
                 type="button"
@@ -394,10 +428,21 @@ export function ProjectRules({
                         type="button"
                         className="secondary"
                         disabled={busy}
-                        onClick={() => apply(file.name)}
-                        aria-label={ko ? file.name + "에 추가…" : "Append to " + file.name + "…"}
+                        onClick={() => apply(file)}
+                        aria-label={ko ? `${file.name}에 추가…` : `Append to ${file.name}…`}
                       >
                         {ko ? "추가…" : "Append…"}
+                      </button>
+                    )}
+                    {file.kind === "create" && file.name === "AGENTS.md" && canCreate && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => apply(file)}
+                        aria-label={ko ? "AGENTS.md 만들기…" : "Create AGENTS.md…"}
+                      >
+                        {ko ? "만들기…" : "Create…"}
                       </button>
                     )}
                   </div>
