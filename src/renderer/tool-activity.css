@@ -66,6 +66,48 @@ button.call-summary {
 .todo-phase bdi {
   white-space: pre-wrap;
 }
+.todo-panel {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  color: var(--fg);
+}
+.todo-panel > p {
+  padding: 16px;
+}
+.todo-panel .todo-phase + .todo-phase {
+  margin-top: 0;
+  border-top: 1px solid var(--line);
+}
+.todo-panel button {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  min-height: 40px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 0;
+  font-weight: 600;
+}
+.todo-panel button .hint {
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.todo-panel button[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.todo-panel .todo-phase :is(ul, p) {
+  user-select: text;
+  padding: 0 12px 8px 38px;
+}
+.todo-panel .todo-phase li {
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  padding-block: 6px;
+}
+@container tools (width < 380px) {
+  .todo-panel .todo-phase :is(ul, p) {
+    padding-inline-start: 16px;
+  }
+}
 .call-details {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
