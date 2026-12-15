@@ -10,6 +10,7 @@ import { expect, test } from "./desktop"
 test("R09-AC1 Git 변경에서 같은 파일의 두 범위를 구분하고 실제 인덱스와 디스크를 보존한다", async ({
   launch,
 }, info) => {
+  const app = await launch("ko", {}, 1.5)
   const work = await mkdtemp(join(await realpath(tmpdir()), "desk-git-"))
   try {
     const { executable, args, options } = gitCommand(work)
@@ -31,7 +32,6 @@ test("R09-AC1 Git 변경에서 같은 파일의 두 범위를 구분하고 실�
     await writeFile(join(work, "이진 파일"), Buffer.from([0, 3]))
     const index = join(work, ".git", "index")
     const before = await readFile(index)
-    const app = await launch("ko", {}, 1.5)
     const page = await app.firstWindow()
     await chooseFolder(app, work)
     await button(page, "폴더 추가").click()
@@ -92,6 +92,7 @@ test("R09-AC1 Git 변경에서 같은 파일의 두 범위를 구분하고 실�
     expect(await readFile(file, "utf8")).toBe("새 첫 문장\n선택한 본문\n")
     expect(await readFile(index)).toEqual(before)
   } finally {
+    await app.close()
     await rm(work, { recursive: true, force: true, maxRetries: 5 })
   }
 })
