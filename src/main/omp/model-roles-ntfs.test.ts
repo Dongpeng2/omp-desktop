@@ -75,13 +75,12 @@ $after = [IO.File]::GetAccessControl($file)
 [Console]::WriteLine($hidden -eq [IO.File]::GetAttributes($file).HasFlag([IO.FileAttributes]::Hidden))
 `
 
-async function checkSecurity(
+async function observe(
+  dir: string,
   target: string,
   kind: "plain" | "hidden" | "explicit" | "protected",
   attempt: () => Promise<void>,
 ) {
-  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-observer-"))
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
   const windows = process.env.SystemRoot as string
   const child = spawn(
     join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -122,8 +121,26 @@ async function checkSecurity(
 }
 
 function isolated() {
-  const base = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-roles-"))
-  onTestFinished(() => rmSync(base, { recursive: true, force: true, maxRetries: 3 }))
+  const work: Promise<void>[] = []
+  function temporary(prefix: string) {
+    const dir = mkdtempSync(join(realpathSync.native(tmpdir()), prefix))
+    onTestFinished(async () => {
+      // 시간 제한 뒤에도 관찰자와 파일 교체가 끝나기 전에는 어느 경로도 지우지 않는다.
+      await Promise.allSettled(work)
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+    })
+    return dir
+  }
+  function checkSecurity(
+    target: string,
+    kind: "plain" | "hidden" | "explicit" | "protected",
+    attempt: () => Promise<void>,
+  ) {
+    const observing = observe(temporary("desktop-observer-"), target, kind, attempt)
+    work.push(observing)
+    return observing
+  }
+  const base = temporary("desktop-roles-")
   const home = join(base, "합성 홈")
   const cwd = join(base, "합성 작업")
   const env = { HOME: home, USERPROFILE: home }
@@ -208,13 +225,35 @@ function isolated() {
     }
     return { recorded, fingerprint, publish, phases, request }
   }
-  return { home, cwd, global, project, globalFile, projectFile, review, profile, read, session }
+  return {
+    home,
+    cwd,
+    global,
+    project,
+    globalFile,
+    projectFile,
+    review,
+    profile,
+    read,
+    session,
+    checkSecurity,
+  }
 }
 
 test.each(["global", "project"] as const)(
   "R11-AC5 %s의 Plan 값만 교체하면 이전 지문은 만료되고 새 기록은 두 층에서 일치한다",
   async (scope) => {
-    const { global, project, globalFile, projectFile, review, profile, read, session } = isolated()
+    const {
+      global,
+      project,
+      globalFile,
+      projectFile,
+      review,
+      profile,
+      read,
+      session,
+      checkSecurity,
+    } = isolated()
     session.scope = scope
     const target = scope === "global" ? globalFile : projectFile
     const other = scope === "global" ? projectFile : globalFile
@@ -292,7 +331,7 @@ test.each(["config.yaml", "settings.json", "하드링크", "정션"])(
 test.each(["ADS", "읽기 전용", "hidden", "explicit", "protected"] as const)(
   "R11-AC5 지문은 같아도 %s 대상은 T10이 준비 전에 거부하고 소유자와 DACL을 보존한다",
   async (kind) => {
-    const { globalFile, projectFile, project, review, profile } = isolated()
+    const { globalFile, projectFile, project, review, profile, checkSecurity } = isolated()
     const { publish, phases, fingerprint } = review()
     const before = [file(globalFile), file(projectFile)]
     const stream = `${projectFile}:synthetic`
