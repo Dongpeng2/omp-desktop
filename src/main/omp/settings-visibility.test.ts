@@ -1,12 +1,20 @@
 import { expect, test } from "vitest"
 import { evaluateSettingCondition } from "./settings-visibility"
 
-const tui = { version: "19.6.1", host: "tui", sameSession: true }
+const v0 = {
+  version: "19.6.0",
+  sha256: "691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3",
+}
+const v1 = {
+  version: "19.6.1",
+  sha256: "1404178962e67a778da5cbb4d83a4cae92e1e5cd56214caac8cd853fc1435107",
+}
+const tui = { ...v1, host: "tui", sameSession: true }
 const ready = { ...tui, settingsInitialized: true }
 
 test("R11-AC6 같은 버전·세션의 CLI 터미널 관측만 사용하며 설정 초기화와 무관하다", () => {
-  for (const version of ["19.6.0", "19.6.1"]) {
-    const session = { ...tui, version, settingsInitialized: false }
+  for (const build of [v0, v1]) {
+    const session = { ...tui, ...build, settingsInitialized: false }
     expect(evaluateSettingCondition("macOS", { ...session, platform: "darwin" })).toBe(true)
     expect(evaluateSettingCondition("macOS", { ...session, platform: "win32" })).toBe(false)
     expect(evaluateSettingCondition("macOS", { ...session, platform: "unknown" })).toBeUndefined()
@@ -64,21 +72,89 @@ test.each([
   expect(evaluateSettingCondition(condition, { ...tui, settingsInitialized: false })).toBe(false)
 })
 
-test("R11-AC6 요청별 사용량은 표시가 꺼진 경우만 숨김으로 확정하고 항목 목록은 추측하지 않는다", () => {
-  for (const [value, expected] of [
-    [false, false],
-    [true, undefined],
-    ["false", undefined],
-    [undefined, undefined],
-  ] as const) {
-    const effective = {
-      "display.usage.enabled": { value, provenance: "global" },
-      "display.usage.items": { value: ["request.cost"], provenance: "global" },
+test("R11-AC6 요청별 사용량은 검증된 같은 TUI의 적용 목록에서만 판정한다", () => {
+  const enabledKey = "display.usage.enabled"
+  const itemsKey = "display.usage.items"
+  const enabled = { value: true, provenance: "global" }
+  const items = { value: ["turn.cost", "request.cost"], provenance: "project" }
+  const effective = { [enabledKey]: enabled, [itemsKey]: items }
+  const session = { ...ready, effective }
+  const condition = "requestUsageShown"
+  for (const build of [v0, v1]) {
+    for (const [value, expected] of [
+      [[], false],
+      [["turn.cost"], false],
+      [["turn.time", "turn.tokens", "turn.cost"], false],
+      [["request.time"], true],
+      [["turn.tokens", "request.foo"], true],
+      [["request."], true],
+      [["Request.cost", "request", "turn.request.foo"], false],
+      [[1], undefined],
+      [["request.foo", false], undefined],
+      ["request.time", undefined],
+      [undefined, undefined],
+    ] as const) {
+      expect(
+        evaluateSettingCondition(condition, {
+          ...session,
+          ...build,
+          effective: { ...effective, [itemsKey]: { ...items, value } },
+        }),
+      ).toBe(expected)
     }
-    expect(evaluateSettingCondition("requestUsageShown", { ...ready, effective })).toBe(expected)
+    for (const provenance of ["runtime", "overlay", "project", "global", "default"]) {
+      expect(
+        evaluateSettingCondition(condition, {
+          ...session,
+          ...build,
+          effective: {
+            [enabledKey]: { ...enabled, provenance },
+            [itemsKey]: { ...items, provenance },
+          },
+        }),
+      ).toBe(true)
+    }
   }
-  const effective = { "display.usage.enabled": { value: true, provenance: "default" } }
-  expect(evaluateSettingCondition("requestUsageShown", { ...ready, effective })).toBeUndefined()
+  for (const value of ["true", "false", 1, undefined]) {
+    expect(
+      evaluateSettingCondition(condition, {
+        ...session,
+        effective: { ...effective, [enabledKey]: { ...enabled, value } },
+      }),
+    ).toBeUndefined()
+  }
+  const off = { [enabledKey]: { ...enabled, value: false } }
+  expect(evaluateSettingCondition(condition, { ...session, effective: off })).toBe(false)
+  expect(
+    evaluateSettingCondition(condition, { ...session, effective: { ...effective, ...off } }),
+  ).toBe(false)
+  expect(evaluateSettingCondition(condition, { ...session, settingsInitialized: false })).toBe(
+    false,
+  )
+  for (const provenance of ["env", "unknown", undefined]) {
+    for (const key of [enabledKey, itemsKey] as const) {
+      const bad = { ...effective, [key]: { ...effective[key], provenance } }
+      expect(evaluateSettingCondition(condition, { ...session, effective: bad })).toBeUndefined()
+    }
+  }
+  for (const missing of [
+    { [enabledKey]: { value: true, provenance: "default" } },
+    { [itemsKey]: items },
+    Object.assign(Object.create({ [itemsKey]: items }), { [enabledKey]: enabled }),
+    Object.assign(Object.create({ [enabledKey]: enabled }), { [itemsKey]: items }),
+  ])
+    expect(evaluateSettingCondition(condition, { ...session, effective: missing })).toBeUndefined()
+  for (const other of [
+    { version: "19.7.0" },
+    { version: v0.version, sha256: v1.sha256 },
+    { version: v1.version, sha256: v0.sha256 },
+    { sha256: undefined },
+    { host: "rpc" },
+    { host: "acp" },
+    { sameSession: false },
+    { settingsInitialized: undefined },
+  ])
+    expect(evaluateSettingCondition(condition, { ...session, ...other })).toBeUndefined()
 })
 
 test("R11-AC6 미등록 조건이나 상속된 키는 초기화 상태나 값에 관계없이 미확인이다", () => {
@@ -130,7 +206,7 @@ test("R11-AC6 메모리 백엔드와 자동 사고는 해당 버전에서 유효
     expect(evaluateSettingCondition("hindsightActive", { ...ready, effective })).toBe(hindsight)
     expect(evaluateSettingCondition("mnemopiActive", { ...ready, effective })).toBe(mnemopi)
   }
-  for (const version of ["19.6.0", "19.6.1"]) {
+  for (const build of [v0, v1]) {
     for (const [value, expected] of [
       ["auto", true],
       ["minimal", false],
@@ -146,7 +222,7 @@ test("R11-AC6 메모리 백엔드와 자동 사고는 해당 버전에서 유효
       [undefined, undefined],
     ] as const) {
       const effective = { defaultThinkingLevel: { value, provenance: "overlay" } }
-      const session = { ...ready, version, effective }
+      const session = { ...ready, ...build, effective }
       expect(evaluateSettingCondition("autoThinkingActive", session)).toBe(expected)
     }
   }

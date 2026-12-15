@@ -1,5 +1,8 @@
+import { settingsSource } from "./settings-catalog"
+
 type CliObservation = {
   version?: string
+  sha256?: string
   host?: string
   sameSession?: boolean
   platform?: string
@@ -40,7 +43,7 @@ export function evaluateSettingCondition(
   condition: string,
   session: CliObservation,
 ): boolean | undefined {
-  if (session.version !== "19.6.0" && session.version !== "19.6.1") return
+  if (!settingsSource(session)) return
   if (session.host !== "tui" || session.sameSession !== true) return
 
   const { platform, terminalImagesIsNull, nativeRendering } = session
@@ -72,8 +75,22 @@ export function evaluateSettingCondition(
   if (!observation?.provenance || !sources.includes(observation.provenance)) return
   if (condition.endsWith("NotProject")) return observation.provenance !== "project"
   const { value } = observation
-  // 사용량 표시를 켜도 요청별 항목을 선택했다는 근거는 없다.
-  if (condition === "requestUsageShown") return value === false ? false : undefined
+  if (condition === "requestUsageShown") {
+    if (observation.provenance === "env" || typeof value !== "boolean") return
+    if (!value) return false
+    const itemsKey = "display.usage.items"
+    if (!Object.hasOwn(effective, itemsKey)) return
+    const items = effective[itemsKey]
+    if (!items?.provenance || items.provenance === "env" || !sources.includes(items.provenance))
+      return
+    if (!Array.isArray(items.value)) return
+    let shown = false
+    for (const item of items.value) {
+      if (typeof item !== "string") return
+      if (item.startsWith("request.")) shown = true
+    }
+    return shown
+  }
   if (key === "memory.backend") {
     if (typeof value !== "string" || !backends.includes(value)) return
     return value === (condition === "hindsightActive" ? "hindsight" : "mnemopi")

@@ -47,7 +47,7 @@ export type SettingDefinition = {
   type: "boolean" | "enum" | "number" | "string" | "array" | "record"
   editor: "boolean" | "enum" | "submenu" | "text" | "multiselect" | "providerLimits"
   source: string
-  evidence: "static" | "condition" | "runtime" | "missing-source"
+  evidence: "static" | "condition" | "runtime"
   condition?: string
   secret?: true
   ordered?: true
@@ -1526,7 +1526,7 @@ export const settings: readonly SettingDefinition[] = [
     type: "number",
     editor: "submenu",
     source: "session/settings.ts",
-    evidence: "missing-source",
+    evidence: "condition",
     condition: "usageAwareFallbackEnabled",
     choices: [
       ["5", "5%"],
@@ -1735,7 +1735,7 @@ export const settings: readonly SettingDefinition[] = [
     type: "number",
     editor: "submenu",
     source: "advisor/settings.ts",
-    evidence: "missing-source",
+    evidence: "condition",
     condition: "advisorEnabled",
     choices: [
       ["1", "1 note"],
@@ -2650,7 +2650,7 @@ export const settings: readonly SettingDefinition[] = [
     type: "string",
     editor: "text",
     source: "collab/settings.ts",
-    evidence: "missing-source",
+    evidence: "static",
     description: "Relay used by /collab (wss://host[:port])",
   },
   {
@@ -2705,7 +2705,7 @@ export const settings: readonly SettingDefinition[] = [
     type: "string",
     editor: "text",
     source: "commands/settings.ts",
-    evidence: "missing-source",
+    evidence: "static",
     description:
       "Share viewer/upload base used by /share (encrypted blob upload + viewer; links are <base>/<id>#<key>)",
   },
@@ -2747,7 +2747,7 @@ export const settings: readonly SettingDefinition[] = [
     type: "string",
     editor: "text",
     source: "stream/settings.ts",
-    evidence: "missing-source",
+    evidence: "static",
     description:
       "Live stream server used by `omp stream` (https://host[:port]); viewers watch at <base>/<your Stencil username>",
   },
@@ -3053,7 +3053,7 @@ export const settings: readonly SettingDefinition[] = [
     type: "string",
     editor: "text",
     source: "extensibility/settings.ts",
-    evidence: "missing-source",
+    evidence: "static",
     description:
       "Skillshare registry used by `omp skill` to install, search, and publish skills (https://host[:port])",
   },

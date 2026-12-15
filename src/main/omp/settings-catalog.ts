@@ -14,8 +14,14 @@ const sources = [
   },
 ]
 
+export function settingsSource(build: { version?: string; sha256?: string }) {
+  return sources.find(
+    (source) => source.version === build.version && source.sha256 === build.sha256,
+  )
+}
+
 export function findSettings(build: { version: string; sha256: string }, query: string) {
-  const source = sources.find((s) => s.version === build.version && s.sha256 === build.sha256)
+  const source = settingsSource(build)
   if (!source) return
   const term = query.trim().toLowerCase()
   return settings.filter((row) => {

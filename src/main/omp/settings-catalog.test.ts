@@ -104,11 +104,33 @@ test("R11-AC6 편집 분류가 실제 CLI 메뉴의 숨김, 순서 및 적용 �
     expect(rows.get(id)?.choices).toBeUndefined()
   }
   expect(rows.get("auth.unpausedProviders")?.condition).toBe("unpausedProvidersNotProject")
-  expect(rows.get("advisor.maxNotesPerUpdate")).toMatchObject({
-    evidence: "missing-source",
-    condition: "advisorEnabled",
-  })
 })
+
+test.each([v0, v1])(
+  "R11-AC6 $version · 두 조건부 수치 설정과 네 주소의 출처와 편집 방식을 구분한다",
+  (build) => {
+    const rows = new Map(findSettings(build, "")?.map((row) => [row.id, row]))
+    for (const [id, condition] of [
+      ["retry.usageReservePct", "usageAwareFallbackEnabled"],
+      ["advisor.maxNotesPerUpdate", "advisorEnabled"],
+    ] as const) {
+      expect(rows.get(id)).toMatchObject({
+        evidence: "condition",
+        condition,
+        editor: "submenu",
+        type: "number",
+      })
+    }
+    for (const key of [
+      "collab.relayUrl",
+      "share.serverUrl",
+      "stream.serverUrl",
+      "skills.registryUrl",
+    ]) {
+      expect(rows.get(key)).toMatchObject({ evidence: "static", type: "string", editor: "text" })
+    }
+  },
+)
 
 test.each([v0, v1])(
   "R11-AC6 $version · CLI에서 보이는 이름을 저장 키로 오인하지 않는다",
