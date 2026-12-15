@@ -39,7 +39,17 @@ const diff = z.strictObject({
   blocks: z.array(z.strictObject({ id, before: span, after: span })).max(50_000),
 })
 export type GitDiff = z.infer<typeof diff>
+const picked = {
+  action: z.enum(["stage", "unstage"]),
+  selection: z.union([z.literal("all"), z.array(id).min(1).max(50_000)]),
+}
+const previewRequest = selection.extend({ comparisonId: id, ...picked })
+const limited = z.strictObject({ limit: z.enum(["size", "lines"]) })
+const preview = z.strictObject({ path: entry.shape.path, ...picked, result: version })
+export type GitPreviewRequest = z.infer<typeof previewRequest>
+export type GitPreview = z.infer<typeof preview>
 export const changesApi = {
   list: operation("changes:list", z.strictObject({ link }), listing),
   diff: operation("changes:diff", selection, diff),
+  preview: operation("changes:preview", previewRequest, z.union([preview, limited])),
 }

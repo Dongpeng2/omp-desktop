@@ -9,15 +9,24 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new DesktopError("unsupported")
 }
 
+const maxBytes = 1024 * 1024
+const maxLines = 50_000
+
+export class SelectionLimit extends DesktopError {
+  constructor(readonly limit: "size" | "lines") {
+    super("unsupported")
+  }
+}
+
 type Lines = { size: number; slice(start: number, end: number): Buffer }
 
 function lines(bytes: Buffer): Lines {
-  check(bytes.length <= 1024 * 1024 && isUtf8(bytes))
+  check(bytes.length <= maxBytes && isUtf8(bytes))
   check(!/(?![\t\n]|\r\n)[\p{Cc}\p{Bidi_Control}]/u.test(bytes.toString()))
   const offsets = [0]
   let pos = 0
   while (pos < bytes.length) {
-    check(offsets.length <= 50_000)
+    check(offsets.length <= maxLines)
     const lf = bytes.indexOf(10, pos)
     pos = lf < 0 ? bytes.length : lf + 1
     offsets.push(pos)
@@ -50,6 +59,7 @@ function rebuild(a: Lines, b: Lines, changes: readonly Change[], selected?: Read
   let oldEnd = 0
   let newEnd = 0
   let copyFrom = 0
+  let lineCount = a.size
   for (const [index, { before: left, after: right }] of changes.entries()) {
     check(!index || left.at > oldEnd)
     check(a.slice(oldEnd, left.at).equals(b.slice(newEnd, right.at)))
@@ -58,12 +68,16 @@ function rebuild(a: Lines, b: Lines, changes: readonly Change[], selected?: Read
     const replacement = b.slice(right.at, newEnd)
     check(!a.slice(left.at, oldEnd).equals(replacement))
     if (selected && !selected.has(index)) continue
+    lineCount += right.count - left.count
     parts.push(a.slice(copyFrom, left.at), replacement)
     copyFrom = oldEnd
   }
   check(a.slice(oldEnd, a.size).equals(b.slice(newEnd, b.size)))
   parts.push(a.slice(copyFrom, a.size))
-  return Buffer.concat(parts)
+  if (lineCount > maxLines) throw new SelectionLimit("lines")
+  const size = parts.reduce((total, part) => total + part.length, 0)
+  if (size > maxBytes) throw new SelectionLimit("size")
+  return Buffer.concat(parts, size)
 }
 
 function blob(bytes: Buffer) {
