@@ -22,10 +22,6 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test --maxWorkers=1
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-          TMPDIR: ${{ runner.temp }}
       - run: pnpm build
       - name: Verify Windows setup, update custody and recovery
         shell: pwsh
