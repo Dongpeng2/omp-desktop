@@ -68,6 +68,12 @@ test("R04-AC6·7 대기 제거와 중단: 중복의 첫 항목만 제거하고 �
     await expect(input).toBeFocused()
     await expect(button(page, "추가 지시")).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: info.outputPath("steering-small.png") })
+    const guidance = page.getByText(/^OMP는 충돌 시/)
+    await guidance.scrollIntoViewIfNeeded()
+    await expect(guidance).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("steering-hint-small.png") })
+    await input.scrollIntoViewIfNeeded()
+    await expect(input).toBeFocused()
   } finally {
     await window.evaluate((win, bounds) => win.setBounds(bounds), initial)
   }
