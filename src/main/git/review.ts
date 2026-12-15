@@ -159,6 +159,7 @@ export class Review {
         after && [after.mode, hash("sha256", after.bytes)],
         blocks,
         picked,
+        index.work,
         index.object,
         index.candidateSha256,
       ]),
@@ -166,6 +167,6 @@ export class Review {
     result.originals()
     if (generation !== this.generation || origin(source) !== current.origin)
       throw new DesktopError("stale")
-    return { action, path, desired, scopeSha256, ...index }
+    return { action, path, desired, proof: current.proof, scopeSha256, ...index }
   }
 }

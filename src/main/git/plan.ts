@@ -50,7 +50,16 @@ export function planIndex(snapshot: CapturedIndex, path: string, desired: Versio
   if (!previous?.intent && previous?.mode === desired?.mode && previous?.oid === next.oid)
     throw new DesktopError("invalid")
   const object = next.oid && desired ? objectState(snapshot.target, next.oid, desired.bytes) : null
+  const { work, workStat } = entry
+  if (!!work !== !!workStat) throw new DesktopError("conflict")
   return {
+    work:
+      work && workStat
+        ? {
+            identity: `${workStat.dev}:${workStat.ino}`,
+            sha256: hash("sha256", work.bytes),
+          }
+        : null,
     rootIdentity,
     adminIdentity: location.adminIdentity,
     originalIdentity: `${stat.dev}:${stat.ino}`,

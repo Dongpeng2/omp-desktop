@@ -50,6 +50,7 @@ type Projection = {
   head: Version
   index: Version
   work: Version
+  workStat: BigIntStats | undefined
   flags: IndexFlag | null
   changes: Changes
 }
@@ -72,7 +73,14 @@ const mib = 1024 * 1024
 const empty = Buffer.alloc(0)
 
 function blocked(flags: IndexFlag | null): Projection {
-  return { head: null, index: null, work: null, flags, changes: { blocked: "unsupported" } }
+  return {
+    head: null,
+    index: null,
+    work: null,
+    workStat: undefined,
+    flags,
+    changes: { blocked: "unsupported" },
+  }
 }
 
 function supported(ok: unknown): asserts ok {
@@ -511,7 +519,7 @@ async function snapshot(
       }
       // 인덱스에서 제거한 파일이 디스크에 남아도 제외 규칙에 걸리면 미추적 목록에는 없다.
       if (changes.untracked && !untracked.has(path)) delete changes.untracked
-      entries.set(path, { head: null, index: null, work, flags: i, changes })
+      entries.set(path, { head: null, index: null, work, workStat: stat, flags: i, changes })
       if (work && workId && ((!i?.intent && i?.oid === workId.oid) || h?.oid === workId.oid))
         blobs.set(workId.oid, work.bytes)
       if (h) ids.add(h.oid)

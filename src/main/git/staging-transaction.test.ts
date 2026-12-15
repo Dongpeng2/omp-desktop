@@ -22,7 +22,8 @@ import { isDeepStrictEqual } from "node:util"
 import { deflateSync, inflateSync } from "node:zlib"
 import { afterAll, beforeAll, expect, test } from "vitest"
 import { DesktopError } from "../ipc"
-import { directory, file, read } from "../protection/git-index"
+import { inspectRoot } from "../paths"
+import { directory, file, read, stamp } from "../protection/git-index"
 import { objectHelper } from "../protection/object-helper.fixture"
 import { Objects } from "../protection/objects"
 import { candidate } from "./candidate"
@@ -30,6 +31,7 @@ import { directGit } from "./candidate-oracle.fixture"
 import { gitCommand, run } from "./command"
 import { decodeRawIndex } from "./flags"
 import { confirmIndexIntent, indexIntent } from "./index-intent"
+import { Review } from "./review"
 
 let base: string
 beforeAll(() => {
@@ -76,22 +78,26 @@ function object(root: string, oid: string) {
   return join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2))
 }
 
-async function fixture(format: Format, reuse: boolean, freshen = false) {
+function repository(format: Format) {
   const root = mkdtempSync(join(base, "root-"))
   const admin = join(root, ".git")
-  const index = join(admin, "index")
-  const path = join(root, "edit")
-  const previous = hash(format, old)
-  const target = object(root, hash(format, raw))
-  const fan = dirname(target)
-  mkdirSync(fan, { recursive: true })
-  if (reuse && !freshen) writeFileSync(target, deflateSync(raw, { level: 0 }), { flag: "wx" })
+  mkdirSync(join(admin, "objects"), { recursive: true })
   mkdirSync(join(admin, "refs"), { recursive: true })
   writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n", { flag: "wx" })
   writeFileSync(
     join(admin, "config"),
     `[core]\nrepositoryformatversion=1\n[extensions]\nobjectformat=${format}\n`,
   )
+  return { root, admin, index: join(admin, "index"), path: join(root, "edit") }
+}
+
+async function fixture(format: Format, reuse: boolean, freshen = false) {
+  const { root, admin, index, path } = repository(format)
+  const previous = hash(format, old)
+  const target = object(root, hash(format, raw))
+  const fan = dirname(target)
+  mkdirSync(fan, { recursive: true })
+  if (reuse && !freshen) writeFileSync(target, deflateSync(raw, { level: 0 }), { flag: "wx" })
   if (freshen) {
     const actual = await run(git(root), ["hash-object", "-w", "--no-filters", "--stdin"], work)
     expect(actual.toString().trim()).toBe(hash(format, raw))
@@ -118,9 +124,6 @@ async function fixture(format: Format, reuse: boolean, freshen = false) {
   })
   const oid = next.oid
   if (!oid || oid !== hash(format, raw)) throw new Error("객체 불일치")
-  const chain: string[] = []
-  for (let p = root; dirname(p) !== p; p = dirname(p)) chain.unshift(directory(p))
-  const encoded = Buffer.from(root).toString("base64")
   const objectRow = {
     id: randomUUID(),
     o1Token: randomUUID(),
@@ -144,30 +147,6 @@ async function fixture(format: Format, reuse: boolean, freshen = false) {
   const current = { ...approved, kind: "ordinary", status: "approved" }
   const proposal = indexIntent(approved, current)
   if (!proposal) throw new Error("승인 불일치")
-  const location = [encoded, chain.join(","), objectRow.admin]
-  const o1 = [
-    "O1",
-    objectRow.o1Token,
-    ...location,
-    objectRow.objects,
-    objectRow.fan,
-    oid,
-    work.length,
-  ]
-  const i1 = [
-    "I1",
-    approved.id,
-    ...location,
-    Buffer.from("edit").toString("base64"),
-    approved.rootIdentity,
-    source.identity,
-    source.sha256,
-    before.identity,
-    before.sha256,
-    before.mtime,
-    approved.candidateSha256,
-    next.bytes.length,
-  ]
   const checkScope = () =>
     directory(root) === approved.rootIdentity &&
     directory(admin) === objectRow.admin &&
@@ -180,27 +159,6 @@ async function fixture(format: Format, reuse: boolean, freshen = false) {
     readdirSync(join(admin, "refs")).length === 0
   const db = join(base, `${objectRow.id}.db`)
   const temp = join(fan, `.omp-${objectRow.o1Token}.tmp`)
-  const verifyCopy = async () => {
-    const copy = mkdtempSync(join(base, "copy-"))
-    const metadata = join(copy, ".git")
-    mkdirSync(join(metadata, "refs"), { recursive: true })
-    for (const name of ["HEAD", "config", "index"])
-      copyFileSync(join(admin, name), join(metadata, name))
-    for (const id of [previous, oid]) {
-      const dest = object(copy, id)
-      mkdirSync(dirname(dest), { recursive: true })
-      copyFileSync(object(root, id), dest)
-      expect(snapshot(dest).identity).not.toBe(snapshot(object(root, id)).identity)
-    }
-    const copied = snapshot(join(metadata, "index"))
-    expect(copied.identity).not.toBe(snapshot(index).identity)
-    expect(copied.bytes).toEqual(next.bytes)
-    const kept = decodeRawIndex(before.bytes, format).raw[1]
-    expect(decodeRawIndex(copied.bytes, format).raw[1]).toEqual(kept)
-    const entries = await run(git(copy), ["ls-files", "-s", "-z"])
-    expect(entries.toString()).toBe(`100644 ${oid} 0\tedit\0` + `100755 ${previous} 0\tkeep\0`)
-    expect(await run(git(copy), ["cat-file", "blob", oid])).toEqual(source.bytes)
-  }
   return {
     root,
     db,
@@ -214,9 +172,182 @@ async function fixture(format: Format, reuse: boolean, freshen = false) {
     target,
     temp,
     checkScope,
-    verifyCopy,
-    o1: o1.join(" "),
-    i1: i1.join(" "),
+    verifyCopy: () =>
+      verifyCopy(root, format, previous, before.bytes, next.bytes, oid, source.bytes),
+    ...commands(root, objectRow, proposal, source, work.length, next.bytes.length),
+  }
+}
+
+type IndexCommand = {
+  id: string
+  rootIdentity: string
+  originalIdentity: string
+  originalSha256: string
+  mtime: string
+  candidateSha256: string
+}
+
+function commands(
+  root: string,
+  row: { o1Token: string; admin: string; objects: string; fan: string; oid: string },
+  proposal: IndexCommand,
+  work: { identity: string; sha256: string },
+  length: number,
+  size: number,
+) {
+  const chain: string[] = []
+  for (let p = root; dirname(p) !== p; p = dirname(p)) chain.unshift(directory(p))
+  const location = [Buffer.from(root).toString("base64"), chain.join(","), row.admin]
+  const o1 = ["O1", row.o1Token, ...location, row.objects, row.fan, row.oid, length]
+  const i1 = [
+    "I1",
+    proposal.id,
+    ...location,
+    Buffer.from("edit").toString("base64"),
+    proposal.rootIdentity,
+    work.identity,
+    work.sha256,
+    proposal.originalIdentity,
+    proposal.originalSha256,
+    proposal.mtime,
+    proposal.candidateSha256,
+    size,
+  ]
+  return { o1: o1.join(" "), i1: i1.join(" ") }
+}
+
+async function verifyCopy(
+  root: string,
+  format: Format,
+  previous: string,
+  original: Buffer,
+  expected: Buffer,
+  oid: string,
+  desired: Buffer,
+  preview = false,
+) {
+  const admin = join(root, ".git")
+  const copy = mkdtempSync(join(base, "copy-"))
+  const metadata = join(copy, ".git")
+  mkdirSync(join(metadata, "refs"), { recursive: true })
+  for (const name of ["HEAD", "config"]) copyFileSync(join(admin, name), join(metadata, name))
+  const index = join(admin, "index")
+  const destIndex = join(metadata, "index")
+  if (preview) writeFileSync(destIndex, expected, { flag: "wx" })
+  else copyFileSync(index, destIndex)
+  for (const id of new Set([previous, oid])) {
+    const dest = object(copy, id)
+    mkdirSync(dirname(dest), { recursive: true })
+    copyFileSync(object(root, id), dest)
+    expect(snapshot(dest).identity).not.toBe(snapshot(object(root, id)).identity)
+  }
+  const copied = snapshot(destIndex)
+  expect(copied.identity).not.toBe(snapshot(index).identity)
+  expect(copied.bytes).toEqual(expected)
+  const kept = decodeRawIndex(original, format)
+  expect(decodeRawIndex(copied.bytes, format).raw[1]).toEqual(kept.raw[1])
+  const entries = await run(git(copy), ["ls-files", "-s", "-z"])
+  expect(entries.toString()).toBe(`100644 ${oid} 0\tedit\0` + `100755 ${previous} 0\tkeep\0`)
+  if (kept.entries[1]?.assume)
+    expect((await run(git(copy), ["ls-files", "-v", "-z"])).toString()).toBe("H edit\0h keep\0")
+  expect(await run(git(copy), ["cat-file", "blob", oid])).toEqual(desired)
+}
+
+const headText = "H1\n중간\nH2\n"
+const indexText = "I1\n중간\nI2"
+const diskText = "W1\n중간\nW2\n"
+const partial = "W1\n중간\nI2"
+
+async function reviewed(format: Format, action: "stage" | "unstage", fault: string) {
+  const { root, admin, index, path } = repository(format)
+  const blob = async (text: string) =>
+    (await run(git(root), ["hash-object", "-w", "--no-filters", "--stdin"], text)).toString().trim()
+  const head = await blob(headText)
+  const previous = await blob(indexText)
+  await run(
+    git(root),
+    ["update-index", "-z", "--index-info"],
+    `100644 ${head}\tedit\0` + `100755 ${previous}\tkeep\0`,
+  )
+  const tree = (await run(git(root), ["write-tree"])).toString().trim()
+  const commit = await run(
+    git(root),
+    ["hash-object", "-w", "-t", "commit", "--stdin"],
+    `tree ${tree}\nauthor Test <test@example.invalid> 1 +0000\ncommitter Test <test@example.invalid> 1 +0000\n\nfixture\n`,
+  )
+  mkdirSync(join(admin, "refs", "heads"))
+  writeFileSync(join(admin, "refs", "heads", "main"), commit)
+  await run(git(root), ["update-index", "--cacheinfo", `100644,${previous},edit`])
+  await run(git(root), ["update-index", "--assume-unchanged", "keep"])
+  writeFileSync(path, diskText)
+  writeFileSync(join(root, "keep"), indexText)
+  const expected = Buffer.from(action === "stage" ? partial : headText)
+  const oid = createHash(format).update(`blob ${expected.length}\0`).update(expected).digest("hex")
+  const target = object(root, oid)
+  if (action === "stage" && fault !== "missing fan") mkdirSync(dirname(target), { recursive: true })
+  if (fault === "future" || fault === "old") {
+    const time = Date.now() / 1000 + (fault === "future" ? 1 : -3) * 86400
+    utimesSync(target, time, time)
+  }
+  const workspace = inspectRoot(root)
+  const source = {
+    workspace,
+    repository: workspace,
+    revision: 1,
+    folder: mkdtempSync(join(base, "private-")),
+    check: () => expect(inspectRoot(root)).toEqual(workspace),
+  }
+  const review = new Review()
+  const link = { projectId: randomUUID(), workspaceId: randomUUID() }
+  const { files, revision } = await review.list(source, link)
+  const edit = files.find((file) => file.path === "edit")
+  if (!edit) throw new Error("비교 항목 없음")
+  const side = action === "stage" ? ("unstaged" as const) : ("staged" as const)
+  const selected = { id: edit.id, link, revision, side }
+  const diff = await review.diff(source, selected)
+  const first = diff.blocks[0]
+  if (!first || diff.blocks.length !== 2) throw new Error("두 블록 필요")
+  const selection = action === "stage" ? [first.id] : ("all" as const)
+  const request = { ...selected, action, selection, comparisonId: diff.comparisonId }
+  const before = snapshot(index)
+  const disk = snapshot(path)
+  const plan = await review.plan(source, request)
+  await expect(review.plan(source, request)).rejects.toThrow("stale")
+  expect(plan.desired?.bytes).toEqual(expected)
+  expect(plan.work).toEqual({ identity: disk.identity, sha256: disk.sha256 })
+  expect(plan.work?.sha256).not.toBe(hash("sha256", expected))
+  expect(plan.oid).toBe(oid)
+  expect(plan.format).toBe(format)
+  expect(plan.path).toBe("edit")
+  expect(plan.action).toBe(action)
+  expect(decodeRawIndex(before.bytes, format).entries[1]?.assume).toBe(true)
+  // diff는 원래 목록 ID로 다시 조회해 목록 proof와 출처를 대조한다. 새 블록 ID는 쓰지 않는다.
+  async function recheck() {
+    const fresh = await review.diff(source, selected)
+    expect(fresh.before).toEqual(diff.before)
+    expect(fresh.after).toEqual(diff.after)
+    expect(fresh.blocks.map(({ before, after }) => ({ before, after }))).toEqual(
+      diff.blocks.map(({ before, after }) => ({ before, after })),
+    )
+    expect(snapshot(index)).toStrictEqual(before)
+    expect(snapshot(path)).toStrictEqual(disk)
+    expect(directory(dirname(target))).toBe(plan.object?.fanIdentity)
+  }
+  return {
+    root,
+    admin,
+    index,
+    path,
+    previous,
+    expected,
+    target,
+    source,
+    diff,
+    request,
+    plan,
+    before,
+    disk,
+    recheck,
   }
 }
 
@@ -257,7 +388,7 @@ if (restore) {
   process.exit(0)
 }
 journal.exec(\`CREATE TABLE objects(id TEXT PRIMARY KEY, oid TEXT, token TEXT UNIQUE, data TEXT, UNIQUE(id,oid)) STRICT;
-  CREATE TABLE intentions(id TEXT PRIMARY KEY, objectId TEXT, oid TEXT, data TEXT,
+  CREATE TABLE intentions(id TEXT PRIMARY KEY, objectId TEXT, oid TEXT, data TEXT, binding TEXT,
     FOREIGN KEY(objectId,oid) REFERENCES objects(id,oid)) STRICT;
   CREATE TABLE restores(id TEXT PRIMARY KEY REFERENCES intentions(id), token TEXT UNIQUE, receipt TEXT) STRICT\`)
 const original = JSON.stringify(previous ? {...objectRow,previous,proposal} : objectRow)
@@ -307,6 +438,16 @@ const observed = await send(o1,Buffer.from(source,"base64"),fault.startsWith("O1
 await barrier("VERIFIED")
 let command = i1
 let record = original
+if (objectRow.approved) {
+  const receipt = JSON.parse(await take())
+  const {objects,fan,oid,backup,config,target} = objectRow
+  assert.deepEqual(observed,[(target.kind === "new" ? "CREATED " : "REUSED ")+receipt.identity,"DONE"])
+  record = JSON.stringify({...objectRow,receipt})
+  const result = journal.prepare("UPDATE objects SET data=? WHERE id=? AND data=?").run(record,objectRow.id,original)
+  assert.equal(result.changes,1)
+  await barrier("RECORDED")
+  command = ["I1O",i1.slice(3),objects,fan,oid,backup.length,receipt.identity,receipt.sha256,config.identity,config.sha256].join(" ")
+}
 if (previous) {
   const { identity,sha256,mtime,configId,configSha256 } = previous
   assert.deepEqual(observed,["REUSED "+identity,"DONE"])
@@ -324,8 +465,8 @@ if (previous) {
   await barrier("RECORDED")
   command = "I1F "+head+" "+freshened
 }
-const armed = journal.prepare("INSERT INTO intentions SELECT ?,id,oid,? FROM objects WHERE id=? AND oid=? AND data=?")
-  .run(proposal.id,JSON.stringify(proposal),objectRow.id,objectRow.oid,record)
+const armed = journal.prepare("INSERT INTO intentions SELECT ?,id,oid,?,? FROM objects WHERE id=? AND oid=? AND data=?")
+  .run(proposal.id,JSON.stringify(proposal),objectRow.approved ? record : null,objectRow.id,objectRow.oid,record)
 if (armed.changes === 1) {
   await barrier("INDEX")
   await send(command,Buffer.from(next,"base64"),fault.startsWith("I1-") ? fault.slice(3) : fault==="after-index"?fault:undefined)
@@ -342,6 +483,7 @@ function reopen(path: string) {
     const restore = db.prepare("SELECT * FROM restores").get()
     return {
       ...(restore && { restore: { ...restore } }),
+      ...(linked?.binding ? { binding: linked.binding } : {}),
       objectRow: JSON.parse(String(record?.data)),
       saved: linked && JSON.parse(String(linked.data)),
       objectId: linked?.objectId,
@@ -369,13 +511,13 @@ function recover(hasObject: boolean, index: string) {
   return index === "original" ? "not-applied" : "unverified"
 }
 
-function launchOwner() {
+function launchOwner(timeout = 5000) {
   const parent = spawn(
     process.execPath,
     ["--input-type=module", "-e", owner, join(base, "probe", "mutation.exe")],
     {
       cwd: base,
-      timeout: 5000,
+      timeout,
       windowsHide: true,
       env: { SystemRoot: process.env.SystemRoot, TEMP: base, TMP: base },
     },
@@ -573,19 +715,24 @@ async function guardedFixture(format: Format) {
 
 type Guarded = Awaited<ReturnType<typeof guardedFixture>>
 
-async function readBackup(sample: Guarded, row: Guarded["objectRow"]) {
+async function readBackup(
+  userData: string,
+  expectedOid: string | null,
+  expectedFormat: Format,
+  row: Guarded["objectRow"],
+) {
   const { backup, format, oid } = row
   for (const name of ["checkpoint-objects", "checkpoint-staging"])
-    if (!lstatSync(join(sample.userData, name), { throwIfNoEntry: false })?.isDirectory()) return
-  const bytes = await new Objects(sample.userData, objectHelper).get(backup.sha256)
+    if (!lstatSync(join(userData, name), { throwIfNoEntry: false })?.isDirectory()) return
+  const bytes = await new Objects(userData, objectHelper).get(backup.sha256)
   const actual = createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
   if (
     bytes.length === backup.length &&
     bytes.length <= 1024 * 1024 &&
     hash("sha256", bytes) === backup.sha256 &&
     actual === oid &&
-    oid === sample.next.oid &&
-    format === sample.objectRow.format
+    oid === expectedOid &&
+    format === expectedFormat
   )
     return bytes
 }
@@ -602,9 +749,300 @@ function changeRecord(db: string, record: { id: string }) {
   }
 }
 
+// 재시작 시에는 메모리의 계획·비교·승인 없이 격리한 기록과 실제 파일만 읽는다.
+async function restart(root: string, userData: string) {
+  const rows = reopen(join(userData, "intent.db"))
+  const row = rows.objectRow
+  if (rows.binding !== JSON.stringify(row) || rows.objectId !== row.id || rows.oid !== row.oid)
+    return "unverified"
+  const { approved, receipt, format, oid } = row
+  const admin = join(root, ".git")
+  const target = object(root, oid)
+  const index = join(admin, "index")
+  const lock = `${index}.lock`
+  const { bytes, mtime, identity } = snapshot(index)
+  const observed = confirmIndexIntent(
+    rows.saved,
+    { ...approved, kind: "ordinary", status: "approved" },
+    {
+      bytes,
+      mtime,
+      identity,
+      lockIdentity: lstatSync(lock, { throwIfNoEntry: false }) ? snapshot(lock).identity : null,
+    },
+  )
+  if (
+    observed.index === "unverified" ||
+    directory(root) !== approved.rootIdentity ||
+    directory(admin) !== approved.adminIdentity ||
+    directory(join(admin, "objects")) !== row.objects ||
+    !lstatSync(target, { throwIfNoEntry: false }) ||
+    directory(dirname(target)) !== row.fan ||
+    lstatSync(join(dirname(target), `.omp-${row.o1Token}.tmp`), { throwIfNoEntry: false })
+  )
+    return "unverified"
+  const actual = snapshot(target)
+  if (
+    actual.identity !== receipt.identity ||
+    actual.sha256 !== receipt.sha256 ||
+    actual.mtime !== receipt.mtime
+  )
+    return "unverified"
+  const work = snapshot(join(root, row.review.path))
+  const config = snapshot(join(admin, "config"))
+  if (
+    work.identity !== row.work.identity ||
+    work.sha256 !== row.work.sha256 ||
+    config.identity !== row.config.identity ||
+    config.sha256 !== row.config.sha256
+  )
+    return "unverified"
+  const desired = await readBackup(userData, oid, format, row)
+  if (!desired) return "unverified"
+  const objects = new Objects(userData, objectHelper)
+  const original = await objects.get(approved.originalSha256)
+  const previous = decodeRawIndex(original, format).entries[0]?.oid
+  if (!previous) throw new Error("원래 항목 없음")
+  const published = observed.index === "candidate"
+  await verifyCopy(
+    root,
+    format,
+    previous,
+    original,
+    published ? await objects.get(approved.candidateSha256) : original,
+    published ? oid : previous,
+    published ? desired : Buffer.from(indexText),
+  )
+  return { status: recover(true, observed.index), lock: observed.lock }
+}
+
+async function rehearse(format: Format, action: "stage" | "unstage", fault: string) {
+  const sample = await reviewed(format, action, fault)
+  const { root, admin, index, path, previous, expected, target, plan, before, disk } = sample
+  const { work, object: state, oid, desired, candidate } = plan
+  const lock = `${index}.lock`
+  if (!work || !oid || !state || !desired) throw new Error("게시 대상 없음")
+  const approved = {
+    id: randomUUID(),
+    action: plan.action,
+    rootIdentity: plan.rootIdentity,
+    adminIdentity: plan.adminIdentity,
+    scopeSha256: plan.scopeSha256,
+    originalIdentity: plan.originalIdentity,
+    originalSha256: plan.originalSha256,
+    candidateSha256: plan.candidateSha256,
+    mtime: plan.mtime,
+  }
+  const current = {
+    ...approved,
+    kind: "ordinary",
+    status: "approved",
+    rootIdentity: directory(root),
+    adminIdentity: directory(admin),
+    originalIdentity: before.identity,
+    originalSha256: before.sha256,
+    candidateSha256: hash("sha256", candidate),
+    mtime: before.mtime,
+  }
+  const proposal = indexIntent(approved, current)
+  if (!proposal) throw new Error("승인 불일치")
+  expect(indexIntent(approved, { ...current, scopeSha256: hash("sha256", "다른 비교") })).toBeNull()
+  expect(indexIntent(approved, { ...current, candidateSha256: disk.sha256 })).toBeNull()
+  expect(indexIntent(approved, { ...current, kind: "unsupported" })).toBeNull()
+  const noop = { ...approved, candidateSha256: before.sha256 }
+  expect(indexIntent(noop, { ...noop, kind: "ordinary", status: "approved" })).toBeNull()
+  const userData = mkdtempSync(join(base, "data-"))
+  const db = join(userData, "intent.db")
+  const fan = state.fanIdentity
+  const admit = () => {
+    if (!fan || directory(dirname(target)) !== fan) throw new DesktopError("unsupported")
+    if (state.kind === "loose") {
+      const stat = file(target)
+      const age = Date.now() - Number(stat.mtimeMs)
+      if (age < 0 || age >= 2 * 86400_000) throw new DesktopError("unsupported")
+      if (stamp(stat) !== state.stamp || snapshot(target).sha256 !== state.sha256)
+        throw new DesktopError("stale")
+    } else if (lstatSync(target, { throwIfNoEntry: false })) throw new DesktopError("stale")
+  }
+  if (["missing fan", "old", "future"].includes(fault)) {
+    const initial = evidence(root)
+    expect(admit).toThrow("unsupported")
+    expect(evidence(root)).toStrictEqual(initial)
+    expect(readdirSync(userData)).toEqual([])
+    return
+  }
+  admit()
+  if (!fan) throw new Error("객체 폴더 없음")
+  const objects = new Objects(userData, objectHelper)
+  const sha256 = await objects.put(desired.bytes)
+  expect(await objects.put(before.bytes)).toBe(approved.originalSha256)
+  expect(await objects.put(candidate)).toBe(approved.candidateSha256)
+  const config = snapshot(join(admin, "config"))
+  const objectRow = {
+    id: randomUUID(),
+    o1Token: randomUUID(),
+    format: plan.format,
+    oid,
+    admin: approved.adminIdentity,
+    objects: directory(join(admin, "objects")),
+    fan,
+    approved,
+    work,
+    target: state,
+    config: { identity: config.identity, sha256: config.sha256 },
+    backup: { sha256, length: desired.bytes.length },
+    review: {
+      proof: plan.proof,
+      revision: sample.source.revision,
+      path: plan.path,
+      request: sample.request,
+      diff: sample.diff,
+    },
+  }
+  const source = await readBackup(userData, oid, format, objectRow)
+  if (!source?.equals(expected)) throw new Error("선택한 원문 불일치")
+  const { parent, closed, readLine, go } = launchOwner(30_000)
+  try {
+    parent.stdin.write(
+      `${JSON.stringify({
+        db,
+        objectRow,
+        current,
+        proposal,
+        fault,
+        ...commands(root, objectRow, proposal, work, source.length, candidate.length),
+        source: source.toString("base64"),
+        next: candidate.toString("base64"),
+      })}\n`,
+    )
+    expect(await readLine()).toBe("OBJECT")
+    expect(reopen(db).objectRow).toStrictEqual(objectRow)
+    if (fault === "source") sample.source.revision++
+    if (fault === "work") writeFileSync(path, "다른 작업\n")
+    if (fault === "source" || fault === "work") {
+      const stale = evidence(root)
+      await expect(sample.recheck()).rejects.toThrow("stale")
+      expect(evidence(root)).toStrictEqual(stale)
+      expect(reopen(db).saved).toBeUndefined()
+      return
+    }
+    await sample.recheck()
+    admit()
+    go()
+    const response = await readLine()
+    expect(await readLine()).toBe("DONE")
+    expect(await readLine()).toBe("VERIFIED")
+    const { identity, sha256: compressed, mtime } = snapshot(target)
+    const receipt = { identity, sha256: compressed, mtime }
+    expect(response).toBe((state.kind === "new" ? "CREATED " : "REUSED ") + identity)
+    if (state.kind === "loose") admit()
+    go()
+    parent.stdin.write(`${JSON.stringify(receipt)}\n`)
+    expect(await readLine()).toBe("RECORDED")
+    const recorded = { ...objectRow, receipt }
+    expect(reopen(db).objectRow).toStrictEqual(recorded)
+    if (fault === "receipt") changeRecord(db, objectRow)
+    go()
+    if (fault === "receipt") {
+      expect(await readLine()).toBe("UNVERIFIED")
+      expect(await closed).toEqual([0, null])
+      expect(reopen(db).saved).toBeUndefined()
+      expect(await restart(root, userData)).toBe("unverified")
+      expect(snapshot(index)).toStrictEqual(before)
+      expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
+      return
+    }
+    expect(await readLine()).toBe("INDEX")
+    await verifyCopy(root, format, previous, before.bytes, candidate, oid, expected, true)
+    await sample.recheck()
+    expect(reopen(db)).toStrictEqual({
+      objectRow: recorded,
+      saved: proposal,
+      binding: JSON.stringify(recorded),
+      objectId: objectRow.id,
+      oid,
+    })
+    go()
+    const ready = await readLine()
+    if (!ready?.startsWith("READY ")) throw new Error(`잠금 실패: ${ready}`)
+    const bound = ready.slice(6)
+    expect(reopen(db).saved).toStrictEqual({ ...proposal, lockIdentity: bound })
+    go()
+    const interrupted = fault === "I1-receiving"
+    if (!interrupted) {
+      expect(await readLine()).toBe("PREPARED")
+      go()
+    }
+    if (fault === "success") {
+      expect(await readLine()).toBe(`PUBLISHED ${bound}`)
+      expect(await readLine()).toBe("DONE")
+      expect(await closed).toEqual([0, null])
+    } else {
+      expect(await readLine()).toBe("EXIT 91")
+      expect(parent.kill()).toBe(true)
+      expect(await closed).toEqual([null, "SIGTERM"])
+    }
+    if (interrupted) {
+      expect(snapshot(index)).toStrictEqual(before)
+      expect(snapshot(lock).identity).toBe(bound)
+      expect(snapshot(lock).bytes).toEqual(candidate.subarray(0, candidate.length >> 1))
+    } else expect(snapshot(index).identity).toBe(bound)
+    expect(snapshot(path)).toStrictEqual(disk)
+    const intact = evidence(root, userData)
+    expect(await restart(root, userData)).toEqual(
+      interrupted
+        ? { status: "not-applied", lock: "unverified" }
+        : { status: "applied", lock: "absent" },
+    )
+    expect(evidence(root, userData)).toStrictEqual(intact)
+    if (fault === "I1-renamed") {
+      writeFileSync(lock, "외부 작업", { flag: "wx" })
+      const foreign = evidence(root, userData)
+      expect(await restart(root, userData)).toBe("unverified")
+      expect(evidence(root, userData)).toStrictEqual(foreign)
+    } else {
+      const other = { ...recorded, approved: { ...approved, id: randomUUID() } }
+      changeRecord(db, other)
+      expect(await restart(root, userData)).toBe("unverified")
+    }
+  } finally {
+    if (!parent.signalCode && parent.exitCode === null) parent.kill()
+    await closed
+  }
+}
+
+for (const format of ["sha1", "sha256"] as const) {
+  test.each(["stage", "unstage"] as const)(
+    `F1-7 ${format} %s 작업 파일과 다른 선택 원문을 게시하고 Git 사본과 재개봉 대조`,
+    { timeout: 45_000 },
+    async (action) => {
+      await rehearse(format, action, "success")
+    },
+  )
+}
+test.each([
+  "source",
+  "work",
+  "missing fan",
+  "future",
+  "old",
+  "receipt",
+  "I1-receiving",
+  "I1-renamed",
+])(
+  "F1-7 %s 승인·영수증과 실제 잠금 및 중단 상태를 구별한다",
+  { timeout: 45_000 },
+  async (fault) => {
+    const reuse = ["work", "future", "old", "I1-renamed"].includes(fault)
+    await rehearse(reuse ? "sha256" : "sha1", reuse ? "unstage" : "stage", fault)
+  },
+)
+
 async function exerciseFresh(sample: Sample | Guarded, stop: string) {
   if ("userData" in sample)
-    expect(await readBackup(sample, sample.objectRow)).toEqual(sample.source.bytes)
+    expect(
+      await readBackup(sample.userData, sample.next.oid, sample.objectRow.format, sample.objectRow),
+    ).toEqual(sample.source.bytes)
   const { root, db, objectRow, current, proposal, o1, i1, source, next, target, before, index } =
     sample
   const config = snapshot(join(root, ".git", "config"))
@@ -809,7 +1247,7 @@ async function available(sample: Guarded, rows: ReturnType<typeof reopen>) {
   const { previous, freshened, proposal, ...row } = rows.objectRow
   if (!previous || !freshened || !proposal || !isDeepStrictEqual(row, sample.objectRow)) return
   try {
-    return await readBackup(sample, row)
+    return await readBackup(sample.userData, sample.next.oid, sample.objectRow.format, row)
   } catch (error) {
     if (!(error instanceof DesktopError && ["conflict", "io"].includes(error.code))) throw error
   }
