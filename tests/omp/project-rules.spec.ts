@@ -154,6 +154,8 @@ for (const ko of [true, false]) {
       await damagedView.click()
       await expect(settings.getByRole("alert")).toContainText(ko ? "인코딩" : "encoding")
       await page.screenshot({ path: info.outputPath("rules-encoding.png") })
+      await expect(settings.getByRole("alert")).toBeInViewport({ ratio: 1 })
+      await expect(settings.getByRole("alert")).toBeFocused()
       await expect(tdd).toBeChecked()
       await expect(show).toBeVisible()
       await expect(damagedView).toHaveCount(0)
@@ -196,6 +198,93 @@ for (const ko of [true, false]) {
       expect(await readFile(damaged)).toEqual(Buffer.of(255))
       expect(await readdir(selected)).toEqual(names)
       if (!ko) expect(await readFile(join(folder, "AGENTS.md"), "utf8")).toBe("local-only")
+      await page.keyboard.press("Control+Comma")
+      await expect(settings).toBeVisible()
+      await settings.getByRole("searchbox").fill("AGENTS.md")
+      await settings.getByRole("searchbox").press("Enter")
+      if (!ko) {
+        const admin = join(folder, ".git", "worktrees")
+        const names = await readdir(admin)
+        if (names.length !== 1 || !names[0]) throw Error("expected-one-worktree")
+        const lock = join(admin, names[0], "index.lock")
+        await writeFile(lock, "test", { flag: "wx" })
+        try {
+          await inspect.click()
+          await tdd.check()
+          await compare.click()
+          await expect(preview.or(settings.getByRole("alert"))).toBeVisible()
+          await page.screenshot({ path: info.outputPath("rules-locked.png") })
+          await expect(preview).toContainText("Git is busy")
+          await expect(preview).toContainText("테스트 우선 개발")
+          await expect(button(page, "Append to AGENTS.md…")).toHaveCount(0)
+          expect(await readFile(file, "utf8")).toBe(original)
+          expect(await readFile(lock, "utf8")).toBe("test")
+        } finally {
+          await rm(lock)
+        }
+      }
+      const selectAppend = async () => {
+        await inspect.click()
+        await tdd.check()
+        await compare.click()
+        await expect(preview).toContainText("테스트 우선 개발")
+      }
+      const append = button(page, ko ? "AGENTS.md에 추가…" : "Append to AGENTS.md…")
+      if (ko) await selectAppend()
+      else {
+        await expect(tdd).toBeChecked()
+        await compare.click()
+        await expect(append).toBeVisible()
+        await expect(preview).not.toContainText("Git is busy")
+        await expect(preview).toContainText("테스트 우선 개발")
+      }
+      await page.screenshot({ path: info.outputPath("rules-append.png") })
+      await expect(append).toBeInViewport({ ratio: 1 })
+      const title = ko ? "이 문서에 구역을 추가할까요?" : "Append sections to this file?"
+      const action = ko ? "추가" : "Append"
+      const requestAppend = async () => {
+        await append.press("Enter")
+        const confirmation = await prompt(app, title)
+        await expect(field(confirmation, ko ? "파일" : "File")).toHaveText(file)
+        await expect(field(confirmation, ko ? "추가할 내용" : "Sections to add")).toContainText(
+          "테스트 우선 개발",
+        )
+        await expect(confirmation.getByRole("alertdialog")).toContainText(
+          ko ? "암호화되지 않은" : "Unencrypted copies of both versions",
+        )
+        await expect(confirmation.getByRole("alertdialog")).not.toContainText(/literal|local-only/)
+        await confirmation.screenshot({ path: info.outputPath("rules-approval.png") })
+        return confirmation
+      }
+      await answer(await requestAppend(), action, false)
+      await expect(settings).toContainText(ko ? "미반영" : "Not applied")
+      await expect(append).toHaveCount(0)
+      expect(await readFile(file, "utf8")).toBe(original)
+      await selectAppend()
+      const changed = await requestAppend()
+      await writeFile(file, original + "external")
+      await answer(changed, action)
+      await expect(settings.getByRole("alert")).toContainText(ko ? "다시 확인" : "Inspect again")
+      expect(await readFile(file, "utf8")).toBe(original + "external")
+      await selectAppend()
+      await answer(await requestAppend(), action)
+      await expect(settings).toContainText(ko ? "추가했습니다" : "Sections added")
+      await expect(append).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath("rules-applied.png") })
+      const output = await readFile(file, "utf8")
+      expect(output.startsWith(original + "external\r\n\r\n")).toBe(true)
+      expect(output).toContain("테스트 우선 개발")
+      expect(output).not.toMatch(/(?<!\r)\n/)
+      expect(await readFile(changes, "utf8")).toBe("edited")
+      expect(await readFile(damaged)).toEqual(Buffer.of(255))
+      expect(await readdir(selected)).toEqual(names)
+      if (!ko) expect(await readFile(join(folder, "AGENTS.md"), "utf8")).toBe("local-only")
+      await inspect.click()
+      await tdd.check()
+      await compare.click()
+      await expect(preview).toContainText(ko ? "변경 없음" : "No changes")
+      await expect(append).toHaveCount(0)
+      await page.keyboard.press("Escape")
     },
   )
 }
