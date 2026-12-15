@@ -133,6 +133,19 @@
   font-size: inherit;
   scroll-margin-block: 12px;
 }
+.changes-result-meta {
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: var(--meta);
+  user-select: text;
+}
+.changes-result-meta code {
+  margin-left: auto;
+}
 .changes-hunk label {
   display: flex;
   align-items: center;

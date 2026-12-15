@@ -441,12 +441,10 @@ function IndexResult({ ko, preview, diff }: { ko: boolean; preview: GitPreview; 
           </Pages>
         </details>
       ) : null}
-      <div className="changes-versions">
-        <span>{!selected && scopeLabel(ko, 0, diff.blocks.length)}</span>
-        <span>
-          {result ? ending(result, ko) : ko ? "인덱스에서 삭제" : "Removed from index"}
-          {result && <code>{result.mode}</code>}
-        </span>
+      <div className="changes-result-meta">
+        {!selected && <span>{scopeLabel(ko, 0, diff.blocks.length)}</span>}
+        <span>{result ? ending(result, ko) : ko ? "인덱스에서 삭제" : "Removed from index"}</span>
+        {result && <code>{result.mode}</code>}
       </div>
       <Pages ko={ko} count={Math.ceil(lines.length / pageSize)}>
         {(page) =>
