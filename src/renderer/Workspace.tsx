@@ -503,6 +503,7 @@ export function Workspace({
                 run: () => projectState.select(p.projectId),
               })),
               { title: setup, run: () => setModal("runtime") },
+              { title: ompSettings, run: () => setModal("ompSettings") },
               { title: catalog, run: () => setModal("catalog") },
               ...(!selection.storageReadOnly
                 ? [{ title: ko ? "알림함" : "Notifications", run: openInbox }]
@@ -737,41 +738,7 @@ export function Workspace({
           ko={ko}
         />
       )}
-      {modal === "palette" && (
-        <Palette
-          ko={ko}
-          onClose={close}
-          commands={[
-            ...(Object.keys(actions) as Action[])
-              .filter((id) => id !== "palette")
-              .map((id) => ({
-                title: names[id],
-                shortcut: shortcuts[id],
-                run: actions[id],
-              })),
-            { title: open, run: projectState.open },
-            { title: newTask, run: start },
-            ...sessions.items
-              .filter((item) => !sessionList.pending && item.folder === "active")
-              .map((item) => ({
-                title: `${sessionTitle(item, ko)} · ${known.get(item.projectId) ?? "—"} · ${item.kind === "local" ? "Local" : "Worktree"} · ${item.sessionId.slice(0, 8)}`,
-                run: () => sessions.open(item),
-              })),
-            ...selection.projects.map((p) => ({
-              title: `${p.name} · ${p.displayPath}`,
-              run: () => projectState.select(p.projectId),
-            })),
-            { title: setup, run: () => setModal("runtime") },
-            { title: ompSettings, run: () => setModal("ompSettings") },
-            { title: catalog, run: () => setModal("catalog") },
-            ...(!selection.storageReadOnly
-              ? [{ title: ko ? "알림함" : "Notifications", run: openInbox }]
-              : []),
-            ...(view ? [{ title: ko ? "사용량" : "Usage", run: () => setModal("usage") }] : []),
-            { title: diagnostics, run: () => setModal("diagnostics") },
-          ]}
-        />
-      )}
+      {!view && palette?.()}
       {modal && modal !== "palette" && modal !== "usage" && modal !== "inbox" && (
         <SettingsDialog
           ko={ko}
