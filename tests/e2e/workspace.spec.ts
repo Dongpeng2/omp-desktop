@@ -68,8 +68,10 @@ test("R01-AC1 빈 프로젝트의 초기 배치와 각 도구 패널을 열고 �
   await expect(page.getByRole("tablist")).toBeHidden()
 })
 
-test("R01-AC1·R05-AC6 오른쪽 TODO를 키보드로 열고 작은 창에서도 네 탭과 닫기를 유지한다", async ({ launch }, info) => {
-  const app = await launch("en", {}, 1.5)
+test("R01-AC1·R05-AC6 오른쪽 TODO를 키보드로 열고 작은 창에서도 네 탭과 닫기를 유지한다", async ({
+  launch,
+}, info) => {
+  const app = await launch("en", {}, 1)
   const page = await app.firstWindow()
   await expect(page.getByRole("navigation", { name: "Projects" })).toBeVisible()
   await page.keyboard.press("Control+Shift+b")
@@ -84,8 +86,12 @@ test("R01-AC1·R05-AC6 오른쪽 TODO를 키보드로 열고 작은 창에서도
   await expect(changes).toBeFocused()
   await page.getByRole("tab", { name: "Agents" }).press("ArrowRight")
   await expect(todo).toBeFocused()
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(640, 440))
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([640, 440, 1.5])
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.setContentSize(640, 440),
+  )
+  await expect
+    .poll(() => page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]))
+    .toEqual([640, 440, 1])
   const right = page.getByRole("separator", { name: "Right panel width" })
   await right.press("End")
   await right.press("Home")
@@ -106,6 +112,11 @@ test("R01-AC1·R05-AC6 오른쪽 TODO를 키보드로 열고 작은 창에서도
   await expect(tabs).toBeHidden()
   await page.keyboard.press("Control+Shift+b")
   await expect(todo).toHaveAttribute("aria-selected", "true")
+  const restored = await (await launch("en", {}, 1.5)).firstWindow()
+  await expect(restored.getByRole("tab", { name: "TODO" })).toHaveAttribute("aria-selected", "true")
+  await expect(restored.getByRole("tabpanel", { name: "TODO" })).toContainText(
+    "Open a project folder",
+  )
 })
 test("R01-AC2 좌우 너비와 접힘을 재실행해도 유지하고 좁은 창에서 다시 연다", async ({
   launch,

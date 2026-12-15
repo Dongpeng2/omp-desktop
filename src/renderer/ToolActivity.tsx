@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react"
-import { type ReactNode, useEffect, useState } from "react"
+import { memo, type ReactNode, useEffect, useState } from "react"
+import { createPortal } from "react-dom"
 import type { ErrorCode } from "../shared/ipc"
 import { type TodoPhases, todoProgress } from "../shared/todo"
 import type { ToolCall, ToolState } from "../shared/tools"
@@ -253,14 +254,112 @@ function Calls({ ko, calls }: { ko: boolean; calls: ToolCall[] }) {
   )
 }
 
-function Todos({ ko, phases, title }: { ko: boolean; phases: TodoPhases; title: string }) {
-  const [open, setOpen] = useState(false)
+function TodoItems({ ko, tasks }: { ko: boolean; tasks: TodoPhases[number]["tasks"] }) {
   const states = {
     pending: ko ? "대기" : "Pending",
     in_progress: ko ? "진행 중" : "In progress",
     completed: ko ? "완료" : "Completed",
     abandoned: ko ? "포기" : "Abandoned",
   }
+  return (
+    <ul>
+      {tasks.map(({ status, content }, item) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: 같은 내용의 항목도 구분한다.
+        <li key={item}>
+          <span className="hint" data-state={status}>
+            {states[status]}
+          </span>
+          <bdi>{content}</bdi>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+// OMP의 한 세션은 최대 32단계다. 같은 제목도 번호로 구분한다.
+const ones = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"]
+function ordinal(n: number) {
+  return "X".repeat(Math.floor(n / 10)) + ones[n % 10]
+}
+
+type PanelProps = {
+  target?: HTMLElement | null
+  ko: boolean
+  connected: boolean
+  syncing: boolean
+  warning?: ErrorCode
+  phases?: TodoPhases
+}
+
+function panelHint({ ko, connected, syncing, warning, phases }: PanelProps) {
+  if (!connected || warning === "disconnected" || warning === "timeout")
+    return ko
+      ? "OMP 연결을 확인한 뒤 세션을 다시 여세요."
+      : "Check the OMP connection and reopen the session."
+  if (!phases) {
+    if (syncing) return ko ? "할 일 확인 중…" : "Checking tasks…"
+    if (warning)
+      return ko
+        ? "할 일을 확인하지 못했습니다. 세션을 다시 여세요."
+        : "Could not check tasks. Reopen the session."
+    return ko ? "이 세션은 도구가 꺼져 있습니다." : "Tools are off for this session."
+  }
+  if (!phases.length && !warning && !syncing) return ko ? "아직 할 일이 없습니다." : "No tasks yet."
+}
+
+// 세션에만 연결해 탭을 바꿔도 직접 펼치거나 접은 상태를 유지한다.
+export const TodoPanel = memo(function TodoPanel(props: PanelProps) {
+  const { ko, target, phases, warning, syncing } = props
+  const [choices, setChoices] = useState<Record<number, { name: string; open: boolean }>>({})
+  if (!target) return null
+  const hint = panelHint(props)
+  if (hint || !phases) return createPortal(<p>{hint}</p>, target)
+  return createPortal(
+    <>
+      {(warning || syncing) && (
+        <p>{ko ? "마지막으로 확인한 목록입니다." : "Showing the last known tasks."}</p>
+      )}
+      {phases.map((phase, index) => {
+        const { name, tasks } = phase
+        const counts = todoProgress([phase])
+        const chosen = choices[index]
+        const open =
+          chosen?.name === name ? chosen.open : tasks.some((task) => task.status === "in_progress")
+        return (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 단계 번호와 제목이 함께 한 항목을 식별한다.
+          <div className="todo-phase" key={`${index}:${name}`}>
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => setChoices((prev) => ({ ...prev, [index]: { name, open: !open } }))}
+            >
+              <ChevronRight aria-hidden="true" />
+              <span>
+                {ordinal(index + 1)}. <bdi>{name}</bdi>
+              </span>
+              {counts && (
+                <span className="hint">
+                  {counts.total > 0 && `${counts.completed}/${counts.total}`}
+                  {counts.abandoned > 0 && ` ${ko ? "포기" : "Abandoned"} ${counts.abandoned}`}
+                </span>
+              )}
+            </button>
+            {open &&
+              (tasks.length ? (
+                <TodoItems ko={ko} tasks={tasks} />
+              ) : (
+                <p>{ko ? "이 단계에 할 일이 없습니다." : "No tasks in this phase."}</p>
+              ))}
+          </div>
+        )
+      })}
+    </>,
+    target,
+  )
+})
+
+function Todos({ ko, phases, title }: { ko: boolean; phases: TodoPhases; title: string }) {
+  const [open, setOpen] = useState(false)
   return (
     <>
       <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
@@ -275,17 +374,7 @@ function Todos({ ko, phases, title }: { ko: boolean; phases: TodoPhases; title: 
               <h2>
                 <bdi>{name}</bdi>
               </h2>
-              <ul>
-                {tasks.map(({ status, content }, item) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 같은 내용의 항목도 구분한다.
-                  <li key={item}>
-                    <span className="hint" data-state={status}>
-                      {states[status]}
-                    </span>
-                    <bdi>{content}</bdi>
-                  </li>
-                ))}
-              </ul>
+              <TodoItems ko={ko} tasks={tasks} />
             </section>
           ))}
         </ActivityDialog>
