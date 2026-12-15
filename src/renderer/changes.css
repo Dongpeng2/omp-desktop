@@ -1,0 +1,167 @@
+.tools:has(.changes-panel) {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+.tools [role="tabpanel"]:has(> .changes-panel) {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  align-items: stretch;
+  padding: 0;
+}
+.changes-panel {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  color: var(--fg);
+  font-size: 14px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.changes-views {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+}
+.changes-views [aria-pressed="false"] {
+  color: var(--muted);
+}
+.changes-views [aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--selected);
+  font-weight: 600;
+}
+.changes-views .icon-button {
+  margin-left: auto;
+}
+.changes-scroll,
+.changes-panel > p {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.changes-panel > p,
+.changes-scroll > p,
+.changes-scroll header {
+  padding: 8px 12px;
+  font-size: var(--meta);
+  user-select: text;
+}
+.changes-panel > [role="alert"],
+.changes-scroll > [role="alert"] {
+  color: var(--error);
+}
+.changes-scroll summary,
+.changes-scroll h2 {
+  min-height: 36px;
+  padding: 8px 12px;
+  background: var(--input);
+}
+.changes-scroll summary {
+  cursor: pointer;
+}
+.changes-scroll summary:hover {
+  background: var(--hover);
+}
+.changes-scroll :where(summary) span {
+  margin-left: 12px;
+}
+.changes-scroll :where(summary, header) span,
+.changes-file span,
+.changes-versions {
+  color: var(--muted);
+  font-size: var(--meta);
+}
+.changes-pages {
+  justify-content: space-between;
+  padding: 4px 12px;
+  color: var(--muted);
+  font-size: var(--meta);
+}
+.changes-file {
+  width: 100%;
+  min-height: 36px;
+  border-radius: 0;
+  padding-inline: 12px;
+}
+.changes-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: var(--meta);
+  user-select: text;
+}
+.changes-scroll .changes-warning,
+.changes-warning span {
+  color: var(--warning);
+}
+.changes-versions code {
+  display: block;
+}
+.changes-file bdi {
+  margin-right: auto;
+}
+.changes-file span {
+  flex: none;
+}
+.changes-scroll bdi,
+.changes-scroll pre,
+.changes-versions,
+.changes-hunk {
+  user-select: text;
+  word-break: normal;
+}
+.changes-versions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.changes-hunk {
+  background: color-mix(in srgb, var(--accent) 9%, var(--tool));
+  color: var(--muted);
+  padding: 4px 12px;
+}
+.changes-line {
+  display: grid;
+  grid-template-columns: 5ch 1ch minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 4px 12px;
+  font: 14px / 1.5 var(--mono);
+}
+.changes-before,
+.changes-after {
+  background: color-mix(in srgb, currentColor 12%, var(--tool));
+}
+.changes-before {
+  color: var(--error);
+}
+.changes-after {
+  color: var(--success);
+}
+.changes-line span:first-child {
+  text-align: end;
+  color: var(--muted);
+}
+.changes-line pre {
+  font: inherit;
+  color: var(--fg);
+  white-space: pre-wrap;
+  tab-size: 4;
+}
+@container tools (height >= 360px) {
+  section.changes-scroll header {
+    position: sticky;
+    top: 0;
+    background: var(--tool);
+    z-index: 1;
+  }
+  section.changes-scroll {
+    scroll-padding-top: 80px;
+  }
+}
+@container tools (height < 160px) {
+  .changes-panel {
+    display: block;
+    overflow: auto;
+  }
+}

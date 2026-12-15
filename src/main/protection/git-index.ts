@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process"
+import { type ExecFileOptions, execFile, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   type BigIntStats,
@@ -12,13 +12,14 @@ import {
 } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { isDeepStrictEqual, promisify } from "node:util"
+import { gitCommand } from "../git/command"
+import { decodeRawIndex, type RawIndex } from "../git/flags"
 import { DesktopError } from "../ipc"
 import { inspectRoot, type Root, within } from "../paths"
-import { gitCommand } from "../worktrees"
 import { type Objects, separate, validateName } from "./objects"
 import type { IndexRef } from "./types"
 
-function verify(root: Root) {
+export function verify(root: Root) {
   const actual = inspectRoot(root.displayPath)
   if (
     actual.displayPath !== root.displayPath ||
@@ -28,28 +29,28 @@ function verify(root: Root) {
     throw new DesktopError("stale")
 }
 
-function present(path: string) {
+export function present(path: string) {
   return lstatSync(path, { throwIfNoEntry: false, bigint: true })
 }
 
-function directory(path: string) {
+export function directory(path: string) {
   const stat = present(path)
   if (!stat?.isDirectory() || !stat.ino || realpathSync.native(path) !== path)
     throw new DesktopError("denied")
   return `${stat.dev}:${stat.ino}`
 }
 
-function file(path: string, stat = present(path)) {
+export function file(path: string, stat = present(path)) {
   if (!stat?.isFile() || !stat.ino || stat.nlink !== 1n || realpathSync.native(path) !== path)
     throw new DesktopError("denied")
   return stat
 }
 
-function stamp(stat: BigIntStats) {
+export function stamp(stat: BigIntStats) {
   return `${stat.dev}:${stat.ino}:${stat.nlink}:${stat.size}:${stat.mode}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.birthtimeNs}`
 }
 
-function read(path: string, expected: BigIntStats) {
+export function read(path: string, expected: BigIntStats) {
   if (expected.size > 0x7fffffffn) throw new DesktopError("unsupported")
   const fd = openSync(path, "r")
   try {
@@ -79,14 +80,15 @@ function pointer(base: string, name: string, prefix = "") {
   return target
 }
 
-function metadataTree(path: string): boolean {
+export function metadataTree(path: string, budget?: { left: number }): boolean {
   directory(path)
   let empty = true
   for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (budget && --budget.left < 0) throw new DesktopError("unsupported")
     if (entry.name.endsWith(".lock")) throw new DesktopError("conflict")
     if (entry.name.endsWith(".promisor")) throw new DesktopError("unsupported")
     const child = join(path, entry.name)
-    if (entry.isDirectory()) empty = metadataTree(child) && empty
+    if (entry.isDirectory()) empty = metadataTree(child, budget) && empty
     else {
       file(child)
       empty = false
@@ -112,7 +114,7 @@ function looseObjects(common: string, ids: Map<string, string>) {
   }
 }
 
-function location(root: Root, repository: Root) {
+export function location(root: Root, repository: Root, budget?: { left: number }) {
   verify(repository)
   const common = join(repository.displayPath, ".git")
   const commonIdentity = directory(common)
@@ -135,9 +137,9 @@ function location(root: Root, repository: Root) {
   }
   const db = join(common, "objects")
   const database = directory(db)
-  const noRefs = metadataTree(join(common, "refs"))
+  const noRefs = metadataTree(join(common, "refs"), budget)
   for (const path of [join(db, "pack"), join(db, "info"), join(common, "info")])
-    if (present(path)) metadataTree(path)
+    if (present(path)) metadataTree(path, budget)
   for (const name of ["packed-refs", "shallow"]) {
     const path = join(common, name)
     if (present(path)) file(path)
@@ -219,8 +221,9 @@ function symbolicHead(admin: string, oidLength: number) {
 }
 
 type GitLocation = { admin: string; common: string }
+export type Plumbing = { executable: string; args: string[]; options: ExecFileOptions }
 
-function plumbing(cwd: string, { admin, common }: GitLocation) {
+export function plumbing(cwd: string, { admin, common }: GitLocation) {
   const { executable, args, options } = gitCommand(cwd)
   args.push(
     "--no-replace-objects",
@@ -242,6 +245,10 @@ async function entriesFor(cwd: string, location: GitLocation, bytes: Buffer): Pr
     ...options,
     encoding: "buffer",
   })
+  return parseEntries(stdout, bytes)
+}
+
+export function parseEntries(stdout: Buffer, bytes: Buffer): Entries {
   const entries: Entries = []
   const spelling = new Map<string, string>()
   let start = 0
@@ -276,12 +283,151 @@ async function entriesFor(cwd: string, location: GitLocation, bytes: Buffer): Pr
   return entries
 }
 
+// 같은 위조 TREE가 양쪽에 있어도 통과할 수 없다. 정렬된 원본 항목으로 유효한
+// 각 디렉터리의 Git tree 객체를 재구성한다. 무효 노드는 OID를 제공하지 않는다.
+function verifyTree(index: RawIndex, format: "sha1" | "sha256") {
+  const nodes = new Map<string, { oid: string; count: number; parts: Buffer[] }>()
+  for (const { prefix, oid } of index.tree) {
+    nodes.set(prefix, { oid, count: 0, parts: [] })
+  }
+  for (const entry of index.entries) {
+    const path = entry.relativePath
+    let parent = nodes.get("")
+    let start = 0
+    while (parent) {
+      parent.count++
+      const slash = path.indexOf("/", start)
+      const child = slash < 0 ? undefined : nodes.get(path.slice(0, slash + 1))
+      if (parent.oid) {
+        if (entry.intent || (slash >= 0 && !child?.oid)) throw new DesktopError("unsupported")
+        if (!child?.count) {
+          const name = child ? path.slice(start, slash) : path.slice(start)
+          const mode = child ? "40000" : entry.mode
+          parent.parts.push(
+            Buffer.from(`${mode} ${name}\0`),
+            Buffer.from(child?.oid ?? entry.oid, "hex"),
+          )
+        }
+      }
+      parent = child
+      start = slash + 1
+    }
+  }
+  for (const { prefix, entries, oid } of index.tree) {
+    if (entries < 0) continue
+    const node = nodes.get(prefix)
+    if (!node || node.count !== entries || (prefix && !entries))
+      throw new DesktopError("unsupported")
+    const size = node.parts.reduce((total, part) => total + part.length, 0)
+    const hash = createHash(format).update(`tree ${size}\0`)
+    for (const part of node.parts) hash.update(part)
+    if (hash.digest("hex") !== oid) throw new DesktopError("unsupported")
+  }
+}
+
+function verifyPaths(index: RawIndex) {
+  const spelling = new Map<string, string>()
+  function register(parent: string, name: string, directory: boolean) {
+    validateName(name)
+    if (/~\d+(?:\.|$)/.test(name)) throw new DesktopError("unsupported")
+    const path = parent + name
+    const key = path.toUpperCase()
+    const exact = directory ? `${path}/` : path
+    const seen = spelling.get(key)
+    if (seen && seen !== exact) throw new DesktopError("unsupported")
+    spelling.set(key, exact)
+    if (spelling.size > 10_000) throw new DesktopError("unsupported")
+    return exact
+  }
+  for (const { relativePath } of index.entries) {
+    const parts = relativePath.split("/")
+    if (parts.length > 257) throw new DesktopError("unsupported")
+    let prefix = ""
+    for (const [i, name] of parts.entries()) prefix = register(prefix, name, i < parts.length - 1)
+  }
+  for (const { prefix } of index.tree) {
+    if (!prefix) continue
+    const start = prefix.lastIndexOf("/", prefix.length - 2) + 1
+    register(prefix.slice(0, start), prefix.slice(start, -1), true)
+  }
+}
+
+export function verifyCandidate(
+  original: Buffer | undefined,
+  candidate: Buffer,
+  format: "sha1" | "sha256",
+  path: string,
+  desired: { mode: string; oid: string } | null,
+): void {
+  const before = original && decodeRawIndex(original, format)
+  const after = decodeRawIndex(candidate, format)
+  const previous = before?.entries.find((entry) => entry.relativePath === path)
+  const position = after.entries.findIndex((entry) => entry.relativePath === path)
+  const target = after.entries[position]
+  if (
+    previous?.assume ||
+    previous?.skip ||
+    (previous?.intent && !desired) ||
+    target?.assume ||
+    target?.skip ||
+    target?.intent
+  )
+    throw new DesktopError("unsupported")
+  if (desired ? target?.mode !== desired.mode || target.oid !== desired.oid : !previous || target)
+    throw new DesktopError("conflict")
+  // --index-info는 대상의 mode 외 stat 필드를 0으로 초기화한다.
+  const record = after.raw[position]
+  if (record?.subarray(0, 40).some((byte, i) => (i < 24 || i >= 28) && byte !== 0))
+    throw new DesktopError("conflict")
+
+  let next = 0
+  for (const [i, entry] of after.entries.entries()) {
+    if (entry === target) continue
+    if (previous && before?.entries[next] === previous) next++
+    const prior = before?.raw[next++]
+    if (!prior || !after.raw[i]?.equals(prior)) throw new DesktopError("conflict")
+  }
+  if (previous && before?.entries[next] === previous) next++
+  if (next !== (before?.entries.length ?? 0)) throw new DesktopError("conflict")
+
+  if ((before?.tree.length ?? 0) !== after.tree.length) throw new DesktopError("conflict")
+  for (const [i, node] of after.tree.entries()) {
+    const saved = before?.tree[i]
+    if (
+      !saved ||
+      node.prefix !== saved.prefix ||
+      node.children !== saved.children ||
+      (path.startsWith(node.prefix)
+        ? node.entries !== -1
+        : node.entries !== saved.entries || node.oid !== saved.oid)
+    )
+      throw new DesktopError("conflict")
+  }
+
+  // 추가·교체 때는 후보, 제거 때는 원본 하나에 양쪽의 모든 경로가 있다.
+  verifyPaths(!desired && before ? before : after)
+  if (before?.tree.length) verifyTree(before, format)
+}
+
 async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, objects: Objects) {
   const ids = new Map<string, string>()
   for (const entry of entries) if (entry.mode !== "160000") ids.set(entry.oid, "")
   if (!ids.size) return ids
   looseObjects(location.common, ids)
-  const { executable, args, options } = plumbing(cwd, location)
+  await readBlobs(plumbing(cwd, location), ids.keys(), 0x7fffffff, async (oid, bytes) => {
+    ids.set(oid, await objects.put(bytes))
+  })
+  for (const entry of entries) if (entry.mode !== "160000") entry.blob = ids.get(entry.oid)
+  return ids
+}
+
+export async function readBlobs(
+  { executable, args, options }: Plumbing,
+  oids: Iterable<string>,
+  maxBytes: number,
+  put: (oid: string, bytes: Buffer) => void | Promise<void>,
+) {
+  const ids = Array.from(oids)
   const child = spawn(executable, [...args, "cat-file", "--batch"], {
     ...options,
     stdio: ["pipe", "pipe", "ignore"],
@@ -291,7 +437,7 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
   child.once("close", finish)
   child.stdin.on("error", () => child.kill())
   try {
-    child.stdin.end(`${Array.from(ids.keys()).join("\n")}\n`)
+    child.stdin.end(`${ids.join("\n")}\n`)
     // --batch: 헤더와 바이너리는 서로 다른 청크에 걸칠 수 있다. 객체 하나씩 검증·저장한다.
     const stream = child.stdout[Symbol.asyncIterator]()
     let chunk: Buffer = Buffer.alloc(0)
@@ -300,7 +446,7 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
       if (next.done) throw new DesktopError("io")
       chunk = next.value
     }
-    for (const oid of ids.keys()) {
+    for (const oid of ids) {
       let header = ""
       while (true) {
         if (!chunk.length) await more()
@@ -314,7 +460,7 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
       const match = /^([0-9a-f]+) blob (\d+)\n$/.exec(header)
       if (!match || match[1] !== oid) throw new DesktopError("io")
       const length = Number(match[2])
-      if (length > 0x7fffffff) throw new DesktopError("unsupported")
+      if (length > maxBytes) throw new DesktopError("unsupported")
       const bytes = chunk.length >= length ? chunk.subarray(0, length) : Buffer.allocUnsafe(length)
       if (chunk.length >= length) chunk = chunk.subarray(length)
       else {
@@ -333,12 +479,10 @@ async function saveBlobs(cwd: string, location: GitLocation, entries: Entries, o
       if (!chunk.length) await more()
       if (hash !== oid || chunk[0] !== 10) throw new DesktopError("io")
       chunk = chunk.subarray(1)
-      ids.set(oid, await objects.put(bytes))
+      await put(oid, bytes)
     }
     if (chunk.length || !(await stream.next()).done || (await closed) !== 0)
       throw new DesktopError("io")
-    for (const entry of entries) if (entry.mode !== "160000") entry.blob = ids.get(entry.oid)
-    return ids
   } finally {
     if (child.exitCode === null) child.kill()
     await closed

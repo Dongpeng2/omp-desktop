@@ -258,6 +258,78 @@ test("R03-AC2 Git 쓰기 실패 시 원본·다른 작업의 잠금과 승인 �
   expect(trees.require(projectId, workspaceId).displayPath).toBe(root)
 })
 
+test("R03-AC1 일반 복제 설정과 분리 HEAD에서는 확인한 변경 없음과 조회 실패를 구분한다", async () => {
+  const { trees, root, projectId, workspaceId } = repository()
+  const status = () => trees.status(projectId, workspaceId)
+  git(root, "config", "remote.origin.url", "synthetic")
+  git(root, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+  git(root, "config", "branch.main.remote", "origin")
+  git(root, "config", "branch.main.merge", "refs/heads/main")
+  expect(await status()).toEqual({ state: "ready", branch: "main", changes: 0 })
+  git(root, "switch", "-q", "--detach")
+  expect(await status()).toEqual({ state: "ready", branch: "(detached)", changes: 0 })
+  git(root, "config", "include.path", "unused")
+  expect(await status()).toEqual({ state: "ready", branch: "(detached)" })
+})
+
+test("R09-AC1 신뢰한 프로젝트도 상태 조회로 clean 필터를 실행하지 않고 확인한 브랜치만 반환한다", async () => {
+  const { trees, root, projectId, workspaceId } = repository()
+  git(root, "config", "filter.fixture.clean", "echo ran > filtered; cat")
+  writeFileSync(join(root, ".gitattributes"), "file filter=fixture\n")
+  writeFileSync(join(root, "file"), "changed")
+  utimesSync(join(root, "file"), 1000, 1000)
+  const result = await trees.status(projectId, workspaceId)
+  expect(existsSync(join(root, "filtered"))).toBe(false)
+  expect(result).toEqual({ state: "ready", branch: "main" })
+})
+
+test("R09-AC1 연결 Worktree에서 includeIf 필터를 실행하지 않고 packed 브랜치를 확인한다", async () => {
+  const { trees, root, projectId } = repository()
+  const branch = "feature/review"
+  const { workspaceId, displayPath } = await trees.create(projectId, branch, async () => {})
+  git(root, "pack-refs", "--all")
+  writeFileSync(
+    join(root, ".git", "local-config"),
+    '[filter "fixture"]\n clean = echo ran > filtered && cat\n',
+  )
+  git(root, "config", `includeIf.onbranch:${branch}.path`, "local-config")
+  writeFileSync(join(displayPath, ".gitattributes"), "file filter=fixture\n")
+  writeFileSync(join(displayPath, "file"), "changed")
+  utimesSync(join(displayPath, "file"), 1000, 1000)
+  git(displayPath, "status", "--short")
+  expect(existsSync(join(displayPath, "filtered"))).toBe(true)
+  rmSync(join(displayPath, "filtered"))
+  const result = await trees.status(projectId, workspaceId)
+  expect(existsSync(join(displayPath, "filtered"))).toBe(false)
+  expect(result).toEqual({ state: "ready", branch })
+})
+
+test("R09-AC1 현재 폴더가 작업 트리가 아닌 설정이면 다른 위치의 브랜치나 변경 수를 쓰지 않는다", async () => {
+  const { trees, root, projectId, workspaceId } = repository()
+  const config = join(root, ".git", "config")
+  const original = readFileSync(config, "utf8")
+  for (const setting of ["bare = true", "worktree = ../.."]) {
+    writeFileSync(config, `${original}\n[core]\n ${setting}\n`)
+    expect(await trees.status(projectId, workspaceId)).toEqual({ state: "unavailable" })
+  }
+})
+
+test("R09-AC1 설정이나 브랜치가 조회 중 교체되면 필터를 실행하거나 이전 상태를 반환하지 않는다", async () => {
+  const { trees, root, projectId, workspaceId } = repository()
+  const config = join(root, ".git", "config")
+  const original = readFileSync(config, "utf8")
+  writeFileSync(join(root, ".gitattributes"), "file filter=fixture\n")
+  writeFileSync(join(root, "file"), "changed")
+  utimesSync(join(root, "file"), 1000, 1000)
+  const result = trees.status(projectId, workspaceId)
+  writeFileSync(config, `${original}\n[filter "fixture"]\n clean = echo ran > filtered && cat\n`)
+  expect(await result).toEqual({ state: "unavailable" })
+  expect(existsSync(join(root, "filtered"))).toBe(false)
+  const pending = trees.status(projectId, workspaceId)
+  writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/other\n")
+  expect(await pending).toEqual({ state: "unavailable" })
+})
+
 test("R03-AC1 Git 조회 도중 신뢰가 철회되면 후속 상태 조회로 프로젝트 필터를 실행하지 않는다", async () => {
   const { trees, projects, root, projectId, workspaceId, revision } = repository()
   git(root, "config", "filter.fixture.clean", "echo ran > filtered; cat")

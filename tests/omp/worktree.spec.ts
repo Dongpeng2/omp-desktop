@@ -1,10 +1,24 @@
 import { execFileSync } from "node:child_process"
-import { readFile, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
-import { expect, expectedRuntime, test } from "./environment"
+import { test as desktop, expect, expectedRuntime } from "./environment"
+
+const test = desktop.extend({
+  workspace: async ({ browserName }, use) => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), `omp-tree-${browserName}-`))
+    try {
+      const local = join(root, "main")
+      await mkdir(local)
+      await use(local)
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 5 })
+    }
+  },
+})
 
 test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하고 원래 작업 폴더와 분리한다", async ({
   home,
@@ -102,4 +116,18 @@ test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하
   expect(git("show", ":hello.txt")).toBe("staged")
   expect(git("branch", "--show-current")).toBe("main")
   await page.screenshot({ path: info.outputPath("worktree.png") })
+  await writeFile(join(dir, "hello.txt"), "이 작업 위치에서만 바꿈")
+  const side = button(page, "오른쪽 패널")
+  if ((await side.getAttribute("aria-pressed")) === "false") await side.click()
+  await page.getByRole("tab", { name: "변경 사항" }).click()
+  const changes = page.getByRole("tabpanel", { name: "변경 사항" })
+  await changes.getByRole("button", { name: "Git 변경", exact: true }).click()
+  await changes.getByRole("button", { name: "미스테이징: hello.txt" }).click()
+  await expect(changes).toContainText("initial")
+  await expect(changes).toContainText("이 작업 위치에서만 바꿈")
+  await expect(changes).not.toContainText("local")
+  await expect(changes).not.toContainText("staged")
+  await page.screenshot({ path: info.outputPath("changes-worktree.png") })
+  expect(await readFile(file, "utf8")).toBe("local")
+  expect(git("show", ":hello.txt")).toBe("staged")
 })

@@ -7,6 +7,7 @@ import {
   compareAgentDefinitionApi,
 } from "../shared/agent-definitions"
 import { catalogApi, recordedRolesApi } from "../shared/catalog"
+import { changesApi } from "../shared/changes"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { appApi, type Operation, quitBlocked } from "../shared/ipc"
@@ -132,6 +133,7 @@ const desktop = {
     compareAgentDefinition: method(compareAgentDefinitionApi),
     closeAgentDefinitions: method(closeAgentDefinitionsApi),
   },
+  changes: { list: method(changesApi.list), diff: method(changesApi.diff) },
   checkpoint: {
     pending: method(checkpointApi.pending),
     resolve: method(checkpointApi.resolve),
