@@ -113,7 +113,7 @@ export function Workspace({
   const flush = useRef<(() => Promise<unknown>) | null>(null)
   const projectState = useProjects(ko, flush)
   const { current, selection } = projectState
-  const sessions = useSessions(ko, projectState, flush)
+  const sessions = useSessions(ko, projectState, flush, modal === "palette")
   const view = sessions.active
   const [paletteOwner, setPaletteOwner] = useState<string>()
   const stalePalette = modal === "palette" && paletteOwner !== view?.generation
@@ -482,6 +482,13 @@ export function Workspace({
             ko={ko}
             onClose={close}
             picker={sessions.pending || projectState.pending ? undefined : picker}
+            sessionStatus={
+              sessions.paletteItems === null
+                ? "failed"
+                : sessions.paletteItems === undefined
+                  ? "loading"
+                  : undefined
+            }
             commands={[
               ...(Object.keys(actions) as Action[])
                 .filter((id) => id !== "palette")
@@ -492,9 +499,10 @@ export function Workspace({
                 })),
               { title: open, run: projectState.open },
               { title: newTask, run: start },
-              ...sessions.items
+              ...(sessions.paletteItems ?? [])
                 .filter((item) => !sessionList.pending && item.folder === "active")
                 .map((item) => ({
+                  key: `session:${item.sessionId}`,
                   title: `${sessionTitle(item, ko)} · ${known.get(item.projectId) ?? "—"} · ${item.kind === "local" ? "Local" : "Worktree"} · ${item.sessionId.slice(0, 8)}`,
                   run: () => sessions.open(item),
                 })),

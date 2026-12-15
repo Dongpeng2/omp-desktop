@@ -72,6 +72,7 @@ export function useSessions(
   ko: boolean,
   projects: ProjectControls,
   flush: RefObject<((final?: boolean) => Promise<unknown>) | null>,
+  paletteOpen: boolean,
 ) {
   const api = window.desktop.session
   const { current, selection } = projects
@@ -80,6 +81,7 @@ export function useSessions(
     query: "",
   })
   const [items, setItems] = useState<Session[]>([])
+  const [listed, setListed] = useState<typeof filter>()
   const [snapshot, setSnapshot] = useState<Snapshot>()
   const [lost, setLost] = useState<string>()
   const [pending, setPending] = useState(false)
@@ -170,7 +172,10 @@ export function useSessions(
     let live = true
     value(api.list(filter)).then(
       (next) => {
-        if (live) setItems(next)
+        if (live) {
+          setItems(next)
+          setListed(filter)
+        }
       },
       (reason) => {
         if (live) setProblem(failure(reason))
@@ -180,6 +185,30 @@ export function useSessions(
       live = false
     }
   }, [api, filter, selection.storageReadOnly, selection.projects.length])
+
+  // 사이드바와 달리 팔레트는 보관·삭제하지 않은 전체 세션을 검색한다.
+  const [catalog, setCatalog] = useState<Session[] | null>()
+  const complete = listed === filter && filter.folder === "active" && !filter.query.trim()
+  const canList = !selection.storageReadOnly && selection.projects.length > 0
+  const lookup = paletteOpen && canList && !complete && !pending && !projects.pending
+  useEffect(() => {
+    if (!lookup) {
+      setCatalog(undefined)
+      return
+    }
+    let live = true
+    value(api.list({ folder: "active", query: "" })).then(
+      (rows) => {
+        if (live) setCatalog(rows)
+      },
+      () => {
+        if (live) setCatalog(null)
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [api, lookup])
 
   async function run(
     operation: (editor: Receipt | null) => Promise<Snapshot | undefined>,
@@ -242,6 +271,7 @@ export function useSessions(
   return {
     ...filter,
     items,
+    paletteItems: !canList ? [] : complete ? items : catalog,
     setQuery: (query: string) => setFilter({ ...filter, query }),
     changeFolder: (folder: Folder) => {
       setProblem(undefined)

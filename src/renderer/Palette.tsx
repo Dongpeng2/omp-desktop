@@ -97,11 +97,13 @@ function modelResults(
 export function Palette({
   ko,
   commands,
+  sessionStatus,
   picker,
   onClose,
 }: {
   ko: boolean
   commands: Command[]
+  sessionStatus?: "loading" | "failed"
   picker?: ModelPicker
   onClose: () => void
 }) {
@@ -124,12 +126,16 @@ export function Palette({
   }
   if (next) results.push(more)
   // 세션 전환이나 응답 도착으로 목록이 바뀌어도 같은 순번의 다른 명령은 실행하지 않는다.
-  const first = results[0]?.key ?? results[0]?.title
+  const first = sessionStatus ? undefined : (results[0]?.key ?? results[0]?.title)
   useLayoutEffect(() => {
     if (selected === undefined && first) setSelected(first)
   }, [selected, first])
   const cursor =
-    selected === undefined ? 0 : results.findIndex((cmd) => (cmd.key ?? cmd.title) === selected)
+    selected === undefined
+      ? first
+        ? 0
+        : -1
+      : results.findIndex((cmd) => (cmd.key ?? cmd.title) === selected)
   const run = (command: Command) => {
     if (!command.run) return
     if (command !== more) onClose()
@@ -172,6 +178,17 @@ export function Palette({
         <Close ko={ko} onClose={onClose} />
       </div>
       <div className="command-results">
+        {sessionStatus && (
+          <p role={sessionStatus === "failed" ? "alert" : "status"} className="hint">
+            {sessionStatus === "loading"
+              ? ko
+                ? "세션 확인 중…"
+                : "Loading sessions…"
+              : ko
+                ? "세션을 불러오지 못했습니다. 팔레트를 다시 열어 주세요."
+                : "Could not load sessions. Reopen the palette to retry."}
+          </p>
+        )}
         {results.map((cmd, index) => (
           <button
             key={cmd.key ?? cmd.title}
@@ -188,16 +205,18 @@ export function Palette({
             {cmd.shortcut && <kbd>{cmd.shortcut}</kbd>}
           </button>
         ))}
-        <p role="status" className={results.length ? "sr-only" : "hint"}>
-          {results[cursor]?.title ??
-            (results.length
-              ? ko
-                ? "명령을 다시 선택하세요."
-                : "Select a command again."
-              : ko
-                ? "일치하는 명령이 없습니다."
-                : "No matching commands.")}
-        </p>
+        {(!sessionStatus || cursor >= 0) && (
+          <p role="status" className={results.length ? "sr-only" : "hint"}>
+            {results[cursor]?.title ??
+              (results.length
+                ? ko
+                  ? "명령을 다시 선택하세요."
+                  : "Select a command again."
+                : ko
+                  ? "일치하는 명령이 없습니다."
+                  : "No matching commands.")}
+          </p>
+        )}
       </div>
     </Modal>
   )
