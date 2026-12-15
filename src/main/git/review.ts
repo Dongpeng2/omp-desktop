@@ -1,18 +1,40 @@
 import { hash, randomUUID } from "node:crypto"
+import { dirname } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import type { GitDiff, GitEntry, GitLink, GitSelection } from "../../shared/changes"
 import { DesktopError } from "../ipc"
+import type { OwnerContext } from "../protection/records"
 import { capture } from "./capture"
 import { gitCommand } from "./command"
 import { compare } from "./compare"
 import type { Comparison, Version } from "./comparison"
 import { planIndex } from "./plan"
 
-type Source = Parameters<typeof capture>[0] & { revision: number }
+export type Source = Parameters<typeof capture>[0] & { revision: number }
 type Request = GitSelection & {
   comparisonId: string
   action: "stage" | "unstage"
   selection: "all" | readonly string[]
+}
+
+export function source(
+  {
+    repository,
+    root,
+    objects,
+    assertAccess,
+  }: Pick<OwnerContext, "repository" | "root" | "objects" | "assertAccess">,
+  currentRevision: () => number,
+): Source {
+  if (!repository) throw new DesktopError("stale")
+  const folder = dirname(objects.directory)
+  const revision = currentRevision()
+  const check = () => {
+    assertAccess()
+    if (currentRevision() !== revision || dirname(objects.directory) !== folder)
+      throw new DesktopError("stale")
+  }
+  return { workspace: root, repository, folder, check, revision }
 }
 
 function origin({ workspace, repository, folder, revision }: Source) {
@@ -181,7 +203,8 @@ export class Review {
         action,
         path,
         desired,
-        link: { ...current.link },
+        link: Object.freeze({ ...current.link }),
+        location: Object.freeze(result.location),
         proof: result.proof,
         scopeSha256,
         ...index,
@@ -203,6 +226,19 @@ export class Review {
         mtime: fresh.mtime,
       }
     }
-    return { ...plan, refresh }
+    const check = () => {
+      source.check()
+      if (generation !== this.generation || origin(source) !== this.current?.origin)
+        throw new DesktopError("stale")
+    }
+    // O1으로 새 원문이 생긴 뒤에도 원래 조회의 작업 파일·참조·인덱스는 같아야 한다.
+    async function recheck() {
+      check()
+      const result = await capture(source)
+      result.originals()
+      if (result.proof !== plan.proof) throw new DesktopError("stale")
+      check()
+    }
+    return Object.freeze({ ...plan, folder: source.folder, refresh, check, recheck })
   }
 }

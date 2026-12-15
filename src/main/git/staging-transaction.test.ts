@@ -32,16 +32,24 @@ import { directGit } from "./candidate-oracle.fixture"
 import { gitCommand, run } from "./command"
 import { decodeRawIndex } from "./flags"
 import { confirmIndexIntent, indexIntent } from "./index-intent"
-import { Review } from "./review"
-import { stagingReceipt, stagingRecord } from "./staging-receipt"
+import { source as gitSource, Review } from "./review"
+import { prepareStaging, reopenStaging, stagingRecord } from "./staging-owner"
+import { stagingReceipt } from "./staging-receipt"
 
 let base: string
+let indexProbe: { path: string; sha256: string }
 beforeAll(() => {
   base = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-loose-probe-"))
   const output = join(base, "probe")
-  execFileSync(process.execPath, ["scripts/build-mutation.mjs", output, "--index-probe"], {
-    windowsHide: true,
-  })
+  const sha256 = execFileSync(
+    process.execPath,
+    ["scripts/build-mutation.mjs", output, "--index-probe"],
+    {
+      windowsHide: true,
+      encoding: "utf8",
+    },
+  )
+  indexProbe = { path: join(output, "mutation.exe"), sha256 }
 })
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
@@ -254,6 +262,262 @@ async function verifyCopy(
     expect((await run(git(copy), ["ls-files", "-v", "-z"])).toString()).toBe("H edit\0h keep\0")
   expect(await run(git(copy), ["cat-file", "blob", oid])).toEqual(desired)
 }
+
+async function workspacePlan(
+  change: "modify" | "delete" | "added" | "linked" | "unstage" | "old",
+  format: Format = "sha1",
+) {
+  const { root: main, admin, index } = repository(format)
+  const name = "dir/file.txt"
+  const unstage = change === "unstage" || change === "old"
+  const expected = Buffer.from("next\nmiddle\nlast")
+  let root = main
+  const original = "base\nmiddle\nlast"
+  const previous = (await run(git(root), ["hash-object", "-w", "--stdin"], original))
+    .toString()
+    .trim()
+  if (unstage || change === "linked") {
+    const blob = (await run(git(main), ["hash-object", "-w", "--stdin"], expected))
+      .toString()
+      .trim()
+    await run(git(main), ["update-index", "--add", "--cacheinfo", `100644,${blob},${name}`])
+    const tree = (await run(git(main), ["write-tree"])).toString().trim()
+    const commit = await run(
+      git(main),
+      ["hash-object", "-w", "-t", "commit", "--stdin"],
+      `tree ${tree}\nauthor Test <test@example.invalid> 1 +0000\ncommitter Test <test@example.invalid> 1 +0000\n\nfixture\n`,
+    )
+    mkdirSync(join(admin, "refs", "heads"))
+    writeFileSync(join(admin, "refs", "heads", "main"), commit)
+    if (change === "linked") {
+      root = mkdtempSync(join(base, "root-"))
+      await run(git(main), ["worktree", "add", "-q", "--detach", root])
+    }
+  }
+  const path = join(root, name)
+  await run(
+    git(root),
+    ["update-index", "-z", "--index-info"],
+    `100755 ${previous}\ta\0` + `100644 ${previous}\t${name}\0`,
+  )
+  await run(git(root), ["update-index", "--assume-unchanged", "a"])
+  writeFileSync(join(root, "a"), original)
+  mkdirSync(dirname(path), { recursive: true })
+  if (change !== "delete") writeFileSync(path, "next\nmiddle\nother")
+  const oid = createHash(format).update(`blob ${expected.length}\0`).update(expected).digest("hex")
+  const target = object(main, oid)
+  mkdirSync(dirname(target), { recursive: true })
+  if (change === "old") {
+    const expired = Date.now() / 1000 - 3 * 86400
+    utimesSync(target, expired, expired)
+  }
+  const workspace = inspectRoot(root)
+  const userData = mkdtempSync(join(base, "workspace-"))
+  const objects = new Objects(userData, objectHelper)
+  const project = { revision: 1 }
+  const source = gitSource(
+    {
+      root: workspace,
+      repository: inspectRoot(main),
+      objects,
+      assertAccess: () => expect(inspectRoot(root)).toEqual(workspace),
+    },
+    () => project.revision,
+  )
+  const review = new Review()
+  const link = {
+    projectId: randomUUID(),
+    workspaceId: randomUUID(),
+    ...(!unstage && { sessionId: randomUUID(), generation: randomUUID() }),
+  }
+  const { files, revision } = await review.list(source, link)
+  const selected = files.find((item) => item.path === name)
+  if (!selected) throw new Error("비교 항목 없음")
+  const side = change === "added" || unstage ? ("staged" as const) : ("unstaged" as const)
+  const request = { link, revision, side, id: selected.id }
+  const { comparisonId, blocks } = await review.diff(source, request)
+  const plan = await review.plan(source, {
+    ...request,
+    comparisonId,
+    selection:
+      change === "modify" || change === "linked" ? blocks.slice(0, 1).map(({ id }) => id) : "all",
+    action: side === "staged" ? "unstage" : "stage",
+  })
+  const environment = { objects, indexProbe, git: directGit }
+  return {
+    plan,
+    userData,
+    root,
+    admin,
+    index,
+    path,
+    expected,
+    target,
+    link,
+    environment,
+    source,
+    project,
+  }
+}
+
+test("H-1 세션에서 선택해도 보관 기록에는 작업 위치만 남긴다", { timeout: 15_000 }, async () => {
+  const { plan, admin, expected, link } = await workspacePlan("modify")
+  expect(plan.location).toMatchObject({
+    admin,
+    common: admin,
+    database: directory(join(admin, "objects")),
+  })
+  const row = stagingRecord(
+    plan,
+    directory(join(admin, "objects")),
+    snapshot(join(admin, "config")),
+    hash("sha256", expected),
+  )
+  expect(row.review).toStrictEqual({
+    projectId: link.projectId,
+    workspaceId: link.workspaceId,
+    path: "dir/file.txt",
+    proof: plan.proof,
+  })
+})
+
+test.each(["delete", "added"] as const)(
+  "H-2 %s 삭제 Stage와 추가 전체 Unstage는 원문과 기록을 남기지 않는다",
+  { timeout: 15_000 },
+  async (change) => {
+    const { plan, admin, userData, root, environment } = await workspacePlan(change)
+    const before = evidence(root, userData)
+    expect(() =>
+      stagingRecord(
+        plan,
+        directory(join(admin, "objects")),
+        snapshot(join(admin, "config")),
+        hash("sha256", ""),
+      ),
+    ).toThrow(new DesktopError("unsupported"))
+    await expect(prepareStaging(plan, environment)).rejects.toThrow(new DesktopError("unsupported"))
+    expect(evidence(root, userData)).toStrictEqual(before)
+  },
+)
+
+test("H-3 같은 작업 위치에서 중첩 경로를 게시하고 재개봉해 독립적으로 대조한다", {
+  timeout: 45_000,
+}, async () => {
+  const { plan, userData, root, index, path, expected, target, link, environment } =
+    await workspacePlan("modify")
+  openDatabase(userData).close()
+  const original = snapshot(index)
+  const disk = snapshot(path)
+  const { id, publish } = await prepareStaging(plan, environment)
+  async function resume() {
+    const objects = new Objects(userData, objectHelper)
+    const workspace = inspectRoot(root)
+    return reopenStaging({ objects, git: directGit }, id, (projectId, workspaceId) => {
+      if (projectId !== link.projectId || workspaceId !== link.workspaceId) return
+      return gitSource(
+        {
+          objects,
+          root: workspace,
+          repository: workspace,
+          assertAccess: () => expect(inspectRoot(root)).toEqual(workspace),
+        },
+        () => 2,
+      )
+    })
+  }
+  expect(snapshot(index)).toStrictEqual(original)
+  expect(await resume()).toEqual({ status: "not-applied" })
+  expect(await environment.objects.get(plan.originalSha256)).toEqual(original.bytes)
+  expect(await environment.objects.get(plan.candidateSha256)).toEqual(plan.candidate)
+  expect(await environment.objects.get(hash("sha256", expected))).toEqual(expected)
+  await publish()
+  expect(snapshot(index).bytes).toEqual(plan.candidate)
+  expect(snapshot(path)).toStrictEqual(disk)
+  expect(await run(git(root), ["show", ":dir/file.txt"])).toEqual(expected)
+  expect(await run(git(root), ["ls-files", "-v", "-z"])).toEqual(
+    Buffer.from("h a\0H dir/file.txt\0"),
+  )
+  const stable = evidence(root, userData)
+  await expect(publish()).rejects.toThrow("stale")
+  expect(await resume()).toEqual({ status: "applied" })
+  expect(await reopenStaging(environment, id, () => undefined)).toEqual({ status: "unverified" })
+  expect(evidence(root, userData)).toStrictEqual(stable)
+  renameSync(target, `${target}.held`)
+  const absent = evidence(root, userData)
+  expect(await resume()).toEqual({
+    status: "unverified",
+    proposal: { oid: plan.oid, sha256: hash("sha256", expected) },
+  })
+  expect(evidence(root, userData)).toStrictEqual(absent)
+  renameSync(`${target}.held`, target)
+  await run(git(root), ["repack", "-adqn"])
+  expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
+  expect(await run(git(root), ["show", ":dir/file.txt"])).toEqual(expected)
+  const packed = evidence(root, userData)
+  expect(await resume()).toEqual({ status: "unverified" })
+  expect(evidence(root, userData)).toStrictEqual(packed)
+  using reopened = openDatabase(userData)
+  expect(validate(reopened)).toBeGreaterThan(0)
+})
+
+test.each(["linked", "old"] as const)(
+  "H 거절 %s 연결 Worktree와 만료된 기존 원문은 기록 전 거절한다",
+  { timeout: 15_000 },
+  async (change) => {
+    const { plan, environment, root, userData, source } = await workspacePlan(change)
+    expect(plan.object?.fanIdentity).toBeTruthy()
+    expect(plan.location.admin !== plan.location.common).toBe(change === "linked")
+    const before = evidence(root, userData, source.repository.displayPath)
+    await expect(prepareStaging(plan, environment)).rejects.toThrow(new DesktopError("unsupported"))
+    expect(evidence(root, userData, source.repository.displayPath)).toStrictEqual(before)
+  },
+)
+
+test("H 기존 원문으로 전체 Unstage하고 변경된 DB 버전·스키마·승인은 거절한다", {
+  timeout: 45_000,
+}, async () => {
+  const { plan, environment, root, userData, source, expected, target } = await workspacePlan(
+    "unstage",
+    "sha256",
+  )
+  const loose = snapshot(target)
+  const { id, publish } = await prepareStaging(plan, environment)
+  await publish()
+  expect(snapshot(target)).toStrictEqual(loose)
+  expect(await run(git(root), ["show", ":dir/file.txt"])).toEqual(expected)
+  const resume = () => reopenStaging(environment, id, () => source)
+  expect(await resume()).toEqual({ status: "applied" })
+  const db = join(userData, "git-staging.sqlite")
+  for (const sql of [
+    "PRAGMA user_version=2",
+    "PRAGMA user_version=1; CREATE TABLE extra(n)",
+    "DROP TABLE extra; UPDATE staging SET binding='changed'",
+  ]) {
+    const writer = new DatabaseSync(db)
+    writer.exec(sql)
+    writer.close()
+    const before = evidence(root, userData)
+    expect(await resume()).toEqual({ status: "unverified" })
+    expect(evidence(root, userData)).toStrictEqual(before)
+  }
+})
+
+test.each(["revision", "schema"] as const)(
+  "H %s 게시 직전 작업 세대나 기록 형식이 바뀌면 인덱스를 그대로 둔다",
+  { timeout: 30_000 },
+  async (change) => {
+    const { plan, environment, root, userData, project } = await workspacePlan("modify")
+    const { publish } = await prepareStaging(plan, environment)
+    if (change === "revision") project.revision++
+    else {
+      using writer = new DatabaseSync(join(userData, "git-staging.sqlite"))
+      writer.exec("CREATE TRIGGER unexpected AFTER UPDATE ON staging BEGIN SELECT 1; END")
+    }
+    const before = evidence(root, userData)
+    await expect(publish()).rejects.toThrow(change === "revision" ? "stale" : "unsupported")
+    expect(evidence(root, userData)).toStrictEqual(before)
+  },
+)
 
 const headText = "H1\n중간\nH2\n"
 const indexText = "I1\n중간\nI2"
