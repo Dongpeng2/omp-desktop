@@ -2,13 +2,17 @@ import { randomUUID } from "node:crypto"
 import { app, type BrowserWindow, clipboard } from "electron"
 import type { ErrorCode } from "../shared/ipc"
 import type { Report } from "../shared/runtime"
-import { diagnosticsApi } from "../shared/runtime-api"
+import { diagnosticsApi, managementReason, type RuntimeStatus } from "../shared/runtime-api"
 import type { Diagnostics } from "./diagnostics"
 import { saveText } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import type { Runtime } from "./runtime"
 
-function format(data: Report, ko: boolean) {
+function format(
+  data: Report,
+  ko: boolean,
+  management: NonNullable<RuntimeStatus["current"]>["management"],
+) {
   const unknown = ko ? "확인 불가" : "Unknown"
   const actions: Record<ErrorCode, string> = {
     invalid: ko ? "입력과 파일 형식을 확인하세요." : "Check input and file format.",
@@ -56,7 +60,7 @@ function format(data: Report, ko: boolean) {
   const states = {
     checking: ko ? "검사 중" : "Checking",
     ready: ko ? "연결 검증됨" : "Connection verified",
-    management: ko ? "관리 전용" : "Management only",
+    management: managementReason(management, ko),
     missing: ko ? "미설치" : "Not installed",
     failed: ko ? "연결 실패" : "Connection failed",
     disconnected: ko ? "미연결" : "Disconnected",
@@ -101,7 +105,7 @@ export function bindReports(
       )
       const owned = runtime.pids
       report.processes = report.processes.filter((p) => owned.includes(p.pid))
-      preview = { reportId: randomUUID(), report: format(report, korean()) }
+      preview = { reportId: randomUUID(), report: format(report, korean(), current?.management) }
       return { ...preview, saved: false }
     }
     const snapshot = preview

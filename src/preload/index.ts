@@ -1,6 +1,6 @@
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
-import { catalogApi } from "../shared/catalog"
+import { catalogApi, recordedRolesApi } from "../shared/catalog"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { appApi, type Operation, quitBlocked } from "../shared/ipc"
@@ -119,6 +119,7 @@ const desktop = {
     check: method(runtimeApi.check),
     install: method(runtimeApi.install),
     catalog: () => call(catalogApi, {}),
+    recordedRoles: method(recordedRolesApi),
   },
   checkpoint: {
     pending: method(checkpointApi.pending),

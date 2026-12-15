@@ -93,7 +93,7 @@ test("R02-AC1 관리 전용은 현재 선택에서만 재연결하고 중복 후
     current: { ...existing, protocol: 2, management: "noModels" },
   })
   expect(screen.getByText(existing.path)).toBeTruthy()
-  expect(screen.getByText(/관리 전용.*기본 모델/)).toBeTruthy()
+  expect(screen.getByText("관리 전용 · 사용할 수 있는 모델 후보가 없습니다.")).toBeTruthy()
   expect(screen.getByText(/대화를 전송하지 않습니다/)).toBeTruthy()
   expect(screen.queryByText(/호환성 미확인|연결 검증됨/)).toBeNull()
   runtime.select.mockResolvedValue({ ok: true, data: ready })
