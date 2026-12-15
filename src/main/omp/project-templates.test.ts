@@ -86,12 +86,10 @@ test("R12-AC10 대상 문서가 빠지거나 쓰기에 실패하면 남은 제�
   expect(created("HANDOFF.md", ["handoff"])).toEqual(targets["HANDOFF.md"].reviewed)
 })
 
-function agents(text: string, selected: readonly TemplateKey[] = ["tdd"]) {
-  return previewProjectTemplates(
-    "AGENTS.md",
-    { name: "AGENTS.md", bytes: Buffer.from(text) },
-    selected,
-  )
+function agents(text: string) {
+  return previewProjectTemplates("AGENTS.md", { name: "AGENTS.md", bytes: Buffer.from(text) }, [
+    "tdd",
+  ])
 }
 
 const tdd = created("AGENTS.md", ["tdd"]).toString()
@@ -99,16 +97,46 @@ const unmarked = tdd.split("\n").slice(1, 4).join("\n")
 
 test("R12-AC9 이미 있는 구역과 링크는 다시 제안하지 않고 없는 구역만 추가한다", () => {
   const full = created("AGENTS.md", all, targets).toString()
-  expect(agents(full, all).kind).toBe("unchanged")
-  expect(agents(full.trimEnd(), all).kind).toBe("unchanged")
+  for (const text of [full, full.trimEnd()]) {
+    const current = { name: "AGENTS.md", bytes: Buffer.from(text) }
+    expect(previewProjectTemplates("AGENTS.md", current, all, targets).kind).toBe("unchanged")
+  }
   const existing = created("AGENTS.md", ["log"], targets).toString()
-  expect(agents(existing, ["log", "tdd"])).toEqual({
+  const current = { name: "AGENTS.md", bytes: Buffer.from(existing) }
+  expect(previewProjectTemplates("AGENTS.md", current, ["log", "tdd"], targets)).toEqual({
     kind: "append",
     bytes: Buffer.from(`${existing}\n${tdd}`),
+    suggestion: tdd,
   })
   for (const { current } of Object.values(targets)) {
     expect(previewProjectTemplates(current.name, current, all).kind).toBe("unchanged")
   }
+})
+
+test("R12-AC9 기존 링크도 대상 확인 전에는 검토로 남기며 링크 원문을 다시 제안하지 않는다", () => {
+  const bytes = created("AGENTS.md", ["log"], targets)
+  const current = { name: "AGENTS.md", bytes: Buffer.from(bytes) }
+  const changed = { ...targets["WORKLOG.md"].current, bytes: Buffer.from("대상 수정") }
+  for (const unverified of [
+    {},
+    { "WORKLOG.md": "excluded" },
+    { "WORKLOG.md": { ...targets["WORKLOG.md"], current: changed } },
+  ] as const) {
+    for (const [keys, suggestion] of [
+      [["log"], ""],
+      [["log", "tdd"], tdd],
+    ] as const) {
+      expect(previewProjectTemplates("AGENTS.md", current, keys, unverified)).toEqual({
+        kind: "review",
+        blocked: ["WORKLOG.md"],
+        suggestion,
+      })
+    }
+  }
+  expect(previewProjectTemplates("AGENTS.md", current, ["log"], targets)).toEqual({
+    kind: "unchanged",
+  })
+  expect(current.bytes).toEqual(bytes)
 })
 
 test("R12-AC9 표식 없이 같은 제목·본문이 있어도 중복하지 않고 코드 예시는 구별한다", () => {
@@ -118,7 +146,11 @@ test("R12-AC9 표식 없이 같은 제목·본문이 있어도 중복하지 않�
   expect(agents(`${text} 다른 내용`).kind).toBe("append")
   expect(agents(`### ${unmarked}`).kind).toBe("append")
   const example = `   ~~~~md\n${unmarked}\n~~~\n~~~~~\n`
-  expect(agents(example)).toEqual({ kind: "append", bytes: Buffer.from(`${example}\n${tdd}`) })
+  expect(agents(example)).toEqual({
+    kind: "append",
+    bytes: Buffer.from(`${example}\n${tdd}`),
+    suggestion: tdd,
+  })
 })
 
 test("R12-AC10 변형·반복·중첩·고립·구버전·코드 안 표식은 파일 전체를 비교용으로 남긴다", () => {
@@ -167,6 +199,7 @@ test("R12-AC9 기존 BOM·혼합 줄 끝·마지막 글자를 보존하고 한 �
     const result = agents(original)
     if (result.kind !== "append") throw new Error(result.kind)
     expect(result.bytes).toEqual(Buffer.from(original + gap + tdd.replaceAll("\n", eol)))
+    expect(result.suggestion).toBe(tdd)
     expect(agents(result.bytes.toString()).kind).toBe("unchanged")
   }
 })

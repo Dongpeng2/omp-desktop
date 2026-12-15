@@ -1,5 +1,6 @@
 import {
   Activity,
+  BookOpen,
   Boxes,
   Download,
   Keyboard,
@@ -17,6 +18,7 @@ export function categoryNames(ko: boolean) {
     shortcuts: ko ? "단축키" : "Shortcuts",
     runtime: ko ? "OMP 준비" : "Set up OMP",
     catalog: ko ? "제공자·모델" : "Providers & models",
+    rules: ko ? "프로젝트 규칙" : "Project rules",
     updates: ko ? "업데이트" : "Updates",
     diagnostics: ko ? "진단 센터" : "Diagnostics",
   }
@@ -53,6 +55,12 @@ export function SettingsDialog({
     ["shortcuts", Keyboard, Object.values(actionNames(ko)).join(" ")],
     ["runtime", Package, ko ? "설치 연결 업데이트 버전" : "Installation connection update version"],
     ["catalog", Boxes, ko ? "인증 로그인" : "Credentials login"],
+    [
+      "rules",
+      BookOpen,
+      "AGENTS.md TDD SDD WORKLOG.md DOCUMENTATION.md HANDOFF.md " +
+        (ko ? "초기화 문서 작업 기록 인수인계" : "Setup templates work log handoff documentation"),
+    ],
     [
       "updates",
       Download,

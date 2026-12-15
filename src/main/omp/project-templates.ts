@@ -3,7 +3,11 @@ import { DesktopError } from "../ipc"
 
 const limit = 1024 * 1024
 
-const siblings = { log: "WORKLOG.md", docs: "DOCUMENTATION.md", handoff: "HANDOFF.md" } as const
+export const siblings = {
+  log: "WORKLOG.md",
+  docs: "DOCUMENTATION.md",
+  handoff: "HANDOFF.md",
+} as const
 export type TemplateKey = "tdd" | "sdd" | keyof typeof siblings
 type Sibling = (typeof siblings)[keyof typeof siblings]
 export type TemplatePath = "AGENTS.md" | Sibling
@@ -146,7 +150,6 @@ export function previewProjectTemplates(
   const additions: string[] = []
   for (const item of chosen) {
     const { key } = item
-    if (typeof document !== "string" && document.existing.has(key)) continue
     if (path === "AGENTS.md" && key !== "tdd" && key !== "sdd") {
       const sibling = siblings[key]
       if (!confirmed(sibling, targets[sibling])) {
@@ -154,6 +157,7 @@ export function previewProjectTemplates(
         continue
       }
     }
+    if (typeof document !== "string" && document.existing.has(key)) continue
     additions.push(item.text)
   }
   const suggestion = additions.join("\n")
@@ -170,5 +174,5 @@ export function previewProjectTemplates(
   if (current && !bytes.subarray(0, current.bytes.length).equals(current.bytes)) {
     return { kind: "conflict", reason: "encoding", suggestion } as const
   }
-  return { kind: current ? "append" : "create", bytes } as const
+  return { kind: current ? "append" : "create", bytes, suggestion } as const
 }

@@ -5,6 +5,7 @@ import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { appApi, type Operation, quitBlocked } from "../shared/ipc"
 import { checkpointApi } from "../shared/recovery"
+import { rulesApi } from "../shared/rules"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
 import { type TerminalEvent, terminalApi, terminalChannel, terminalEvent } from "../shared/terminal"
@@ -44,6 +45,12 @@ const desktop = {
     settingsTransfer: method(appApi.settingsTransfer),
     diagnostics: method(diagnosticsApi),
     onQuitBlocked: subscribe("app:quit-blocked", quitBlocked),
+  },
+  rules: {
+    inspect: method(rulesApi.inspect),
+    read: method(rulesApi.read),
+    compare: method(rulesApi.compare),
+    close: method(rulesApi.close),
   },
   files: {
     retained: method(filesApi.retained),
