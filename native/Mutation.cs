@@ -166,7 +166,7 @@ static partial class Mutation
             ProbeLooseObject(request);
             return;
         }
-        if (request[0] == "I1" || request[0] == "I1O" || request[0] == "O1F")
+        if (request[0] == "I1" || request[0] == "I1O" || request[0] == "O1F" || request[0] == "I1F")
         {
             PublishIndex(request);
             return;

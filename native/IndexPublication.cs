@@ -25,13 +25,14 @@ static partial class Mutation
         Guid intent;
         long modified, count;
         bool freshen = request[0] == "O1F";
-        bool hold = request[0] == "I1O";
-        Require(request.Length == (freshen ? 24 : hold ? 22 : 14), "invalid");
-        long previous = 0;
-        if (freshen)
+        bool timed = freshen || request[0] == "I1F";
+        bool hold = request[0] == "I1O" || timed;
+        Require(request.Length == (timed ? 24 : hold ? 22 : 14), "invalid");
+        long objectTime = 0;
+        if (timed)
             Require(request[22] == "REUSED" && long.TryParse(request[23], NumberStyles.None,
-                CultureInfo.InvariantCulture, out previous) && previous > 0 &&
-                previous.ToString(CultureInfo.InvariantCulture) == request[23], "invalid");
+                CultureInfo.InvariantCulture, out objectTime) && objectTime > 0 &&
+                objectTime.ToString(CultureInfo.InvariantCulture) == request[23], "invalid");
         Require(Guid.TryParseExact(request[1], "D", out intent) && request[1] == intent.ToString("D"), "invalid");
         string root = Decode(request[2]), relative = Decode(request[5]);
         string[] chain = request[3].Split(',');
@@ -47,7 +48,7 @@ static partial class Mutation
             count >= 32 && count < 16777216 && count.ToString(CultureInfo.InvariantCulture) == request[13], "invalid");
         Require(root.Length + 17 < 32767, "invalid");
         int size = 0;
-        if (hold || freshen)
+        if (hold)
         {
             Require(Identity(request[14]) && Identity(request[15]) && Identity(request[18]) &&
                 Regex.IsMatch(request[19], hash) && Identity(request[20]) && Regex.IsMatch(request[21], hash), "invalid");
@@ -67,12 +68,12 @@ static partial class Mutation
             if (freshen)
             {
                 using (var fan = new Location(root, request[16].Substring(2), rootId, rootId, null, chain))
-                    git.CheckFreshen(request, modified, verify, gate => fan.FreshenLoose(request, size, previous, gate));
+                    git.CheckFreshen(request, modified, verify, gate => fan.FreshenLoose(request, size, objectTime, gate));
             }
             else if (!hold) git.ReplaceIndex(request, modified, count, verify, null);
             else
                 using (var fan = new Location(root, request[16].Substring(2), rootId, rootId, null, chain))
-                    fan.HoldLoose(request, size, guard => git.ReplaceIndex(request, modified, count, verify, guard));
+                    fan.HoldLoose(request, size, objectTime, guard => git.ReplaceIndex(request, modified, count, verify, guard));
         }
     }
 
@@ -138,9 +139,18 @@ static partial class Mutation
             GC.KeepAlive(this);
         }
 
+        void CheckIndexObject(string[] request, Action verifyLoose, bool checkPolicy)
+        {
+            if (verifyLoose == null) return;
+            if (checkPolicy)
+                using (var config = Pin("config")) CheckCleanupPolicy(config, request);
+            verifyLoose();
+        }
+
         public void ReplaceIndex(string[] request, long modified, long count, Action verifyWork, Action verifyLoose)
         {
             const string next = "index.lock";
+            bool receipt = request[0] == "I1F";
             // Only a literal, pinned, direct .git directory. M1/P1 still reject every .git path.
             Require(Descend(".git", ReadDirectory) == request[4], "conflict");
             IdleRepository();
@@ -149,11 +159,7 @@ static partial class Mutation
                 Require(old.Length >= 32 && old.Length < 16777216, "unsupported");
                 Verify(old, Leaf, request[9], request[10]);
                 CheckTime(old, modified);
-                if (verifyLoose != null)
-                {
-                    using (var config = Pin("config")) CheckCleanupPolicy(config, request);
-                    verifyLoose();
-                }
+                CheckIndexObject(request, verifyLoose, true);
                 Barrier();
                 using (var file = new FileStream(Open(next, ReadFile | 0x102, 0, 2, 0x40), FileAccess.ReadWrite, 1))
                 {
@@ -179,7 +185,7 @@ static partial class Mutation
                         Verify(file, next, id, request[12]);
                         CheckTime(file, modified);
                         Go("PREPARED");
-                        if (verifyLoose != null) verifyLoose();
+                        CheckIndexObject(request, verifyLoose, receipt);
                         verifyWork();
                         IdleRepository();
                         Verify(file, next, id, request[12]);
@@ -196,7 +202,6 @@ static partial class Mutation
                             promoted = true;
                         }
                         if (fault == "renamed") Environment.Exit(91);
-                        Require(fault != "post-rename-error", "io");
                     }
                     finally
                     {
@@ -211,9 +216,18 @@ static partial class Mutation
                             CheckStatus(NtSetInformationFile(file.SafeFileHandle, out io, new byte[] { 1 }, 1, 13));
                         }
                     }
-                    Verify(file, Leaf, id);
-                    CheckTime(file, modified);
-                    if (verifyLoose != null) verifyLoose();
+                    try
+                    {
+                        if (receipt && fault == "after-index") Go("INDEXED");
+                        Require(fault != "post-rename-error", "io");
+                        Verify(file, Leaf, id);
+                        CheckTime(file, modified);
+                        CheckIndexObject(request, verifyLoose, receipt);
+                    }
+                    catch (Failure) { if (receipt) throw new Failure("unverified"); throw; }
+                    catch (IOException) { if (receipt) throw new Failure("unverified"); throw; }
+                    catch (UnauthorizedAccessException) { if (receipt) throw new Failure("unverified"); throw; }
+                    catch (System.Security.SecurityException) { if (receipt) throw new Failure("unverified"); throw; }
                     file.Dispose();
                     Send("PUBLISHED " + id);
                 }

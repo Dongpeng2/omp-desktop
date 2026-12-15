@@ -226,36 +226,49 @@ static partial class Mutation
                     GetFileInformationByHandleEx(named, 18, actual, 24) && id.SequenceEqual(actual), "conflict");
         }
 
+        const uint FreshShare = 5; // READ | DELETE: never postpone a prune until after publishing.
+
+        FileStream OpenFresh()
+        {
+            return new FileStream(Open(Leaf, ReadFile & ~0x10000u, FreshShare, 1, 0x40), FileAccess.Read);
+        }
+
+        Action<long> FreshGuard(FileStream file, byte[] policy, string[] request, int size)
+        {
+            var handle = file.SafeFileHandle;
+            var info = new uint[13];
+            Require(GetFileInformationByHandle(handle, info), "io");
+            uint attributes = info[0];
+            // MinGit clears READONLY when it has already selected an old file for cleanup.
+            Require((attributes & 1) != 0, "conflict");
+            return expected => {
+                CheckFan(policy);
+                FreshName(handle);
+                Require(CheckExistingLoose(file, request[0] == "I1F") == request[18], "conflict");
+                LooseBytes(file, request, size);
+                CheckTime(file, expected);
+                Require(GetFileInformationByHandle(handle, info) && info[0] == attributes, "conflict");
+                FreshName(handle);
+            };
+        }
+
         public void FreshenLoose(string[] request, int size, long previous, Action gate)
         {
-            const uint share = 5; // READ | DELETE: never postpone a prune until after publishing.
             var policy = EnterFan(request[4], request[14], request[15], request[16]);
             CheckFan(policy);
-            using (var file = new FileStream(Open(Leaf, ReadFile & ~0x10000u, share, 1, 0x40), FileAccess.Read))
+            using (var file = OpenFresh())
             {
                 LoosePolicy(file, policy);
                 var handle = file.SafeFileHandle;
-                var info = new uint[13];
-                Require(GetFileInformationByHandle(handle, info), "io");
-                uint attributes = info[0];
-                // MinGit clears READONLY when it has already selected an old file for cleanup.
-                Require((attributes & 1) != 0, "conflict");
-                Action<long> check = expected => {
-                    gate();
-                    CheckFan(policy);
-                    FreshName(handle);
-                    Require(CheckExistingLoose(file) == request[18], "conflict");
-                    LooseBytes(file, request, size);
-                    CheckTime(file, expected);
-                    Require(GetFileInformationByHandle(handle, info) && info[0] == attributes, "conflict");
-                    FreshName(handle);
-                };
+                var check = FreshGuard(file, policy, request, size);
+                gate();
                 check(previous);
                 Require(previous <= DateTime.UtcNow.ToFileTimeUtc() - 2 * TimeSpan.TicksPerDay, "unsupported");
                 Go("PREPARED");
-                using (var timestamp = ReOpenFile(handle, 0x180, share, 0x200000))
+                using (var timestamp = ReOpenFile(handle, 0x180, FreshShare, 0x200000))
                 {
                     Require(!timestamp.IsInvalid, "conflict");
+                    gate();
                     check(previous);
                     long now = DateTime.UtcNow.ToFileTimeUtc();
                     Require(now > previous, "conflict");
@@ -268,6 +281,7 @@ static partial class Mutation
                         if (fault == "freshened") Environment.Exit(91);
                         if (fault == "after-time") Go("TIMESTAMPED");
                         FreshName(timestamp);
+                        gate();
                         check(now);
                         Require(now <= DateTime.UtcNow.ToFileTimeUtc(), "conflict");
                     }
@@ -277,13 +291,19 @@ static partial class Mutation
             }
         }
 
-        public void HoldLoose(string[] request, int size, Action<Action> publish)
+        public void HoldLoose(string[] request, int size, long receipt, Action<Action> publish)
         {
             var policy = EnterFan(request[4], request[14], request[15], request[16]);
             CheckFan(policy);
-            using (var file = Pin(Leaf))
+            using (var file = receipt == 0 ? Pin(Leaf) : OpenFresh())
             {
                 LoosePolicy(file, policy);
+                if (receipt != 0)
+                {
+                    var check = FreshGuard(file, policy, request, size);
+                    publish(() => check(receipt));
+                    return;
+                }
                 Action guard = () => {
                     CheckFan(policy);
                     Require(CheckExistingLoose(file, true) == request[18], "conflict");

@@ -11,6 +11,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -72,7 +73,7 @@ function object(root: string, oid: string) {
   return join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2))
 }
 
-async function fixture(format: Format, reuse: boolean) {
+async function fixture(format: Format, reuse: boolean, freshen = false) {
   const root = mkdtempSync(join(base, "root-"))
   const admin = join(root, ".git")
   const index = join(admin, "index")
@@ -81,13 +82,20 @@ async function fixture(format: Format, reuse: boolean) {
   const target = object(root, hash(format, raw))
   const fan = dirname(target)
   mkdirSync(fan, { recursive: true })
-  if (reuse) writeFileSync(target, deflateSync(raw, { level: 0 }), { flag: "wx" })
+  if (reuse && !freshen) writeFileSync(target, deflateSync(raw, { level: 0 }), { flag: "wx" })
   mkdirSync(join(admin, "refs"), { recursive: true })
   writeFileSync(join(admin, "HEAD"), "ref: refs/heads/main\n", { flag: "wx" })
   writeFileSync(
     join(admin, "config"),
     `[core]\nrepositoryformatversion=1\n[extensions]\nobjectformat=${format}\n`,
   )
+  if (freshen) {
+    const actual = await run(git(root), ["hash-object", "-w", "--no-filters", "--stdin"], work)
+    expect(actual.toString().trim()).toBe(hash(format, raw))
+    const oldTime = Math.floor(Date.now() / 1000) - 21 * 86400
+    utimesSync(target, oldTime, oldTime)
+    expect(lstatSync(target).mode & 0o777).toBe(0o444)
+  }
   mkdirSync(dirname(object(root, previous)), { recursive: true })
   writeFileSync(object(root, previous), deflateSync(old), { flag: "wx" })
   writeFileSync(path, work)
@@ -191,6 +199,7 @@ async function fixture(format: Format, reuse: boolean) {
     expect(await run(git(copy), ["cat-file", "blob", oid])).toEqual(source.bytes)
   }
   return {
+    root,
     db,
     objectRow,
     source,
@@ -222,18 +231,20 @@ async function take() {
   assert(!line.done)
   return line.value
 }
-const { db, objectRow, current, proposal, o1, i1, source, next, fault } = JSON.parse(await take())
+const { db, objectRow, current, proposal, o1, i1, source, next, previous, fault } = JSON.parse(await take())
 const journal = new DatabaseSync(db)
 journal.exec(\`PRAGMA synchronous=FULL;
   CREATE TABLE objects(id TEXT PRIMARY KEY, oid TEXT, token TEXT UNIQUE, data TEXT, UNIQUE(id,oid)) STRICT;
   CREATE TABLE intentions(id TEXT PRIMARY KEY, objectId TEXT, oid TEXT, data TEXT,
     FOREIGN KEY(objectId,oid) REFERENCES objects(id,oid)) STRICT\`)
-journal.prepare("INSERT INTO objects VALUES(?,?,?,?)").run(objectRow.id,objectRow.oid,objectRow.o1Token,JSON.stringify(objectRow))
+const original = JSON.stringify(previous ? {...objectRow,previous,proposal} : objectRow)
+journal.prepare("INSERT INTO objects VALUES(?,?,?,?)").run(objectRow.id,objectRow.oid,objectRow.o1Token,original)
 async function barrier(message) {
   console.log(message)
   assert.equal(await take(), "GO")
 }
 async function send(command, body, injection) {
+  const response = []
   const child = spawn(process.argv[1],[],{
     stdio:["pipe","pipe","inherit"],windowsHide:true,
     env:{...process.env,INDEX_PROBE_FAULT:injection}
@@ -251,21 +262,51 @@ async function send(command, body, injection) {
       await barrier(line)
       child.stdin.write("DATA\\n")
       child.stdin.write(injection === "receiving" ? body.subarray(0,body.length >> 1) : body)
-    } else if (line === "PREPARED") {
+    } else if (line === "PREPARED" || line === "INDEXED") {
       await barrier(line)
       child.stdin.write("GO\\n")
-    } else console.log(line)
+    } else {
+      response.push(line)
+      console.log(line)
+    }
   }
-  const [code] = await closed
+  const [code,signal] = await closed
   if (code === 91) await barrier("EXIT 91")
-  assert.equal(code,0)
+  if (code === 1 && injection === "after-index") {
+    assert.deepEqual(response,["ERROR unverified"])
+    console.log("UNVERIFIED")
+  } else assert.equal(code,0)
+  assert.equal(signal,null)
+  return response
 }
 await barrier("OBJECT")
-await send(o1,Buffer.from(source,"base64"),fault.startsWith("O1-") ? fault.slice(3) : undefined)
+const observed = await send(o1,Buffer.from(source,"base64"),fault.startsWith("O1-") ? fault.slice(3) : undefined)
 await barrier("VERIFIED")
-journal.prepare("INSERT INTO intentions VALUES(?,?,?,?)").run(proposal.id,objectRow.id,objectRow.oid,JSON.stringify(proposal))
-await barrier("INDEX")
-await send(i1,Buffer.from(next,"base64"),fault.startsWith("I1-") ? fault.slice(3) : undefined)
+let command = i1
+let record = original
+if (previous) {
+  const { identity,sha256,mtime,configId,configSha256 } = previous
+  assert.deepEqual(observed,["REUSED "+identity,"DONE"])
+  const head = [i1.slice(3),objectRow.objects,objectRow.fan,objectRow.oid,Buffer.from(source,"base64").length,identity,sha256,configId,configSha256,"REUSED"].join(" ")
+  const reply = await send("O1F "+head+" "+mtime)
+  assert.equal(reply.length,2)
+  assert.equal(reply[1],"DONE")
+  assert.match(reply[0],/^FRESHENED [1-9][0-9]{0,18}$/)
+  const freshened = reply[0].split(" ")[1]
+  assert(BigInt(freshened)>BigInt(mtime))
+  await barrier("RECEIVED")
+  record = JSON.stringify({...objectRow,previous,proposal,freshened})
+  const result = journal.prepare("UPDATE objects SET data=? WHERE id=? AND data=?").run(record,objectRow.id,original)
+  assert.equal(result.changes,1)
+  await barrier("RECORDED")
+  command = "I1F "+head+" "+freshened
+}
+const armed = journal.prepare("INSERT INTO intentions SELECT ?,id,oid,? FROM objects WHERE id=? AND oid=? AND data=?")
+  .run(proposal.id,JSON.stringify(proposal),objectRow.id,objectRow.oid,record)
+if (armed.changes === 1) {
+  await barrier("INDEX")
+  await send(command,Buffer.from(next,"base64"),fault.startsWith("I1-") ? fault.slice(3) : fault==="after-index"?fault:undefined)
+} else console.log("UNVERIFIED")
 journal.close()
 process.exit(0)
 `
@@ -303,10 +344,7 @@ function recover(hasObject: boolean, index: string) {
   return index === "original" ? "not-applied" : "unverified"
 }
 
-async function exercise(fault: string, format: Format = "sha1", reuse = false) {
-  const sample = await fixture(format, reuse)
-  const { db, objectRow, proposal, current, source, next, o1, i1, target, temp, before, index } =
-    sample
+function launchOwner() {
   const parent = spawn(
     process.execPath,
     ["--input-type=module", "-e", owner, join(base, "probe", "mutation.exe")],
@@ -321,6 +359,14 @@ async function exercise(fault: string, format: Format = "sha1", reuse = false) {
   const lines = createInterface({ input: parent.stdout })[Symbol.asyncIterator]()
   const readLine = async () => (await lines.next()).value
   const go = () => parent.stdin.write("GO\n")
+  return { parent, closed, readLine, go }
+}
+
+async function exercise(fault: string, format: Format = "sha1", reuse = false) {
+  const sample = await fixture(format, reuse)
+  const { db, objectRow, proposal, current, source, next, o1, i1, target, temp, before, index } =
+    sample
+  const { parent, closed, readLine, go } = launchOwner()
   const lock = `${index}.lock`
   const residue = fault.startsWith("O1-")
   const denied = fault === "missing" || fault === "changed"
@@ -476,3 +522,171 @@ test.each([
 ] as const)("연결 검증: %s 재사용 %s 게시 사본을 Git과 대조한다", async (format, reuse) => {
   await exercise("success", format, reuse)
 })
+
+async function exerciseFresh(format: Format, stop: string) {
+  const sample = await fixture(format, true, true)
+  const { root, db, objectRow, current, proposal, o1, i1, source, next, target, before, index } =
+    sample
+  const config = snapshot(join(root, ".git", "config"))
+  const old = snapshot(target)
+  const previous = {
+    identity: old.identity,
+    sha256: old.sha256,
+    mtime: old.mtime,
+    configId: config.identity,
+    configSha256: config.sha256,
+  }
+  const expected = { ...objectRow, previous, proposal }
+  const { parent, readLine, go, closed } = launchOwner()
+  const lock = index + ".lock"
+  async function prune() {
+    expect(dirname(root)).toBe(base)
+    expect(readdirSync(join(root, ".git", "refs"))).toEqual([])
+    expect(sample.checkScope()).toBe(true)
+    const listed = await run(git(root), ["prune", "--expire=2.weeks.ago", "-v"])
+    expect(listed.toString()).toBe("")
+  }
+  try {
+    parent.stdin.write(
+      JSON.stringify({
+        db,
+        objectRow,
+        current,
+        proposal,
+        o1,
+        i1,
+        previous,
+        fault: stop,
+        source: source.bytes.toString("base64"),
+        next: next.bytes.toString("base64"),
+      }) + "\n",
+    )
+    expect(await readLine()).toBe("OBJECT")
+    expect(reopen(db).objectRow).toEqual(expected)
+    go()
+    expect(await readLine()).toBe("REUSED " + old.identity)
+    expect(await readLine()).toBe("DONE")
+    expect(await readLine()).toBe("VERIFIED")
+    expect(snapshot(target)).toStrictEqual(old)
+    go()
+    expect(await readLine()).toBe("PREPARED")
+    expect(snapshot(index)).toStrictEqual(before)
+    expect(reopen(db).saved).toBeUndefined()
+    go()
+    expect(await readLine()).toBe("FRESHENED " + snapshot(target).mtime)
+    expect(await readLine()).toBe("DONE")
+    expect(await readLine()).toBe("RECEIVED")
+    const fresh = snapshot(target)
+    expect(BigInt(fresh.mtime)).toBeGreaterThan(BigInt(old.mtime))
+    expect(fresh).toStrictEqual({ ...old, mtime: fresh.mtime })
+    expect(reopen(db).objectRow).toStrictEqual(expected)
+    const stored = { ...expected, freshened: fresh.mtime }
+    if (stop !== "received") {
+      go()
+      expect(await readLine()).toBe("RECORDED")
+      expect(reopen(db).objectRow).toStrictEqual(stored)
+      expect(reopen(db).saved).toBeUndefined()
+    }
+    if (stop === "received" || stop === "recorded") {
+      expect(parent.kill()).toBe(true)
+      expect(await closed).toEqual([null, "SIGTERM"])
+      const rows = reopen(db)
+      expect(rows.objectRow).toStrictEqual(stop === "recorded" ? stored : expected)
+      expect(rows.saved).toBeUndefined()
+      expect(snapshot(index)).toStrictEqual(before)
+      expect(snapshot(target)).toStrictEqual(fresh)
+      expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
+      return
+    }
+    if (stop === "lost") {
+      const writer = new DatabaseSync(db)
+      try {
+        expect(
+          writer
+            .prepare("UPDATE objects SET data=? WHERE id=?")
+            .run(JSON.stringify(expected), objectRow.id).changes,
+        ).toBe(1)
+      } finally {
+        writer.close()
+      }
+      go()
+      expect(await readLine()).toBe("UNVERIFIED")
+      expect(await closed).toEqual([0, null])
+      expect(reopen(db).saved).toBeUndefined()
+      expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
+      expect(snapshot(index)).toStrictEqual(before)
+      expect(snapshot(target)).toStrictEqual(fresh)
+      return
+    }
+    go()
+    expect(await readLine()).toBe("INDEX")
+    expect(reopen(db)).toEqual({
+      objectRow: stored,
+      saved: proposal,
+      objectId: objectRow.id,
+      oid: objectRow.oid,
+    })
+    go()
+    const ready = await readLine()
+    if (!ready?.startsWith("READY ")) throw new Error("잠금 준비 실패: " + ready)
+    const id = ready.slice(6)
+    const bound = { ...proposal, lockIdentity: id }
+    expect(reopen(db).saved).toStrictEqual(bound)
+    go()
+    expect(await readLine()).toBe("PREPARED")
+    if (stop === "success") await prune()
+    expect(snapshot(target)).toStrictEqual(fresh)
+    go()
+    const held = target + ".held"
+    if (stop === "after-index") {
+      expect(await readLine()).toBe("INDEXED")
+      renameSync(target, held)
+      go()
+      expect(await readLine()).toBe("ERROR unverified")
+      expect(await readLine()).toBe("UNVERIFIED")
+    } else {
+      expect(await readLine()).toBe("PUBLISHED " + id)
+      expect(await readLine()).toBe("DONE")
+    }
+    expect(await closed).toEqual([0, null])
+    const published = snapshot(index)
+    expect(published.identity).toBe(id)
+    expect(published.bytes).toEqual(next.bytes)
+    expect(published.mtime).toBe(before.mtime)
+    expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
+    const rows = reopen(db)
+    expect(rows.saved).toStrictEqual(bound)
+    expect(rows.objectRow).toStrictEqual(stored)
+    const result = confirmIndexIntent(rows.saved, current, {
+      identity: id,
+      bytes: published.bytes,
+      mtime: published.mtime,
+      lockIdentity: null,
+    })
+    expect(result.index).toBe("candidate")
+    expect(recover(present(target, sample.temp), result.index)).toBe(
+      stop === "after-index" ? "unverified" : "applied",
+    )
+    if (stop === "after-index") {
+      expect(snapshot(held)).toStrictEqual(fresh)
+      return
+    }
+    await prune()
+    expect(snapshot(target)).toStrictEqual(fresh)
+    expect(await run(git(root), ["cat-file", "blob", objectRow.oid])).toEqual(work)
+    await sample.verifyCopy()
+  } finally {
+    if (!parent.signalCode && parent.exitCode === null) parent.kill()
+    await closed
+    expect(sample.checkScope()).toBe(true)
+  }
+}
+
+for (const format of ["sha1", "sha256"] as const) {
+  test.each(["received", "recorded", "lost", "after-index", "success"])(
+    "I1F " + format + " %s: 보관 시각 영수증과 인덱스 게시를 구별하고 일반 정리와 대조한다",
+    async (stop) => {
+      await exerciseFresh(format, stop)
+    },
+  )
+}

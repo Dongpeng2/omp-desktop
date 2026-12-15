@@ -52,7 +52,7 @@ async function exchange(
   data: Buffer,
   prepared?: () => void | Promise<void>,
   helper = probe,
-  fault?: "freshened" | "after-time",
+  fault?: "freshened" | "after-time" | "after-index",
 ) {
   const child = spawn(helper, [], {
     cwd: base,
@@ -75,8 +75,9 @@ async function exchange(
         child.stdin.write("DATA\n")
         child.stdin.write(data)
       }
-      if (line === "PREPARED" || line === "TIMESTAMPED") {
-        if (fault !== "after-time" || line === "TIMESTAMPED") await prepared?.()
+      if (line === "PREPARED" || line === "TIMESTAMPED" || line === "INDEXED") {
+        if (line !== "PREPARED" || (fault !== "after-time" && fault !== "after-index"))
+          await prepared?.()
         child.stdin.write("GO\n")
       }
     }
@@ -194,13 +195,13 @@ async function fixture(format: "sha1" | "sha256", ageDays?: number) {
     expect(readdirSync(admin)).not.toContain("index.lock")
     expect(readFileSync(path)).toEqual(work)
   }
-  function published(result: string[]) {
+  function published(result: string[], expected = object) {
     const { id, bytes, mtimeNs } = snapshot(index)
     expect(result).toEqual([`READY ${id}`, "PREPARED", `PUBLISHED ${id}`, "DONE"])
     expect(bytes).toEqual(next)
     expect(mtimeNs).toBe(before.mtimeNs)
     expect(readdirSync(admin)).not.toContain("index.lock")
-    expect(snapshot(target)).toEqual(object)
+    expect(snapshot(target)).toEqual(expected)
     expect(readFileSync(path)).toEqual(work)
   }
   return { command, root, admin, objects, fan, target, object, oid, next, unchanged, published }
@@ -209,6 +210,157 @@ async function fixture(format: "sha1" | "sha256", ageDays?: number) {
 function freshen(fields: (string | number)[], object: ReturnType<typeof snapshot>) {
   return [...fields.with(0, "O1F"), "REUSED", String(object.mtimeNs / 100n + 116444736000000000n)]
 }
+
+async function receipted(format: "sha1" | "sha256") {
+  const sample = await fixture(format, 22)
+  const { command, object, target, unchanged } = sample
+  const result = await exchange(freshen(command, object), Buffer.alloc(0), unchanged)
+  const saved = snapshot(target)
+  const stamp = String(saved.mtimeNs / 100n + 116444736000000000n)
+  expect(result).toEqual(["PREPARED", `FRESHENED ${stamp}`, "DONE"])
+  expect(saved).toEqual({ ...object, mtimeNs: saved.mtimeNs })
+  expect(saved.mtimeNs).toBeGreaterThan(object.mtimeNs)
+  unchanged()
+  const fields = [...command.with(0, "I1F").with(1, randomUUID()), "REUSED", stamp]
+  return { ...sample, fields, saved, stamp }
+}
+
+test.each(["sha1", "sha256"] as const)(
+  "I1F: %s 보관 수령증과 일치하는 읽기 전용 원문으로 인덱스를 게시한다",
+  async (format) => {
+    const { fields, next, published, saved, target } = await receipted(format)
+    published(await exchange(fields, next), saved)
+    expect(lstatSync(target).mode & 0o777).toBe(0o444)
+  },
+)
+
+test("I1F: 수령증 누락·잘못된 형식·다른 원문이나 설정은 잠금 전에 거절한다", async () => {
+  const { fields, next, target, root, stamp, saved, unchanged } = await receipted("sha1")
+  for (const request of [
+    fields.slice(0, 22),
+    fields.slice(0, 23),
+    [...fields, "0"],
+    fields.with(22, "CREATED"),
+    fields.with(23, "0"),
+    fields.with(23, `0${fields[23]}`),
+    fields.with(23, "-1"),
+    fields.with(23, "9223372036854775808"),
+  ]) {
+    expect(await exchange(request, next)).toEqual(["ERROR invalid"])
+    unchanged()
+  }
+  const otherId = directory(root)
+  const otherHash = hash("sha256", work)
+  for (const request of [
+    fields.with(23, String(BigInt(stamp) - 1n)),
+    fields.with(18, otherId),
+    fields.with(19, otherHash),
+    fields.with(20, otherId),
+    fields.with(21, otherHash),
+  ]) {
+    expect(await exchange(request, next)).toEqual(["ERROR conflict"])
+    unchanged()
+  }
+  expect(snapshot(target)).toEqual(saved)
+}, 15000)
+
+test.each([-1, 2, 22])("I1F: 수령증과 같아도 %i일 된 시각은 거절한다", async (days) => {
+  const { target, object, command, next, unchanged } = await fixture("sha256", days)
+  const fields = freshen(command, object).with(0, "I1F")
+  expect(await exchange(fields, next)).toEqual(["ERROR unsupported"])
+  expect(snapshot(target)).toEqual(object)
+  unchanged()
+})
+
+test.each(["삭제", "교체", "읽기 전용 해제", "gc.pid", "config.lock", "객체 이름"] as const)(
+  "I1F: 보관 뒤 %s 변화가 있으면 잠금을 만들지 않는다",
+  async (change) => {
+    const { fields, next, target, admin, unchanged, oid, saved } = await receipted("sha1")
+    if (change === "삭제") unlinkSync(target)
+    if (change === "교체") {
+      renameSync(target, target + ".old")
+      copyFileSync(target + ".old", target)
+      expect(snapshot(target).id).not.toBe(saved.id)
+    }
+    if (change === "읽기 전용 해제") chmodSync(target, 0o600)
+    if (change === "gc.pid" || change === "config.lock") writeFileSync(join(admin, change), "1")
+    if (change === "객체 이름") {
+      const other = oid.slice(0, -1) + (oid.endsWith("0") ? "1" : "0")
+      fields[16] = other
+      renameSync(target, join(dirname(target), other.slice(2)))
+    }
+    expect(await exchange(fields, next)).toEqual(["ERROR conflict"])
+    unchanged()
+    if (change === "삭제" || change === "객체 이름")
+      expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
+    if (change === "교체") expect(snapshot(target + ".old")).toEqual(saved)
+  },
+)
+
+test.each(["시각", "읽기 전용 해제", "삭제", "교체", "링크", "gc.pid", "config.lock", "config"])(
+  "I1F: 준비 뒤 %s 변경을 막지 않고 게시 전에 감지한다",
+  async (change) => {
+    const { fields, next, target, saved, unchanged, admin } = await receipted("sha256")
+    const other = target + ".other"
+    const result = await exchange(fields, next, () => {
+      expect(readdirSync(admin)).toContain("index.lock")
+      if (change === "시각") {
+        const stamp = Math.floor(Date.now() / 1000) - 60
+        utimesSync(target, stamp, stamp)
+      }
+      if (change === "읽기 전용 해제") {
+        chmodSync(target, 0o600)
+        expect(() => writeFileSync(target, "외부")).toThrow()
+      }
+      if (change === "삭제") unlinkSync(target)
+      if (change === "교체") {
+        renameSync(target, other)
+        copyFileSync(other, target)
+      }
+      if (change === "링크") linkSync(target, other)
+      if (change === "gc.pid" || change === "config.lock" || change === "config")
+        writeFileSync(join(admin, change), "외부")
+    })
+    expect(result).toEqual([expect.stringMatching(/^READY \d+:\d+$/), "PREPARED", "ERROR conflict"])
+    unchanged()
+    if (change === "삭제") expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
+    else if (change === "교체") expect(snapshot(other)).toEqual(saved)
+    else expect(readFileSync(target)).toEqual(saved.bytes)
+  },
+)
+
+test.each(["교체", "삭제", "gc.pid"] as const)(
+  "I1F: 게시 직후 %s 변화는 미확인으로 남기고 인덱스를 되돌리지 않는다",
+  async (change) => {
+    const { fields, next, target, saved, admin, root } = await receipted("sha256")
+    const other = target + ".moved"
+    const result = await exchange(
+      fields,
+      next,
+      () => {
+        if (change === "교체") {
+          renameSync(target, other)
+          copyFileSync(other, target)
+        }
+        if (change === "삭제") unlinkSync(target)
+        if (change === "gc.pid") writeFileSync(join(admin, change), "1")
+      },
+      probe,
+      "after-index",
+    )
+    const index = snapshot(join(admin, "index"))
+    expect(result).toEqual([`READY ${index.id}`, "PREPARED", "INDEXED", "ERROR unverified"])
+    expect(index.bytes).toEqual(next)
+    expect(readdirSync(admin)).not.toContain("index.lock")
+    expect(readFileSync(join(root, "edit"))).toEqual(work)
+    if (change === "교체") {
+      expect(snapshot(other)).toEqual(saved)
+      expect(snapshot(target).id).not.toBe(saved.id)
+    }
+    if (change === "삭제") expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
+    if (change === "gc.pid") expect(snapshot(target)).toEqual(saved)
+  },
+)
 
 test.each(["sha1", "sha256"] as const)(
   "O1F: %s 동일한 읽기 전용 원문의 수정 시각만 갱신한다",
@@ -465,7 +617,7 @@ test("I1O 탐침: 준비 후 새 하드링크가 생기면 게시하지 않고 �
   for (const name of [target, other]) expect(snapshot(name)).toEqual({ ...object, nlink: 2n })
 })
 
-test("I1O 탐침: 필드 경계와 제품 도우미의 거절을 구별한다", async () => {
+test("I1O·I1F 탐침: 필드 경계와 제품 도우미의 거절을 구별한다", async () => {
   const { command, next, unchanged, target, object } = await fixture("sha1")
   const output = join(base, "product")
   execFileSync(process.execPath, ["scripts/build-mutation.mjs", output], { windowsHide: true })
@@ -479,7 +631,8 @@ test("I1O 탐침: 필드 경계와 제품 도우미의 거절을 구별한다", 
   ]
   for (const fields of [...forms, command.with(0, "I1")])
     expect(await exchange(fields, next)).toEqual(["ERROR invalid"])
-  for (const fields of [...forms, command, freshen(command, object)])
+  const timed = freshen(command, object)
+  for (const fields of [...forms, command, timed, timed.with(0, "I1F")])
     expect(await exchange(fields, next, undefined, product)).toEqual(["ERROR invalid"])
   unchanged()
   expect(snapshot(target)).toEqual(object)
