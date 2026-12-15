@@ -243,6 +243,32 @@ const migrations = [
      hash TEXT NOT NULL CHECK (length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
      readAt INTEGER NOT NULL CHECK (readAt BETWEEN 0 AND 8640000000000000)
    ) STRICT;`,
+
+  `CREATE TABLE toolSessions (
+    sessionId TEXT PRIMARY KEY REFERENCES sessions(id),
+    mode TEXT CHECK(mode IN ('plan','implement')),
+    approval TEXT CHECK(approval IS NULL OR mode IS 'plan'),
+    boundary INTEGER CHECK(boundary > 256),
+    digest TEXT CHECK(length(digest) = 64),
+    CHECK((boundary IS NULL) = (digest IS NULL))
+  ) STRICT;`,
+  `CREATE TABLE terminalLeases (
+    terminalId TEXT PRIMARY KEY,
+    workspaceId TEXT NOT NULL REFERENCES workspaces(id),
+    generation TEXT NOT NULL,
+    jobKey TEXT NOT NULL UNIQUE,
+    shellId TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('opening','bound')),
+    proof TEXT,
+    CHECK ((state='opening' AND proof IS NULL) OR (state='bound' AND proof IS NOT NULL AND json_valid(proof)))
+  ) STRICT;`,
+
+  `CREATE TABLE editorDrafts (
+    draftId TEXT PRIMARY KEY, workspaceId TEXT NOT NULL REFERENCES workspaces(id),
+    rootIdentity TEXT NOT NULL, relativePath TEXT NOT NULL, pathKey TEXT NOT NULL,
+    version TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), ciphertext BLOB NOT NULL,
+    updatedAt INTEGER NOT NULL, UNIQUE(rootIdentity,pathKey)
+  ) STRICT;`,
 ]
 
 export function transaction<T>(db: DatabaseSync, body: () => T): T {
@@ -362,6 +388,9 @@ export function openDatabase(userData: string): DatabaseSync {
         migrate(db, version)
       }
     })
+    // 편집기 수명은 이 연결에만 속하고 미저장본만 재시작 뒤에 남는다.
+    db.exec(`CREATE TEMP TABLE openEditor (rootIdentity TEXT NOT NULL, pathKey TEXT NOT NULL,
+      PRIMARY KEY(rootIdentity, pathKey)) WITHOUT ROWID`)
     return db
   } catch (error) {
     db.close()

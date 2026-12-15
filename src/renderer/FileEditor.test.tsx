@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { StrictMode } from "react"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import type { DocumentView } from "../shared/files"
+import { FileEditor } from "./FileEditor"
+
+const target = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
+const entry = { path: "notes/문서.md", directory: false, line: 2, column: 4, text: "한글" }
+const text = "# 제목\r\n여기 한글\n"
+const opened: DocumentView = {
+  handle: crypto.randomUUID(),
+  relativePath: entry.path,
+  revision: 10,
+  original: text,
+  edited: text,
+  current: text,
+  bom: true,
+  currentBom: true,
+  dirty: false,
+  conflict: false,
+}
+const key = { ...target, handle: opened.handle, revision: opened.revision }
+const ok = <T,>(data: T) => ({ ok: true, data })
+const failure = { ok: false, error: { code: "io" } }
+
+beforeEach(() => {
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false
+    },
+  })
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal")
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close")
+})
+
+async function open() {
+  const files = {
+    read: vi.fn().mockResolvedValue(ok(opened)),
+    draft: vi.fn(),
+    save: vi.fn(),
+    close: vi.fn().mockResolvedValue(ok(true)),
+    discard: vi.fn().mockResolvedValue(ok(true)),
+  }
+  vi.stubGlobal("desktop", { files })
+  const onClose = vi.fn()
+  render(
+    <StrictMode>
+      <FileEditor ko target={target} entry={entry} onClose={onClose} />
+    </StrictMode>,
+  )
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "파일 내용" })
+  return { files, onClose, input }
+}
+
+function cancel() {
+  const event = new Event("cancel", { cancelable: true })
+  fireEvent(screen.getByRole("dialog"), event)
+  expect(event.defaultPrevented).toBe(true)
+}
+
+test("R08-AC1 검색 일치만 선택하고 조합·암호화 실패 때 닫지 않으며 최신 revision을 반납한 뒤에만 닫는다", async () => {
+  const { files, input, onClose } = await open()
+  expect(files.read).toHaveBeenCalledTimes(1)
+  expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("한글")
+  fireEvent.compositionStart(input)
+  fireEvent.change(input, { target: { value: "한" } })
+  cancel()
+  expect(files.close).not.toHaveBeenCalled()
+  const first = Promise.withResolvers<unknown>()
+  files.draft.mockReturnValueOnce(first.promise).mockResolvedValueOnce(failure)
+  fireEvent.compositionEnd(input)
+  fireEvent.change(input, { target: { value: "한글\n" } })
+  cancel()
+  await act(async () => first.resolve(ok(11)))
+  expect(files.draft).toHaveBeenLastCalledWith({ ...key, revision: 11, text: "한글\n" })
+  expect(screen.getByRole("alert").textContent).toContain("암호화")
+  expect(files.close).not.toHaveBeenCalled()
+  expect(input.value).toBe("한글\n")
+  files.draft.mockResolvedValueOnce(ok(12))
+  const closing = Promise.withResolvers<unknown>()
+  files.close.mockReturnValueOnce(closing.promise)
+  fireEvent.click(screen.getByRole("button", { name: "닫기" }))
+  await waitFor(() => expect(files.close).toHaveBeenCalledWith({ ...key, revision: 12 }))
+  expect(onClose).not.toHaveBeenCalled()
+  await act(async () => closing.resolve(ok(true)))
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
+test("R08-AC3 저장한 버전 뒤의 입력을 지우지 않고 충돌한 디스크와 비교하며 폐기 성공 후에만 나간다", async () => {
+  const { files, input, onClose } = await open()
+  const saving = Promise.withResolvers<unknown>()
+  files.draft.mockResolvedValueOnce(ok(11)).mockResolvedValueOnce(ok(13))
+  files.save.mockReturnValueOnce(saving.promise)
+  fireEvent.change(input, { target: { value: "첫 입력\n" } })
+  fireEvent.keyDown(input, { key: "s", ctrlKey: true })
+  await waitFor(() => expect(files.save).toHaveBeenCalledWith({ ...key, revision: 11 }))
+  fireEvent.change(input, { target: { value: "다음 입력\n" } })
+  cancel()
+  expect(files.close).not.toHaveBeenCalled()
+  await act(async () => saving.resolve(ok({ ...opened, edited: "첫 입력\r\n", revision: 12 })))
+  expect(input.value).toBe("다음 입력\n")
+  expect(files.draft).toHaveBeenLastCalledWith({ ...key, revision: 12, text: "다음 입력\n" })
+  files.save.mockResolvedValueOnce(
+    ok({
+      ...opened,
+      edited: "다음 입력\n",
+      current: "외부 변경",
+      revision: 13,
+      dirty: true,
+      conflict: true,
+    }),
+  )
+  fireEvent.click(screen.getByRole("button", { name: "저장" }))
+  expect(await screen.findByText("외부 변경")).toBeTruthy()
+  expect(input.value).toBe("다음 입력\n")
+  const discard = screen.getByRole("button", { name: "변경 사항 폐기" })
+  const discarding = Promise.withResolvers<unknown>()
+  files.discard.mockReturnValueOnce(discarding.promise)
+  fireEvent.click(discard)
+  cancel()
+  await act(async () => discarding.resolve({ ok: false, error: { code: "cancelled" } }))
+  expect(onClose).not.toHaveBeenCalled()
+  expect(input.value).toBe("다음 입력\n")
+  fireEvent.click(discard)
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  expect(files.discard).toHaveBeenLastCalledWith({ ...key, revision: 13 })
+  expect(files.close).not.toHaveBeenCalled()
+})
+
+test("R08-AC1 편집본 미리 보기에 링크·이미지·HTML을 실행하지 않으며 원문으로 돌아가도 편집을 유지한다", async () => {
+  const { files, input } = await open()
+  const draft =
+    "# 한글\n![로고](https://example.invalid/image) [주소](https://example.invalid)\n<img src=x>"
+  files.draft.mockResolvedValueOnce(ok(11))
+  fireEvent.change(input, { target: { value: draft } })
+  fireEvent.click(screen.getByRole("button", { name: "미리 보기" }))
+  await act(() => vi.dynamicImportSettled())
+  expect(await screen.findByRole("heading", { name: "한글" })).toBeTruthy()
+  expect(document.querySelector("img,a,script,[src],[href]")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "원문" }))
+  expect(input.value).toBe(draft)
+})
+
+test("R08-AC3 마지막 입력 이벤트 전 닫아도 실제 본문을 암호화하고 반납 실패 시 그대로 재시도한다", async () => {
+  const { files, input, onClose } = await open()
+  const next = "마지막 입력\n"
+  input.value = next
+  files.draft.mockResolvedValueOnce(ok(11))
+  files.close.mockRejectedValueOnce(new Error("disconnected"))
+  cancel()
+  await screen.findByRole("alert")
+  expect(files.draft).toHaveBeenCalledWith({ ...key, text: next })
+  expect(input.value).toBe(next)
+  expect(onClose).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "다시 시도" }))
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  expect(files.close).toHaveBeenLastCalledWith({ ...key, revision: 11 })
+})

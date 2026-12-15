@@ -2,10 +2,12 @@ import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
 import { catalogApi } from "../shared/catalog"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
+import { filesApi } from "../shared/files"
 import { appApi, type Operation, quitBlocked } from "../shared/ipc"
 import { checkpointApi } from "../shared/recovery"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
 import { disconnected, sessionApi } from "../shared/session"
+import { type TerminalEvent, terminalApi, terminalChannel, terminalEvent } from "../shared/terminal"
 import { updateSnapshot, desktopUpdateApi as updates, updatesChanged } from "../shared/updates"
 import { usageApi } from "../shared/usage"
 
@@ -42,6 +44,46 @@ const desktop = {
     settingsTransfer: method(appApi.settingsTransfer),
     diagnostics: method(diagnosticsApi),
     onQuitBlocked: subscribe("app:quit-blocked", quitBlocked),
+  },
+  files: {
+    retained: method(filesApi.retained),
+    review: method(filesApi.review),
+    list: method(filesApi.list),
+    search: method(filesApi.search),
+    cancel: method(filesApi.cancel),
+    pending: method(filesApi.pending),
+    read: method(filesApi.read),
+    draft: method(filesApi.draft),
+    save: method(filesApi.save),
+    editor: method(filesApi.editor),
+    discard: method(filesApi.discard),
+    close: method(filesApi.close),
+  },
+  terminal: {
+    target: method(terminalApi.target),
+    open: method(terminalApi.open),
+    focus: method(terminalApi.focus),
+    input: method(terminalApi.input),
+    paste: method(terminalApi.paste),
+    resize: method(terminalApi.resize),
+    ack: method(terminalApi.ack),
+    close: method(terminalApi.close),
+    recheck: method(terminalApi.recheck),
+    shortcuts: method(terminalApi.shortcuts),
+    shortcut: method(terminalApi.shortcut),
+    saveShortcut: method(terminalApi.saveShortcut),
+    deleteShortcut: method(terminalApi.deleteShortcut),
+    pending: () => call(terminalApi.pending, {}),
+    onOutput(callback: (event: TerminalEvent) => void) {
+      const listener = (_event: IpcRendererEvent, payload: unknown) => {
+        const result = terminalEvent.safeParse(payload)
+        if (result.success) callback(result.data)
+      }
+      ipcRenderer.on(terminalChannel, listener)
+      return () => {
+        ipcRenderer.off(terminalChannel, listener)
+      }
+    },
   },
   desktopUpdate: {
     state: () => call(updates.state, {}),
@@ -83,6 +125,7 @@ const desktop = {
     list: method(sessionApi.list),
     create: method(sessionApi.create),
     open: method(sessionApi.open),
+    tools: method(sessionApi.tools),
     edit: method(sessionApi.edit),
     history: method(sessionApi.history),
     draft: method(sessionApi.draft),
@@ -93,6 +136,12 @@ const desktop = {
   chat: {
     view: method(chatApi.view),
     choose: method(chatApi.choose),
+    answer: method(chatApi.answer),
+    forget: method(chatApi.forget),
+    editPlan: method(chatApi.editPlan),
+    review: method(chatApi.review),
+    cancelReview: method(chatApi.cancelReview),
+    implement: method(chatApi.implement),
     send: method(chatApi.send),
     stop: method(chatApi.stop),
     remove: method(chatApi.remove),

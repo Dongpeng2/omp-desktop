@@ -11,11 +11,14 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
+import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest"
+import type { ToolCall } from "../../shared/tools"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { Projects } from "../projects"
+import { RememberedReads } from "../tools/disclosure"
+import { fileAction } from "../tools/file-action"
 import { captureIndex } from "./git-index"
 import { objectHelper as helper } from "./object-helper.fixture"
 import { Objects, scan } from "./objects"
@@ -126,6 +129,109 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     })
     afterAll(() => rmSync(suite, { recursive: true, force: true }))
 
+    test("R05-AC2·R10-AC1 읽기는 별도 보존 없이, 정확한 변경을 승인한 뒤에만 보호 기록과 함께 쓴다", async () => {
+      const { ctx, cwd, db, checkpoint } = setup()
+      const path = "한글.md",
+        absolute = join(cwd, path)
+      writeFileSync(absolute, "메모")
+      const digest = hash("sha256", "메모")
+      const remembered = new RememberedReads()
+      const call: ToolCall = { id: randomUUID(), name: "desk_read", started: 20, status: "running" }
+      const confirm = vi.fn(async () => true)
+      const effect = { check: () => ctx.assertAccess(), call, confirm }
+      const host = {
+        id: "H1",
+        toolCallId: "read-1",
+        input: { toolName: "desk_read" as const, args: { path } },
+      }
+      const read = () => fileAction(ctx, undefined, "always-ask-cached", remembered, host, effect)
+      await expect(read()).resolves.toBe(`sha256:${digest}\n메모`)
+      await read()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(existsSync(join(ctx.objects.directory, digest))).toBe(false)
+      writeFileSync(absolute, "다른 메모")
+      await read()
+      expect(confirm).toHaveBeenCalledTimes(2)
+      const point = await checkpoint()
+      const change = {
+        id: "H2",
+        toolCallId: "write-1",
+        input: {
+          toolName: "desk_change" as const,
+          args: { path, before: digest, text: "새 내용" },
+        },
+      }
+      const update = () => fileAction(ctx, point, "always-ask", remembered, change, effect)
+      await expect(update()).rejects.toThrow("conflict")
+      expect(confirm).toHaveBeenCalledTimes(2)
+      change.input.args.before = hash("sha256", "다른 메모")
+      call.name = "desk_change"
+      await update()
+      expect(confirm).toHaveBeenLastCalledWith({
+        kind: "write",
+        path,
+        before: "다른 메모",
+        after: "새 내용",
+      })
+      expect(readFileSync(absolute, "utf8")).toBe("새 내용")
+      expect(call.applied).toEqual({
+        path,
+        before: change.input.args.before,
+        after: hash("sha256", "새 내용"),
+      })
+      expect(
+        JSON.parse(String(db.prepare("SELECT intent FROM mutations").get()?.intent)),
+      ).toMatchObject({ callId: "H2", toolCallId: "write-1" })
+    })
+
+    test("R05-AC2 읽기 승인 전에 파일이 바뀌거나 쓰기 확인 직후 권한이 사라지면 결과도 기록도 넘기지 않는다", async () => {
+      const { ctx, cwd, db, checkpoint, revoke } = setup()
+      const path = "note.txt",
+        absolute = join(cwd, path)
+      writeFileSync(absolute, "before")
+      const reads = new RememberedReads()
+      const call: ToolCall = { id: randomUUID(), name: "desk_read", started: 1, status: "running" }
+      const effect = {
+        call,
+        check: () => ctx.assertAccess(),
+        confirm: async () => {
+          writeFileSync(absolute, "changed")
+          return true
+        },
+      }
+      const read = {
+        id: "H1",
+        toolCallId: "R",
+        input: { toolName: "desk_read" as const, args: { path } },
+      }
+      await expect(
+        fileAction(ctx, undefined, "always-ask-cached", reads, read, effect),
+      ).rejects.toThrow("conflict")
+      expect(reads.any).toBe(false)
+      writeFileSync(absolute, "api_key=SENSITIVE_VALUE")
+      await expect(fileAction(ctx, undefined, "yolo", reads, read, effect)).rejects.toThrow(
+        "denied",
+      )
+      writeFileSync(absolute, "changed")
+      const write = {
+        id: "H2",
+        toolCallId: "W",
+        input: {
+          toolName: "desk_change" as const,
+          args: { path, before: hash("sha256", "changed"), text: null },
+        },
+      }
+      const point = await checkpoint()
+      effect.confirm = async () => {
+        revoke()
+        return false
+      }
+      await expect(fileAction(ctx, point, "always-ask", reads, write, effect)).rejects.toThrow(
+        "stale",
+      )
+      expect(readFileSync(absolute, "utf8")).toBe("changed")
+      expect(db.prepare("SELECT * FROM mutations").get()).toBeUndefined()
+    })
     test("미선택 대화 없이 작업 위치만으로 저장하고 대화 명의의 편집과 작업 위치 명의의 AI 요청은 거절한다", async () => {
       const { ctx, db, cwd, edit, checkpoint } = setup()
       const file = join(cwd, "기존")
@@ -187,6 +293,39 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       })
       expect(await ref("observedRef")).toEqual(actual)
       expect(await ref("indexRef")).toEqual({ git: false })
+    })
+
+    test("아직 입력 전인 편집기와 닫은 뒤 남은 초안만 AI 교체에서 제외한다", async () => {
+      const { ctx, db, cwd, edit, checkpoint } = setup()
+      const file = join(cwd, "note.txt")
+      writeFileSync(file, "disk")
+      const { id, runId } = await checkpoint()
+      async function change(path: string) {
+        const write = await edit(path, Buffer.from("answer"))
+        write.actor = {
+          kind: "ai-write",
+          checkpointId: id,
+          runId,
+          toolCallId: randomUUID(),
+          callId: randomUUID(),
+          argsHash: hash("sha256", "args"),
+        }
+        return publish(ctx, [write])
+      }
+      db.prepare(
+        "INSERT INTO editorDrafts VALUES ('draft',?,?,'note.txt','NOTE.TXT','v1',1,X'FF',1)",
+      ).run(ctx.workspaceId, ctx.root.identity)
+      await expect(change("note.txt")).rejects.toThrow("conflict")
+      expect(readFileSync(file, "utf8")).toBe("disk")
+      await change("another.txt")
+      expect(readFileSync(join(cwd, "another.txt"), "utf8")).toBe("answer")
+      db.prepare("DELETE FROM editorDrafts WHERE draftId='draft'").run()
+      db.prepare("INSERT INTO openEditor VALUES (?,?)").run(ctx.root.identity, "NOTE.TXT")
+      await expect(change("note.txt")).rejects.toThrow("conflict")
+      expect(readFileSync(file, "utf8")).toBe("disk")
+      db.exec("DELETE FROM openEditor")
+      await change("note.txt")
+      expect(readFileSync(file, "utf8")).toBe("answer")
     })
 
     test("AI는 현재 세대의 실행과 보호 범위에 묶이고 같은 도구 호출로 다시 쓸 수 없다", async () => {

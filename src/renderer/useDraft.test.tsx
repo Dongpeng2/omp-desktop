@@ -35,6 +35,17 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+test("R05-AC5 계획의 임시 초안과 접수로 두 버전이 지나도 검토 중 새로 쓴 입력을 덮지 않는다", async () => {
+  const { result, save } = setup({ body: "", revision: 2 })
+  save.mockResolvedValueOnce(saved(5, "다음 입력"))
+  const prior = await result.current.reserve()
+  act(() => result.current.change("다음 입력"))
+  act(() => result.current.ack(prior, { revision: 4, body: "" }, "plan"))
+  await act(async () =>
+    expect(result.current.flush()).resolves.toEqual({ revision: 5, body: "다음 입력" }),
+  )
+  expect(save).toHaveBeenCalledWith({ ...scope, revision: 4, body: "다음 입력" })
+})
 test("R14-AC3 저장 응답 대기 중 입력이나 조합이 바뀌면 재시작 인계만 취소하고 최신 초안은 남긴다", async () => {
   const { result, save } = setup()
   const first = Promise.withResolvers<Reply>()

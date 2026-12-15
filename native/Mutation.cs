@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,7 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
-// One parent, one protocol. Only ASCII status tokens ever leave this process.
+// Status tokens only, except K1's bounded, private parent-pipe reply.
 static partial class Mutation
 {
     sealed class Failure : Exception
@@ -33,6 +34,8 @@ static partial class Mutation
     static extern IntPtr GetStdHandle(int channel);
     [DllImport("kernel32.dll")]
     static extern bool PeekNamedPipe(IntPtr pipe, IntPtr buffer, int length, IntPtr read, out int available, IntPtr left);
+    [DllImport("kernel32.dll")]
+    static extern uint GetFileType(IntPtr handle);
 
     static SafeFileHandle parent;
     static long Created(IntPtr process)
@@ -157,9 +160,45 @@ static partial class Mutation
             id == dev.ToString(CultureInfo.InvariantCulture) + ":" + ino.ToString(CultureInfo.InvariantCulture);
     }
 
-    static void Run()
+    // No general-purpose plaintext input. The parent receives one key only over private pipes.
+    static string DraftKey(string[] request)
     {
-        string[] request = Line(180000).Split(' ');
+        bool create = request.Length == 2 && request[1] == "NEW";
+        Require(create || (request.Length == 3 && request[1] == "OPEN" && request[2].Length <= 1368), "invalid");
+        Require(GetFileType(GetStdHandle(-11)) == 3, "denied"); // FILE_TYPE_PIPE
+        Barrier();
+        byte[] entropy = Encoding.ASCII.GetBytes("OMP.Desktop.EditorDraftKey.1");
+        byte[] fresh = null, raw = null;
+        try
+        {
+            byte[] wrapped;
+            if (create)
+            {
+                fresh = new byte[32];
+                using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(fresh);
+                wrapped = ProtectedData.Protect(fresh, entropy, DataProtectionScope.CurrentUser);
+            }
+            else
+            {
+                wrapped = Convert.FromBase64String(request[2]);
+                Require(Convert.ToBase64String(wrapped) == request[2], "invalid");
+            }
+            Require(wrapped.Length > 0 && wrapped.Length <= 1024, "invalid");
+            raw = ProtectedData.Unprotect(wrapped, entropy, DataProtectionScope.CurrentUser);
+            Require(raw.Length == 32 && (!create || raw.SequenceEqual(fresh)), "denied");
+            Barrier();
+            return "KEY " + Convert.ToBase64String(wrapped) + " " + Convert.ToBase64String(raw);
+        }
+        catch (CryptographicException) { throw new Failure("denied"); }
+        finally
+        {
+            if (raw != null) Array.Clear(raw, 0, raw.Length);
+            if (fresh != null) Array.Clear(fresh, 0, fresh.Length);
+        }
+    }
+
+    static void Run(string[] request)
+    {
         if (request[0] == "P1")
         {
             for (;;)
@@ -219,6 +258,9 @@ static partial class Mutation
                     else
                     {
                         location.Rename(old, target);
+#if FAULT_AFTER_RENAME
+                        Go("RENAMED");
+#endif
                         // NTFS still allows a new link while we hash the renamed handle.
                         VerifyBytes(old, oldHash);
                         location.CheckBoundary();
@@ -266,8 +308,9 @@ static partial class Mutation
         {
             BindParent();
             Require(args.Length == 0, "invalid");
-            Run();
-            Send("DONE");
+            string[] request = Line(180000).Split(' ');
+            if (request[0] == "K1") Send(DraftKey(request));
+            else { Run(request); Send("DONE"); }
             return 0;
         }
         catch (Failure e) { error = e.Message; }

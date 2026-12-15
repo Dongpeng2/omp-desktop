@@ -224,3 +224,26 @@ test("R02-AC4 · R15-AC4 오류 원문 대신 허용한 원인만 구분하고 �
   await expect(rpc.request("get_state")).resolves.toEqual({ isSettled: true })
   await rpc.close()
 })
+
+test("R05-AC1 호스트 요청에만 한정한 완료 또는 오류를 답하고 다른 명령은 거부한다", async () => {
+  const { connected, exits } = fixture("host")
+  const rpc = await connected
+  for (const [id, text, isError] of [
+    ["h1", "파일\n원문", false],
+    ["h2", "denied", true],
+  ] as const) {
+    await rpc.hostResult(id, text, isError)
+    await expect(rpc.request("get_state")).resolves.toEqual({ pending: id === "h1" ? 1 : 0 })
+  }
+  for (const [id, text] of [
+    ["", "denied"],
+    ["h3", "\ud800"],
+    ["h4", "x".repeat(262145)],
+  ] as const)
+    await expect(rpc.hostResult(id, text, false)).rejects.toMatchObject({ code: "invalid" })
+  await expect(
+    rpc.notify({ type: "host_tool_result", id: "h1", result: {} }),
+  ).rejects.toMatchObject({ code: "invalid" })
+  await rpc.close()
+  expect(exits).toEqual([true])
+})
