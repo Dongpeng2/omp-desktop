@@ -1,24 +1,9 @@
 import { hash } from "node:crypto"
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect, create } from "./actions"
-import { test as desktop, expect } from "./chat-fixture"
-
-const test = desktop.extend<{ toolRoot: string }>({
-  toolRoot: [
-    async ({ browserName }, use) => {
-      const dir = await mkdtemp(join(await realpath(tmpdir()), `omp-tools-${browserName}-`))
-      try {
-        await use(dir)
-      } finally {
-        await rm(dir, { recursive: true, force: true, maxRetries: 5 })
-      }
-    },
-    { auto: true },
-  ],
-})
+import { expect, toolTest as test } from "./chat-fixture"
 
 test("R05-AC3·4 실제 OMP 질문은 시작 전에도 보이고 답·다음 문맥은 사용자가 결정한다", async ({
   launch,
@@ -70,6 +55,7 @@ test("R05-AC3·4 실제 OMP 질문은 시작 전에도 보이고 답·다음 문
   await page.screenshot({ path: info.outputPath("answered.png") })
   await expect(page.getByRole("main").getByRole("status").filter({ hasText: "완료" })).toBeVisible()
   await input.fill("질문 취소 후 상태를 알려줘")
+  await expect(button(page, "전송")).toBeEnabled()
   await input.press("Enter")
   await expect.poll(() => chat.calls.length).toBe(4)
   chat.tool(3, "ask", { html: '<form><label>선호 시간<input name="time" required></label></form>' })

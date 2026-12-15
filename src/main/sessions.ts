@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
 import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
 import { filesApi } from "../shared/files"
+import { type NoticeDisplay, notificationApi } from "../shared/notifications"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
 import {
@@ -716,6 +717,9 @@ export class Sessions {
         ),
       ),
     )
+    handle(notificationApi.list, ({ cursor }) => this.notifications.inbox(cursor))
+    handle(notificationApi.open, ({ id, editor }) => this.change(() => this.openNotice(id, editor)))
+    handle(notificationApi.seen, ({ id, receipt }) => this.markShown(id, receipt))
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)

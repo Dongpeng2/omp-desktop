@@ -22,6 +22,7 @@ import type { UpdateSnapshot } from "../shared/updates"
 import { Catalog } from "./Catalog"
 import { CheckpointPanel } from "./CheckpointPanel"
 import { FileBrowser } from "./FileBrowser"
+import { InboxButton, InboxDialog, useInbox } from "./Inbox"
 import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
@@ -105,6 +106,39 @@ export function Workspace({
         workspaceId: view?.workspace.workspaceId ?? current.workspaceId,
       }
     : undefined
+  const inbox = useInbox(!selection.storageReadOnly)
+  const [display, setDisplay] = useState<NoticeDisplay>()
+  const [lookupError, setLookupError] = useState<ErrorCode>()
+  const openInbox = () => {
+    inbox.go("start")
+    if (!inbox.cursor) inbox.refresh()
+    setDisplay(undefined)
+    setLookupError(undefined)
+    setModal("inbox")
+  }
+  async function followNotice(id: string) {
+    setLookupError(undefined)
+    const code = await sessions.follow(id, (target) => {
+      setDisplay(target)
+      if (target.status === "request") setModal(null)
+    })
+    if (code) setLookupError(code)
+  }
+  const activate = useEffectEvent((id: string | null) => {
+    if (
+      modal ||
+      editingFile ||
+      sessions.pending ||
+      selection.storageReadOnly ||
+      document.hidden ||
+      !document.hasFocus() ||
+      document.querySelector("dialog[open]")
+    )
+      return
+    openInbox()
+    if (id) void followNotice(id)
+  })
+  useEffect(() => window.desktop.notifications.onOpen((id) => activate(id)), [])
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
@@ -591,6 +625,18 @@ export function Workspace({
             }}
           />
         </Suspense>
+      )}
+      {modal === "inbox" && (
+        <InboxDialog
+          ko={ko}
+          inbox={inbox}
+          show={display}
+          onClose={close}
+          onBack={() => setDisplay(undefined)}
+          open={followNotice}
+          pending={sessions.pending}
+          problem={lookupError}
+        />
       )}
       {modal === "usage" && view && (
         <UsageDialog

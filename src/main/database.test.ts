@@ -182,7 +182,8 @@ test.each([
 })
 
 function versionFour(db: DatabaseSync) {
-  db.exec(`DROP TABLE editorDrafts; DROP TABLE terminalLeases; DROP TABLE toolSessions; DROP TABLE mutations; DROP TABLE usageCursor;
+  db.exec(`${legacyNotifications}
+    DROP TABLE editorDrafts; DROP TABLE terminalLeases; DROP TABLE toolSessions; DROP TABLE mutations; DROP TABLE usageCursor;
     ALTER TABLE usage DROP COLUMN rowHash;
     ALTER TABLE usage DROP COLUMN costReason;
     ALTER TABLE usage DROP COLUMN outcome;
@@ -202,7 +203,7 @@ test("R07-AC2 v4 백업과 미확인 사용량을 보존하고 원본 검증을 
   old.close()
 
   using db = openDatabase(dir)
-  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(9)
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(11)
   expect(
     db
       .prepare(`SELECT inputTokens, rowHash, outcome, costReason, readAt FROM usage
@@ -263,6 +264,65 @@ const legacyInbox = `
   INSERT INTO runs(id, sessionId, state, startedAt) VALUES('r', 's', 'completed', 100);
   INSERT INTO notifications VALUES('${notificationId}', 's', 'r', 'completed', NULL, 104, 105);
 `
+
+test.each([8, 9])(
+  "R15-AC1 다른 순서로 만들어진 v%i 알림 DB는 백업·변환 없이 원본을 보존한다",
+  (version) => {
+    const dir = directory()
+    using db = openDatabase(dir)
+    db.exec(
+      `DROP TABLE editorDrafts; DROP TABLE terminalLeases; ${version === 8 ? "DROP TABLE notificationResult;" : ""} PRAGMA user_version=${version};`,
+    )
+    db.close()
+    expectProtected(dir, /Unknown database schema/)
+    expect(readdirSync(dir).filter((name) => name.startsWith("desktop-v"))).toEqual([])
+  },
+)
+test.each([true, false])(
+  "R07-AC4 v9 알림 변환은 편집본과 열린 터미널을 보존하고 불량 행이면 원본·백업을 유지한다 (불량=%s)",
+  (invalid) => {
+    const dir = directory()
+    using old = openDatabase(dir)
+    old.exec(`${legacyNotifications}
+ PRAGMA user_version=9;
+ ${legacyInbox}
+ INSERT INTO terminalLeases VALUES('term','w','g','job','pwsh','bound','{}');
+ INSERT INTO editorDrafts VALUES('draft','w','volume:file','한글.txt','한글.TXT','v',7,X'0099FF',111);`)
+    if (invalid) old.exec("UPDATE notifications SET targetKey='not-a-ticket'")
+    const rows = (db: DatabaseSync) =>
+      db
+        .prepare(`SELECT n.*, t.terminalId,t.generation,t.jobKey,t.state,t.proof,
+ d.draftId,d.revision,d.relativePath,d.ciphertext FROM notifications n,terminalLeases t,editorDrafts d`)
+        .get()
+    const expected = rows(old)
+    old.close()
+    if (invalid) expectProtected(dir, /CHECK/)
+    else {
+      using updated = openDatabase(dir)
+      expect(updated.prepare("PRAGMA user_version").get()?.user_version).toBe(11)
+      expect(rows(updated)).toEqual(expected)
+      expect(
+        updated.prepare("SELECT name FROM sqlite_schema WHERE sql LIKE '%oldNotifications%'").all(),
+      ).toEqual([])
+      updated
+        .prepare("INSERT INTO notificationResult VALUES(?,?,?,?)")
+        .run(notificationId, 34, 56, "a1".repeat(32))
+      updated.close()
+      using again = openDatabase(dir)
+      expect(again.prepare("SELECT * FROM notificationResult").get()).toEqual({
+        id: notificationId,
+        startOffset: 34,
+        endOffset: 56,
+        digest: "a1".repeat(32),
+      })
+    }
+    const backup = readdirSync(dir).find((name) => name.startsWith("desktop-v9-"))
+    expect(backup).toBeDefined()
+    using saved = new DatabaseSync(join(dir, String(backup), "desktop.sqlite"), { readOnly: true })
+    expect(saved.prepare("PRAGMA user_version").get()?.user_version).toBe(9)
+    expect(rows(saved)).toEqual(expected)
+  },
+)
 
 test("R07-AC4 완료 알림만 한 번 확정한 원본 범위를 다시 열 수 있고 질문에는 붙이지 않는다", () => {
   const dir = directory()
@@ -506,7 +566,7 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   })
 
   using upgraded = openDatabase(dir)
-  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(9)
+  expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(11)
   expect(
     upgraded
       .prepare(`SELECT i.title, i.revision, a.cleanExit FROM appState a

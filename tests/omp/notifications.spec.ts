@@ -1,14 +1,19 @@
+import { readFile, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 import { answer, prompt } from "../e2e/consent"
 import { button, connect, create } from "./actions"
-import { expect, test } from "./chat-fixture"
+import { expect, toolTest as test } from "./chat-fixture"
 
 test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에 각각 돌아간다", async ({
   launch,
-  workspace,
+  toolRoot: workspace,
   ompEnv,
   chat,
 }, info) => {
   test.setTimeout(172000)
+  const file = join(workspace, "memo.txt")
+  const before = "알림과 별도의 원본"
+  await writeFile(file, before)
   const app = await launch("ko", ompEnv)
   const page = await connect(app, workspace)
   const input = page.getByRole("textbox", { name: "메시지", exact: true })
@@ -88,6 +93,44 @@ test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에
   await expect(settings).toBeVisible()
   await expect(inbox).toHaveCount(0)
   await page.keyboard.press("Escape")
+  await expect(input).toHaveValue(draft)
+  const files = page.getByRole("tab", { name: "파일", exact: true })
+  if (!(await files.isVisible())) await button(page, "오른쪽 패널").click()
+  await files.click()
+  await button(page, "memo.txt").click()
+  const editor = page.getByRole("dialog", { name: "파일 편집기" })
+  const content = editor.getByRole("textbox", { name: "파일 내용" })
+  await expect(content).toHaveValue(before)
+  const changed = "질문에 답하기 전 편집본"
+  await content.fill(changed)
+  await toggle()
+  await expect(inbox).toHaveCount(0)
+  const refused = await page.evaluate(async () => {
+    const api = window.desktop.notifications
+    const list = await api.list({})
+    if (!list.ok) throw new Error("no inbox")
+    const target = list.data.items.find((item) => item.kind === "question")
+    if (!target) throw new Error("no question")
+    const opened = await api.open({ id: target.id, editor: null })
+    return opened.ok ? "opened" : opened.error.code
+  })
+  expect(refused).toBe("busy")
+  await page.screenshot({ path: info.outputPath("protected-editor.png") })
+  await expect(content).toHaveValue(changed)
+  await expect(bell).toHaveAccessibleName("알림함 · 읽지 않음 1개")
+  await editor.getByRole("button", { name: "닫기", exact: true }).click()
+  const recover = button(page, "편집본 복구: memo.txt")
+  await expect(recover).toBeVisible()
+  expect(await readFile(file, "utf8")).toBe(before)
+  await recover.click()
+  await answer(await prompt(app, "미저장 편집을 복구할까요?"), "복구")
+  await expect(content).toHaveValue(changed)
+  await content.press("Control+s")
+  await answer(await prompt(app, "편집한 파일을 저장할까요?"), "저장")
+  await expect(editor).toContainText("저장했습니다.")
+  expect(await readFile(file, "utf8")).toBe(changed)
+  await editor.getByRole("button", { name: "닫기", exact: true }).click()
+  await expect(recover).toHaveCount(0)
   await expect(input).toHaveValue(draft)
   await win.dispose()
   await bell.click()
@@ -173,7 +216,7 @@ test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에
 
 test("R07-AC3·4 승인 이동은 실행하지 않고 원본 오류와 보관·삭제 상태를 구별한다", async ({
   launch,
-  workspace,
+  toolRoot: workspace,
   ompEnv,
   chat,
 }, info) => {
