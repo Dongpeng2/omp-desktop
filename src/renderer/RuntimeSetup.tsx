@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react"
 import Markdown, { type Components } from "react-markdown"
 import type { ErrorCode } from "../shared/ipc"
-import type { Offer, RuntimeStatus } from "../shared/runtime-api"
+import { managementReason, type Offer, type RuntimeStatus } from "../shared/runtime-api"
 import type { OmpUpdate } from "../shared/updates"
 
 const recovery: Record<ErrorCode, [string, string]> = {
@@ -296,14 +296,7 @@ export function RuntimeSetup({
       : "Could not verify the installation. Choose an officially signed copy of OMP.",
     profile: recovery.profile[ko ? 0 : 1],
     ready: ko ? "연결 검증됨" : "Connection verified",
-    management:
-      current?.management === "noModels"
-        ? ko
-          ? "관리 전용 · 기본 모델을 확인할 수 없습니다."
-          : "Management only. No available model."
-        : ko
-          ? "관리 전용 · 기본 연결을 시작하지 못했습니다."
-          : "Management only. Normal startup failed.",
+    management: managementReason(current?.management, ko),
   }
   return (
     <div className="grid min-w-0 gap-4 wrap-anywhere break-keep">

@@ -27,6 +27,7 @@ import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
 import { ProjectList, ProjectPermission, useProjects } from "./ProjectControls"
+import { ProjectRules } from "./ProjectRules"
 import { Report } from "./Report"
 import { RuntimeSetup } from "./RuntimeSetup"
 import { SessionList, sessionTitle } from "./SessionList"
@@ -41,6 +42,19 @@ const TerminalDeck = lazy(() => import("./TerminalDeck"))
 const FileEditor = lazy(() =>
   import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })),
 )
+
+function runtimeLabel({ state, current }: RuntimeStatus, ko: boolean) {
+  if (!current) {
+    if (state === "checking") return ko ? "OMP 확인 중" : "Checking OMP"
+    return ko ? "OMP 연결 안 됨" : "OMP disconnected"
+  }
+  if (state !== "management") return `${ko ? "OMP 연결됨" : "OMP connected"} · v${current.version}`
+
+  const noModels = current.management === "noModels"
+  return ko
+    ? `OMP v${current.version} 설치됨 · 대화 불가: ${noModels ? "모델 없음" : "연결 시작 실패"}`
+    : `OMP v${current.version} installed · Chat unavailable: ${noModels ? "no models" : "startup failed"}`
+}
 
 function QuitNotice({ ko }: { ko: boolean }) {
   const [reason, set] = useState<QuitBlocked>()
@@ -139,6 +153,15 @@ export function Workspace({
     if (id) void followNotice(id)
   })
   useEffect(() => window.desktop.notifications.onOpen((id) => activate(id)), [])
+  const connected =
+    view && sessions.connected && !sessions.pending
+      ? {
+          projectId: view.session.projectId,
+          workspaceId: view.session.workspaceId,
+          sessionId: view.session.sessionId,
+          generation: view.generation,
+        }
+      : undefined
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
@@ -153,6 +176,9 @@ export function Workspace({
   const detached = sessions.items.filter((item) => !known.has(item.projectId))
   const start = () => (current ? projectState.select(current.projectId) : projectState.open())
   const [runtime, setRuntime] = useState<RuntimeStatus>({ state: "checking", candidates: [] })
+  const connectionLabel = runtimeLabel(runtime, ko)
+  const management =
+    runtime.state === "management" ? (ko ? "관리 전용" : "Management only") : undefined
   const sessionList = {
     ko,
     selectedId: view?.session.sessionId,
@@ -202,20 +228,6 @@ export function Workspace({
     </p>
   )
   const open = ko ? "폴더 열기" : "Open folder"
-  const runtimeLabel =
-    runtime.state === "management"
-      ? ko
-        ? "OMP 관리 전용"
-        : "OMP management only"
-      : runtime.current
-        ? `${ko ? "OMP 연결됨" : "OMP connected"} · v${runtime.current.version}`
-        : runtime.state === "checking"
-          ? ko
-            ? "OMP 확인 중"
-            : "Checking OMP"
-          : ko
-            ? "OMP 연결 안 됨"
-            : "OMP disconnected"
   const branch = sessions.status?.git.branch
   const path = view?.workspace.displayPath ?? current?.displayPath
   const [transfer, setTransfer] = useState<Awaited<ReturnType<typeof onTransfer>> | "pending">()
@@ -599,11 +611,17 @@ export function Workspace({
         )}
         <button
           type="button"
+          aria-haspopup="dialog"
           onClick={() => setModal("runtime")}
-          title={runtime.current ? `${setup} · RPC-UI v${runtime.current.protocol}` : setup}
+          aria-label={management ? `${connectionLabel} · ${management}` : undefined}
+          title={
+            runtime.current
+              ? `${setup} · RPC-UI v${runtime.current.protocol}${management ? ` · ${management}` : ""}`
+              : setup
+          }
         >
           <span className="dot" data-state={runtime.state} />
-          {runtimeLabel}
+          {connectionLabel}
         </button>
         <button type="button" onClick={actions.terminal}>
           <SquareTerminal />
@@ -729,7 +747,22 @@ export function Workspace({
             ) : (
               <p role="status">{ko ? "업데이트 상태 확인 중…" : "Reading update status…"}</p>
             ))}
-          {modal === "catalog" && (storageWarning || <Catalog ko={ko} />)}
+          {modal === "catalog" && (storageWarning || <Catalog ko={ko} session={connected} />)}
+          {modal === "rules" &&
+            (storageWarning || (
+              <ProjectRules
+                key={[
+                  target?.projectId,
+                  target?.workspaceId,
+                  current?.revision,
+                  view?.generation,
+                ].join(":")}
+                ko={ko}
+                project={current?.name}
+                target={target}
+                worktree={view?.workspace.kind === "worktree"}
+              />
+            ))}
           {modal === "diagnostics" && <Report ko={ko} />}
           {modal === "settings" && (
             <>

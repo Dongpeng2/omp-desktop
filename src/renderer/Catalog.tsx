@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react"
-import type { Catalog as CatalogData, Model, Provider } from "../shared/catalog"
+import { useId, useMemo, useState } from "react"
+import type { Catalog as CatalogData, Model, Provider, RecordedRoles } from "../shared/catalog"
+import type { SessionKey } from "../shared/chat"
 import type { ErrorCode } from "../shared/ipc"
 import "./catalog.css"
 
@@ -15,8 +16,8 @@ function LoginState({ ko, login }: { ko: boolean; login: Provider | undefined })
     return (
       <span className="col-span-2 hint">
         {ko
-          ? "로그인 목록에 없음 · 인증 정보 확인 불가"
-          : "Not listed for login · Credentials unknown"}
+          ? "로그인 목록에 없음 · 인증 상태 보고 없음"
+          : "Not in login list · Auth status not reported"}
       </span>
     )
   }
@@ -25,8 +26,8 @@ function LoginState({ ko, login }: { ko: boolean; login: Provider | undefined })
     <div className="catalog-state hint">
       {login.available ? (
         <span>
-          <span className="@min-[520px]:sr-only">{ko ? "로그인 " : "Login: "}</span>
-          {ko ? "가능" : "Available"}
+          <span className="@min-[520px]:sr-only">{ko ? "로그인 " : "Login "}</span>
+          {ko ? "제공" : "offered"}
         </span>
       ) : (
         <span className="text-(--warning)">
@@ -34,52 +35,145 @@ function LoginState({ ko, login }: { ko: boolean; login: Provider | undefined })
         </span>
       )}
       {login.authenticated ? (
-        <span>{ko ? "저장된 인증 정보 있음 (미검증)" : "Saved credentials (unverified)"}</span>
+        <span>
+          <span className="@min-[520px]:sr-only">{ko ? "인증 출처 " : "Auth source "}</span>
+          {ko ? "있음 (미검증)" : "reported (unverified)"}
+        </span>
       ) : (
         <span>
-          <span className="@min-[520px]:sr-only">{ko ? "인증 정보 " : "Saved credentials: "}</span>
-          {ko ? "없음" : "None"}
+          {ko ? (
+            <>
+              <span className="@min-[520px]:sr-only">보고된 인증 출처 </span>없음
+            </>
+          ) : (
+            "No auth source reported"
+          )}
         </span>
       )}
     </div>
   )
 }
 
-function ModelRow({ ko, model, count }: { ko: boolean; model: Model; count: Intl.NumberFormat }) {
+const inputNames = {
+  text: ["텍스트", "Text"],
+  image: ["이미지", "Image"],
+  audio: ["오디오", "Audio"],
+} as const
+function roleName(name: string) {
+  return name[0]?.toUpperCase() + name.slice(1)
+}
+function assignments(layer: RecordedRoles["global"], model: Model, ko: boolean) {
+  const matches: string[] = []
+  const uncertain: string[] = []
+  for (const name of roles) {
+    const value = layer[name]
+    if (value === "unknown" || value === "unavailable") uncertain.push(roleName(name))
+    else if (
+      typeof value === "object" &&
+      value.provider === model.provider &&
+      value.id === model.id
+    )
+      matches.push(roleName(name))
+  }
+  const chosen = matches.join(", ")
+  if (!uncertain.length) return chosen || (ko ? "직접 지정 없음" : "No direct assignment")
+  const check = (ko ? "확인 불가: " : "Unknown: ") + uncertain.join(", ")
+  return chosen ? chosen + " · " + check : check
+}
+
+type RoleState = RecordedRoles | ErrorCode | "loading" | undefined
+function ModelRow({
+  ko,
+  model,
+  count,
+  recorded,
+}: {
+  ko: boolean
+  model: Model
+  count: Intl.NumberFormat
+  recorded: RoleState
+}) {
+  const [open, setOpen] = useState(false)
+  const missing = ko ? "미보고" : "Not reported"
   return (
     <li>
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <bdi>{model.name}</bdi>
-        <code className="text-(--muted)" dir="auto">
-          {model.provider}/{model.id}
-        </code>
-      </div>
-      <div className="catalog-specs hint">
-        <span>
-          {model.reasoning
-            ? ko
-              ? "추론 지원"
-              : "Reasoning supported"
-            : ko
-              ? "추론 미지원"
-              : "No reasoning support"}
-        </span>
-        {model.contextWindow && (
-          <span>
-            {ko ? "컨텍스트" : "Context"} {count.format(model.contextWindow)}
-          </span>
+      <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary className="cursor-pointer py-1">
+          <bdi>{model.name}</bdi>{" "}
+          <code className="text-(--muted)" dir="auto">
+            {model.provider}/{model.id}
+          </code>
+        </summary>
+        {open && (
+          <div className="grid gap-1 pl-4 hint pb-1">
+            <div className="flex flex-wrap justify-between gap-x-2">
+              <span>{ko ? "OMP 보고값" : "Reported by OMP"}</span>
+              <span>
+                {ko ? "입력: " : "Input: "}
+                {model.input?.map((type) => inputNames[type][ko ? 0 : 1]).join(", ") || missing}
+              </span>
+            </div>
+            <div className="catalog-specs">
+              <span>
+                {model.reasoning
+                  ? ko
+                    ? "추론 지원"
+                    : "Reasoning supported"
+                  : ko
+                    ? "추론 미지원"
+                    : "No reasoning support"}
+              </span>
+              <span>
+                {ko ? "컨텍스트" : "Context"}{" "}
+                {model.contextWindow ? count.format(model.contextWindow) : missing}
+              </span>
+              <span>
+                {ko ? "최대 출력" : "Max output"}{" "}
+                {model.maxTokens ? count.format(model.maxTokens) : missing}
+              </span>
+            </div>
+            {typeof recorded === "object" ? (
+              <>
+                <span>
+                  {ko ? "전역: " : "Global: "}
+                  {assignments(recorded.global, model, ko)}
+                </span>
+                <span>
+                  {ko ? "프로젝트: " : "Project: "}
+                  {assignments(recorded.project, model, ko)}
+                </span>
+              </>
+            ) : (
+              <span>
+                {recorded === undefined
+                  ? ko
+                    ? "역할 미조회"
+                    : "Roles not checked"
+                  : recorded === "loading"
+                    ? ko
+                      ? "역할 확인 중…"
+                      : "Checking roles…"
+                    : ko
+                      ? "역할 확인 불가"
+                      : "Roles unavailable"}
+              </span>
+            )}
+          </div>
         )}
-        {model.maxTokens && (
-          <span className="col-start-3">
-            {ko ? "최대 출력" : "Max output"} {count.format(model.maxTokens)}
-          </span>
-        )}
-      </div>
+      </details>
     </li>
   )
 }
 
-function Results({ ko, data }: { ko: boolean; data: CatalogData | undefined }) {
+function Results({
+  ko,
+  data,
+  recorded,
+}: {
+  ko: boolean
+  data: CatalogData | undefined
+  recorded: RoleState
+}) {
   const [search, setSearch] = useState("")
   const [filter, setFilter] = useState("all")
   const groups = useMemo(() => data && groupByProvider(data), [data])
@@ -131,9 +225,13 @@ function Results({ ko, data }: { ko: boolean; data: CatalogData | undefined }) {
           >
             <option value="all">{ko ? "모든 상태" : "All statuses"}</option>
             <option value="models">{ko ? "모델 후보 있음" : "With model candidates"}</option>
-            <option value="saved">{ko ? "인증 정보 저장됨" : "Credentials saved"}</option>
-            <option value="missing">{ko ? "인증 정보 미설정" : "No saved credentials"}</option>
-            <option value="unknown">{ko ? "인증 정보 확인 불가" : "Credentials unknown"}</option>
+            <option value="saved">{ko ? "인증 출처 있음" : "Auth source reported"}</option>
+            <option value="missing">
+              {ko ? "보고된 인증 출처 없음" : "No auth source reported"}
+            </option>
+            <option value="unknown">
+              {ko ? "인증 상태 보고 없음" : "Auth status not reported"}
+            </option>
             <option value="unavailable">{ko ? "로그인 불가" : "Login unavailable"}</option>
           </select>
         </div>
@@ -149,7 +247,7 @@ function Results({ ko, data }: { ko: boolean; data: CatalogData | undefined }) {
                 {ko ? "로그인" : "Login"}
               </span>
               <span className="catalog-column" aria-hidden="true">
-                {ko ? "인증 정보" : "Credentials"}
+                {ko ? "인증 출처 보고" : "Auth source"}
               </span>
               <span className="catalog-total">
                 {ko
@@ -188,10 +286,16 @@ function Results({ ko, data }: { ko: boolean; data: CatalogData | undefined }) {
               {models.length > 0 && (
                 <ul
                   aria-label={ko ? `${id} 모델 후보` : `Model candidates for ${id}`}
-                  className="mt-2 grid gap-3 border-l-2 border-(--line) pl-3"
+                  className="mt-1 grid gap-1 border-l-2 border-(--line) pl-3"
                 >
                   {models.map((model) => (
-                    <ModelRow key={model.id} ko={ko} model={model} count={count} />
+                    <ModelRow
+                      key={model.id}
+                      ko={ko}
+                      model={model}
+                      count={count}
+                      recorded={recorded}
+                    />
                   ))}
                 </ul>
               )}
@@ -237,7 +341,121 @@ function restoreFocus(button: HTMLButtonElement | null) {
   if (document.activeElement === document.body) button?.focus()
 }
 
-export function Catalog({ ko }: { ko: boolean }) {
+const roles = ["default", "smol", "slow", "plan", "advisor"] as const
+function roleValue(role: RecordedRoles["global"]["default"], ko: boolean) {
+  if (role === "unset") return ko ? "미지정" : "Unset"
+  if (role === "unknown") return ko ? "확인 필요" : "Check setting"
+  if (role === "unavailable") return ko ? "사용 불가" : "Unavailable"
+  return `${role.provider}/${role.id}${role.thinking ? `:${role.thinking}` : ""}`
+}
+function RecordedSettings({
+  ko,
+  state,
+  load,
+}: {
+  ko: boolean
+  state: RoleState
+  load: () => void
+}) {
+  const expected = useId()
+  const pending = state === "loading"
+  return (
+    <section className="mt-4 grid min-w-0 gap-2 border-t border-(--line) pt-4">
+      <div className="actions justify-between">
+        <h2>{ko ? "모델 역할" : "Model roles"}</h2>
+        <button
+          type="button"
+          className="secondary"
+          ref={state && !pending ? restoreFocus : undefined}
+          disabled={pending}
+          onClick={load}
+        >
+          {pending ? (ko ? "조회 중…" : "Loading…") : ko ? "역할 설정 확인" : "Check role settings"}
+        </button>
+      </div>
+      {typeof state === "object" ? (
+        <>
+          <p className="hint">
+            <span id={expected}>{ko ? "기록 기준 예상" : "Expected from settings"}</span>
+            {ko
+              ? "은 굵게 표시합니다. 현재 대화 모델과 다를 수 있습니다."
+              : " is in bold. The model in this chat may differ."}
+          </p>
+          <table
+            className="recorded-roles select-text"
+            aria-label={ko ? "기록된 설정" : "Recorded settings"}
+          >
+            <thead>
+              <tr>
+                <th scope="col">{ko ? "역할" : "Role"}</th>
+                <th scope="col">{ko ? "전역" : "Global"}</th>
+                <th scope="col">{ko ? "프로젝트" : "Project"}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {roles.map((name) => {
+                const global = state.global[name]
+                const project = state.project[name]
+                const preferProject = global !== "unknown" && typeof project === "object"
+                return (
+                  <tr key={name}>
+                    <th scope="row">{roleName(name)}</th>
+                    <td
+                      aria-describedby={
+                        project === "unset" && typeof global === "object" ? expected : undefined
+                      }
+                    >
+                      {roleValue(global, ko)}
+                      {preferProject && global !== "unset" && (
+                        <div className="hint">
+                          {ko ? "프로젝트 값 우선" : "Overridden by project"}
+                        </div>
+                      )}
+                    </td>
+                    <td aria-describedby={preferProject ? expected : undefined}>
+                      {roleValue(project, ko)}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          <p className="hint">
+            {ko
+              ? "연결 정책: 계획 모드 자동 시작 안 함 · Advisor 꺼짐"
+              : "Connection policy: Plan auto-start off · Advisor off"}
+          </p>
+        </>
+      ) : pending ? (
+        <p role="status" className="hint">
+          {ko ? "역할 설정 확인 중…" : "Checking role settings…"}
+        </p>
+      ) : state ? (
+        <p role="alert" className="feedback">
+          {state === "unsupported"
+            ? ko
+              ? "이 설정 형식은 구분해 표시할 수 없습니다."
+              : "This configuration cannot be displayed separately."
+            : ko
+              ? "역할 설정을 확인할 수 없습니다. 세션을 다시 연결하세요."
+              : "Could not read model roles. Reconnect the session."}
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
+type CatalogProps = { ko: boolean; session?: SessionKey }
+export function Catalog(props: CatalogProps) {
+  return <CatalogView key={props.session?.generation} {...props} />
+}
+function CatalogView({ ko, session }: CatalogProps) {
+  const [recorded, setRecorded] = useState<RoleState>()
+  async function loadRoles(key: SessionKey) {
+    setRecorded("loading")
+    const result = await window.desktop.runtime.recordedRoles(key).catch(() => null)
+    setRecorded(result?.ok ? result.data : (result?.error.code ?? "disconnected"))
+  }
   const [state, setState] = useState<CatalogData | ErrorCode | "loading">()
   const data = typeof state === "object" ? state : undefined
   const pending = state === "loading"
@@ -283,10 +501,14 @@ export function Catalog({ ko }: { ko: boolean }) {
         </button>
       </div>
       <p className="hint mt-1">
-        {ko
-          ? "모델 후보와 인증 정보 저장 여부만 조회합니다. 인증 유효성이나 연결은 검사하지 않습니다."
-          : "Lists model candidates and whether credentials are saved. No credential or connection checks."}
+        {data?.providers.length
+          ? ko
+            ? "이 버전의 OMP는 인증 방식을 보고하지 않습니다. "
+            : "Sign-in method: not reported by this OMP version. "
+          : null}
+        {ko ? "인증 유효성이나 연결은 검사하지 않습니다." : "No credential or connection checks."}
       </p>
+      {session && <RecordedSettings ko={ko} state={recorded} load={() => loadRoles(session)} />}
       {pending && (
         <p role="status" className="feedback mt-4">
           {ko
@@ -309,7 +531,7 @@ export function Catalog({ ko }: { ko: boolean }) {
           )}
         </div>
       )}
-      <Results ko={ko} data={data} />
+      <Results ko={ko} data={data} recorded={recorded} />
     </div>
   )
 }

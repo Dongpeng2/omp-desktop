@@ -3,7 +3,7 @@ import { lstatSync } from "node:fs"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
-import { changesApi, type GitLink } from "../shared/changes"
+import { recordedRolesApi } from "../shared/catalog"
 import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { type NoticeDisplay, notificationApi } from "../shared/notifications"
@@ -25,6 +25,7 @@ import { Review, source } from "./git/review"
 import { type bindWindow, DesktopError } from "./ipc"
 import { NotificationStore } from "./notifications/store"
 import { history } from "./omp/history"
+import { readRecordedRoles } from "./omp/model-roles"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Rpc, RpcError } from "./omp/rpc"
@@ -728,18 +729,23 @@ export class Sessions {
     handle(notificationApi.list, ({ cursor }) => this.notifications.inbox(cursor))
     handle(notificationApi.open, ({ id, editor }) => this.change(() => this.openNotice(id, editor)))
     handle(notificationApi.seen, ({ id, receipt }) => this.markShown(id, receipt))
-    const changes = new Review()
-    const gitSource = (ctx: OwnerContext) =>
-      source(ctx, () => this.projects.require(ctx.projectId).revision)
-    handle(changesApi.list, ({ link }) =>
-      this.gitReview(link, async (ctx) => {
-        if (!ctx.repository) return { local: true as const }
-        return changes.list(gitSource(ctx), link)
-      }),
-    )
-    handle(changesApi.diff, (input) =>
-      this.gitReview(input.link, (ctx) => changes.diff(gitSource(ctx), input)),
-    )
+    handle(recordedRolesApi, (key) => {
+      const selected = this.db.prepare(`SELECT w.displayPath FROM appState a
+        JOIN workspaces w ON w.projectId=a.selectedProjectId AND w.retiredAt IS NULL
+        WHERE w.projectId=? AND w.id=? AND a.selectedSessionId=?`)
+      const checkSelection = () => {
+        const row = selected.get(key.projectId, key.workspaceId, key.sessionId)
+        if (!row || row.displayPath !== this.current?.workspace.displayPath)
+          throw new DesktopError("stale")
+      }
+      checkSelection()
+      const { owner, choice, current } = this.usageSession(key)
+      const roles = readRecordedRoles(owner.workspace.displayPath, owner.fingerprint, choice.models)
+      if (owner.control.usageOptions() !== choice) throw new DesktopError("stale")
+      current()
+      checkSelection()
+      return roles
+    })
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)
