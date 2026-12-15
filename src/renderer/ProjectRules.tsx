@@ -120,11 +120,21 @@ export function ProjectRules({
       }
     } catch (reason) {
       if (!mounted.current) return
+      const code = failure(reason)
+      if (code === "unsupported" && action !== "inspect" && action !== "compare" && review) {
+        setReview({
+          ...review,
+          documents: review.documents.map((doc) =>
+            doc.name === action ? { ...doc, status: "unreadable" } : doc,
+          ),
+        })
+        setError(action + (ko ? " · 인코딩을 확인하세요." : " · Check the encoding."))
+        return
+      }
       if (active.current) release(active.current)
       active.current = undefined
       setReview(undefined)
       setKeys([])
-      const code = failure(reason)
       setError(
         code === "unsupported"
           ? ko
