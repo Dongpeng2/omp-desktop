@@ -1,5 +1,6 @@
 import { expect, test } from "vitest"
-import { findSettings } from "./settings-catalog"
+import { findSettings } from "../../shared/settings-catalog"
+import { settingsSource } from "./settings-catalog"
 
 const v0 = {
   version: "19.6.0",
@@ -11,13 +12,18 @@ const v1 = {
 }
 
 test("R11-AC6 설치본 지문 불일치, 파일 전용 설정과 해당 버전의 빈 검색을 구분한다", () => {
-  expect(findSettings({ ...v1, version: "19.7.0" }, "")).toBeUndefined()
-  expect(findSettings({ ...v0, sha256: v1.sha256 }, "")).toBeUndefined()
-  expect(findSettings({ ...v1, sha256: v0.sha256 }, "")).toBeUndefined()
-  expect(findSettings(v0, "out.enabled")?.map((row) => row.id)).toContain("out.enabled")
-  expect(findSettings(v1, "out.enabled")?.some((row) => row.id === "out.enabled")).toBe(false)
-  expect(findSettings(v1, "modelPreset")?.some((row) => row.id === "modelPreset")).toBe(false)
-  expect(findSettings(v0, "no such desktop setting")).toEqual([])
+  expect(findSettings("19.7.0", "")).toBeUndefined()
+  expect(settingsSource({ ...v1, version: "19.7.0" })).toBeUndefined()
+  expect(settingsSource({ ...v0, sha256: v1.sha256 })).toBeUndefined()
+  expect(settingsSource({ ...v1, sha256: v0.sha256 })).toBeUndefined()
+  expect(findSettings(v0.version, "out.enabled")?.map((row) => row.id)).toContain("out.enabled")
+  expect(findSettings(v1.version, "out.enabled")?.some((row) => row.id === "out.enabled")).toBe(
+    false,
+  )
+  expect(findSettings(v1.version, "modelPreset")?.some((row) => row.id === "modelPreset")).toBe(
+    false,
+  )
+  expect(findSettings(v0.version, "no such desktop setting")).toEqual([])
 })
 
 test.each([v0, v1])(
@@ -29,11 +35,11 @@ test.each([v0, v1])(
       "providers.maxInFlightRequests",
       "maximum concurrent llm requests per provider",
     ]) {
-      expect(findSettings(build, query)?.map((row) => row.id)).toEqual([
+      expect(findSettings(build.version, query)?.map((row) => row.id)).toEqual([
         "providers.maxInFlightRequests",
       ])
     }
-    const rows = findSettings(build, "   ") ?? []
+    const rows = findSettings(build.version, "   ") ?? []
     expect([...new Set(rows.map((row) => row.tab))]).toEqual([
       "appearance",
       "model",
@@ -60,7 +66,7 @@ test.each([v0, v1])(
 )
 
 test("R11-AC6 편집 분류가 실제 CLI 메뉴의 숨김, 순서 및 적용 조건을 보존한다", () => {
-  const rows = new Map(findSettings(v1, "")?.map((row) => [row.id, row]))
+  const rows = new Map(findSettings(v1.version, "")?.map((row) => [row.id, row]))
   for (const key of [
     "tui.wheelLines",
     "workspace.additionalDirectories",
@@ -109,7 +115,7 @@ test("R11-AC6 편집 분류가 실제 CLI 메뉴의 숨김, 순서 및 적용 �
 test.each([v0, v1])(
   "R11-AC6 $version · 두 조건부 수치 설정과 네 주소의 출처와 편집 방식을 구분한다",
   (build) => {
-    const rows = new Map(findSettings(build, "")?.map((row) => [row.id, row]))
+    const rows = new Map(findSettings(build.version, "")?.map((row) => [row.id, row]))
     for (const [id, condition] of [
       ["retry.usageReservePct", "usageAwareFallbackEnabled"],
       ["advisor.maxNotesPerUpdate", "advisorEnabled"],
@@ -135,8 +141,8 @@ test.each([v0, v1])(
 test.each([v0, v1])(
   "R11-AC6 $version · CLI에서 보이는 이름을 저장 키로 오인하지 않는다",
   (build) => {
-    const list = new Map(findSettings(build, "")?.map((item) => [item.id, item]))
-    expect(findSettings(build, "Long (1h+)")?.map((item) => item.id)).toContain(
+    const list = new Map(findSettings(build.version, "")?.map((item) => [item.id, item]))
+    expect(findSettings(build.version, "Long (1h+)")?.map((item) => item.id)).toContain(
       "providers.cacheRetention",
     )
     expect(list.get("providers.cacheRetention")?.choices).toEqual([
@@ -169,7 +175,7 @@ test.each([v0, v1])(
   },
 )
 test("R11-AC7 비밀 항목은 이름으로만 찾고 파일 전용 인증 키는 노출하지 않는다", () => {
-  const rows = findSettings(v0, "") ?? []
+  const rows = findSettings(v0.version, "") ?? []
   expect(
     rows
       .filter((row) => row.secret)

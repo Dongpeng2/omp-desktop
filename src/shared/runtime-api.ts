@@ -52,7 +52,15 @@ const offer = z.strictObject({
   size: z.int().positive(),
 })
 export type Offer = z.infer<typeof offer>
+export const settingVersion = z.enum(["19.6.0", "19.6.1"])
+export type SettingVersion = z.infer<typeof settingVersion>
+
 export const runtimeApi = {
+  settingsSource: operation(
+    "runtime:settingsSource",
+    z.strictObject({ candidateId: z.uuid() }),
+    z.strictObject({ version: settingVersion }),
+  ),
   inspect: operation("runtime:inspect", empty, status),
   select: operation("runtime:select", z.strictObject({ candidateId: z.uuid().optional() }), status),
   check: operation(

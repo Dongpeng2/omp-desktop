@@ -253,3 +253,53 @@ test.each([
     expect(args).not.toContain("--config")
   },
 )
+
+test.each([
+  ["19.6.0", v0],
+  ["19.6.1", v1],
+])(
+  "R11-AC6 %s의 설정 항목은 현재 선택만 확인하고 별도 세션이나 프로필을 열지 않는다",
+  async (version, hash) => {
+    const { runtime, run, launch, exe, config } = await connected(version, 2, hash)
+    const selected = { candidateId: runtime.status.current?.candidateId }
+    const starts = launch.mock.calls.length
+    writeFileSync(config, "invalid: [")
+    await expect(run(runtimeApi.settingsSource, selected)).resolves.toStrictEqual({ version })
+    await expect(run(runtimeApi.settingsSource, { candidateId: randomUUID() })).rejects.toThrow(
+      "stale",
+    )
+    await runtime.exclusive(async () => {
+      await expect(run(runtimeApi.settingsSource, selected)).rejects.toThrow("busy")
+    })
+    writeFileSync(exe, "replaced installation")
+    await expect(run(runtimeApi.settingsSource, selected)).rejects.toThrow("stale")
+    expect(runtime.status.current).toBeUndefined()
+    await expect(run(runtimeApi.settingsSource, selected)).rejects.toThrow("disconnected")
+    expect(launch).toHaveBeenCalledTimes(starts)
+  },
+)
+
+test("R11-AC6 버전이 맞아도 설치본 지문이 다르면 설정 항목을 주지 않는다", async () => {
+  const { runtime, run } = await connected("19.6.0", 2, v1)
+  await expect(
+    run(runtimeApi.settingsSource, { candidateId: runtime.status.current?.candidateId }),
+  ).rejects.toThrow("unsupported")
+})
+
+test("R11-AC6 설정 항목 조회는 설치 경로나 임의 키를 받지 않고 지원 버전만 내보낸다", () => {
+  const requestId = randomUUID()
+  const candidateId = randomUUID()
+  const { request, response } = runtimeApi.settingsSource
+  expect(request.safeParse({ requestId, input: { candidateId } }).success).toBe(true)
+  for (const input of [
+    {},
+    { candidateId: "invalid" },
+    { candidateId, path: "example.exe" },
+    { candidateId, key: "live.apiKey" },
+  ]) {
+    expect(request.safeParse({ requestId, input }).success).toBe(false)
+  }
+  for (const data of [{ version: "20.0.0" }, { version: "19.6.1", path: "example.exe" }]) {
+    expect(response.safeParse({ requestId, ok: true, data }).success).toBe(false)
+  }
+})

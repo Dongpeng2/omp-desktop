@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util"
 import { isMap, isScalar, type YAMLMap } from "yaml"
+import { settings } from "../../shared/settings-definitions"
 import { DesktopError } from "../ipc"
 import { parseConfig } from "./profile"
-import { settings } from "./settings-definitions"
 
 // 19.6.0·19.6.1의 #migrateRawSettings에서 경로와 상위 맵을 이주하지 않는 항목만.
 const allowed = ["colorBlindMode", "tui.scrollbar", "model.loopGuard.checkAssistantContent"]
