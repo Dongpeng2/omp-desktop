@@ -4,6 +4,7 @@ import {
   FolderOpen,
   GitBranch,
   GitCompare,
+  ListChecks,
   PanelLeft,
   PanelRight,
   Search,
@@ -114,6 +115,7 @@ export function Workspace({
   const { current, selection } = projectState
   const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
+  const [todoTarget, setTodoTarget] = useState<HTMLDivElement | null>(null)
   const [editingFile, setDocument] = useState<{ target: FileTarget; entry: FileEntry }>()
   const [epoch, setEpoch] = useState(0)
   const target = current?.trusted
@@ -301,6 +303,19 @@ export function Workspace({
       icon: Bot,
       hint: ko ? "에이전트 목록을 아직 불러오지 않았습니다." : "Agents haven’t been loaded.",
     },
+    {
+      id: "todo",
+      name: "TODO",
+      icon: ListChecks,
+      hint:
+        sessions.pending || projectState.pending
+          ? ko
+            ? "세션 확인 중…"
+            : "Checking session…"
+          : ko
+            ? "세션을 열어 할 일을 확인하세요."
+            : "Open a session to see its tasks.",
+    },
   ] as const
   const active = tabs.find((tab) => tab.id === layout.tab) ?? tabs[0]
   const toggle = (
@@ -411,7 +426,9 @@ export function Workspace({
         <Close ko={ko} onClose={actions.tools} />
       </div>
       <div role="tabpanel" id="tool-content" aria-labelledby={active.id} className="tool-content">
-        {active.id === "files" && target ? (
+        {active.id === "todo" && view && !sessions.pending && !projectState.pending ? (
+          <div className="todo-panel" ref={setTodoTarget} />
+        ) : active.id === "files" && target ? (
           <FileBrowser
             key={target.workspaceId}
             ko={ko}
@@ -531,6 +548,7 @@ export function Workspace({
               inboxOpen={modal === "inbox"}
               clearNotice={() => setDisplay(undefined)}
               onMeter={setMeter}
+              todoTarget={todoTarget}
               mode={current?.mode ?? "always-ask"}
               onPermission={projectState.permission}
               onTools={sessions.tools}

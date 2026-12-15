@@ -432,3 +432,39 @@ test("R04-AC6·7 중단 요청과 결과를 구분하고 회수한 항목은 사
   expect(screen.queryByRole("list", { name: "보관된 입력" })).toBeNull()
   expect(send).not.toHaveBeenCalled()
 })
+
+test("R05-AC6 대화 확인 중·꺼짐·경고·연결 종료 때 이전 할 일을 빈 목록으로 오인하지 않는다", async () => {
+  const { props, emit, view } = setup()
+  const ready = Promise.withResolvers<unknown>()
+  view.mockReturnValueOnce(ready.promise)
+  const panel = document.createElement("div")
+  const current = (connected: boolean) => (
+    <SessionView {...props} connected={connected} todoTarget={panel} />
+  )
+  const { rerender } = render(current(true))
+  expect(panel.textContent).toContain("할 일 확인 중")
+  await act(async () => ready.resolve(ok({ chat: idle, options })))
+  expect(panel.textContent).toContain("도구가 꺼져")
+  emit({ type: "state", chat: { ...idle, seq: 1, warning: "unsupported" } })
+  expect(panel.textContent).toContain("할 일을 확인하지 못했습니다")
+  const tools: NonNullable<ChatState["tools"]> = {
+    mode: "plan",
+    requests: [],
+    calls: [],
+    remembered: false,
+    todos: [{ name: "준비", tasks: [{ content: "폴더 확인", status: "in_progress" }] }],
+  }
+  emit({ type: "state", chat: { ...idle, seq: 2, tools } })
+  expect(panel.textContent).toContain("폴더 확인")
+  emit({ type: "state", chat: { ...idle, seq: 3, tools, warning: "unsupported" } })
+  expect(panel.textContent).toContain("마지막으로 확인한")
+  expect(panel.textContent).toContain("폴더 확인")
+  emit({ type: "state", chat: { ...idle, seq: 4, tools, warning: "timeout" } })
+  expect(panel.textContent).toContain("연결")
+  expect(panel.textContent).not.toContain("폴더 확인")
+  emit({ type: "state", chat: { ...idle, seq: 5, tools } })
+  rerender(current(false))
+  expect(panel.textContent).toContain("연결")
+  expect(panel.textContent).not.toContain("폴더 확인")
+  expect(view).toHaveBeenCalledTimes(1)
+})

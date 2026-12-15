@@ -74,3 +74,13 @@ test("R15-AC2 기존 창 위치와 키 조합 중 바뀐 값만 표시한다", (
     { label: "Right panel shortcut", value: "Ctrl+2 → Ctrl+Shift+2" },
   ])
 })
+
+test("R15-AC2 TODO를 선택한 설정의 가져오기와 되돌리기에서 탭 이름을 비교한다", () => {
+  const selected: Settings = { ...defaults, layout: { ...defaults.layout, tab: "todo" } }
+  expect(settingChanges(defaults, selected, true)).toEqual([
+    { label: "오른쪽 패널 탭", value: "변경 사항 → TODO" },
+  ])
+  expect(settingChanges(selected, defaults, false)).toEqual([
+    { label: "Right panel tab", value: "TODO → Changes" },
+  ])
+})
