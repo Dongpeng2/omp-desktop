@@ -83,8 +83,12 @@ test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하
     await answer(panel, action)
     return target
   }
+  // 폴더 이름도 main이다. 상태 조회가 끝나기 전에 앱 DB에 트리거를 설치하지 않는다.
+  const create = button(page, "Worktree 만들기")
+  await expect(create).toBeVisible()
+  await expect(create).toBeEnabled()
   execute(trigger)
-  await button(page, "Worktree 만들기").click()
+  await create.click()
   await page.getByRole("textbox", { name: "새 브랜치" }).fill("topic/one")
   await button(page, "만들고 시작").click()
   const created = await approveWorktree("새 Worktree를 만들고 신뢰할까요?", "신뢰하고 만들기")
