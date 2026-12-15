@@ -1,3 +1,4 @@
+import { hash } from "node:crypto"
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -478,6 +479,73 @@ test("R05-AC1·2·4 기억한 읽기는 같은 파일에서만 재사용하고 �
   expect(await readFile(file, "utf8")).toBe(body)
 })
 
+test("R08-AC3 · R05-AC2 구현 도구가 닫힌 편집본을 덮지 않고 폐기 뒤 새 승인만 적용한다", async ({
+  launch,
+  ompEnv,
+  toolRoot: workspace,
+  chat,
+}, info) => {
+  test.setTimeout(145000)
+  const path = "작업.txt",
+    file = join(workspace, path)
+  const before = "지금 파일\n",
+    draft = "전송하지 않을 임시 문장",
+    text = "사용자가 요청한 내용\n"
+  await writeFile(file, before)
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  const permissions = page.getByRole("combobox", { name: "프로젝트 권한" })
+  await permissions.selectOption("write")
+  await answer(await prompt(app), "변경 후 연결")
+  await expect(permissions).toHaveValue("write")
+  await button(page, "Local 세션 시작").click()
+  const tools = page.getByRole("combobox", { name: "도구 모드" })
+  await tools.selectOption("implement")
+  await answer(await prompt(app), "구현 도구 켜기")
+  await expect(tools).toHaveValue("implement")
+  const files = page.getByRole("tab", { name: "파일", exact: true })
+  if (!(await files.isVisible())) await button(page, "오른쪽 패널").click()
+  await files.click()
+  await button(page, path).click()
+  const editor = page.getByRole("dialog", { name: "파일 편집기" })
+  const content = editor.getByRole("textbox", { name: "파일 내용" })
+  await expect(content).toHaveValue(before)
+  await content.fill(draft)
+  await editor.getByRole("button", { name: "닫기", exact: true }).click()
+  const recover = button(page, "편집본 복구: " + path)
+  await expect(recover).toBeVisible()
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  async function change(start: number) {
+    await input.fill("작업 파일의 내용을 바꿔 주세요")
+    await input.press("Enter")
+    await expect.poll(() => chat.calls.length).toBe(start + 1)
+    chat.tool(start, "desk_change", { path, text, before: hash("sha256", before) })
+    const permit = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
+    await expect(permit).toContainText(path)
+    await button(page, "Approve").click()
+    await expect.poll(() => chat.calls.length).toBe(start + 2)
+    return JSON.stringify(chat.calls[start + 1]?.messages.at(-1))
+  }
+  expect(await change(0)).toContain("Action not confirmed: conflict")
+  expect(await readFile(file, "utf8")).toBe(before)
+  chat.finish(1, "변경을 중단했습니다")
+  await expect(page.getByText("변경을 중단했습니다", { exact: true })).toBeVisible()
+  await expect(button(page, "전송")).toBeVisible()
+  await page.screenshot({ path: info.outputPath("editing-conflict.png") })
+  await recover.click()
+  await answer(await prompt(app, "미저장 편집을 복구할까요?"), "복구")
+  await expect(content).toHaveValue(draft)
+  await editor.getByRole("button", { name: "변경 사항 폐기" }).click()
+  await answer(await prompt(app, "미저장 편집을 폐기할까요?"), "폐기")
+  await expect(editor).toHaveCount(0)
+  await expect(recover).toHaveCount(0)
+  expect(await change(2)).toContain(hash("sha256", text))
+  expect(await readFile(file, "utf8")).toBe(text)
+  chat.finish(3, "요청한 문장을 저장했습니다")
+  await expect(page.getByText("요청한 문장을 저장했습니다", { exact: true })).toBeVisible()
+  await expect(button(page, "전송")).toBeVisible()
+  expect(JSON.stringify(chat.calls)).not.toContain(draft)
+})
 for (const mode of ["write", "yolo"] as const) {
   test(`R05-AC2 · ${mode} 보호된 쓰기에서도 거부된 두 번째 변경을 적용하지 않는다`, async ({
     launch,

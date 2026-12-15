@@ -16,6 +16,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setImmediate } from "node:timers/promises"
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest"
+import { DraftEncryption } from "../files/draft-encryption"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { type Mutation, mutate } from "./mutation"
@@ -44,6 +45,19 @@ class Peer {
   static int Main() {
     var input = new System.IO.StreamReader(Console.OpenStandardInput(), Encoding.GetEncoding(28591));
     string line = input.ReadLine();
+    if (line.StartsWith("K1 OPEN ")) {
+      string data = line.Substring(8);
+      int scenario = Convert.FromBase64String(data)[0];
+      string raw = Convert.ToBase64String(new byte[scenario == 1 ? 31 : 32]);
+      if (scenario == 2) data = "AAAA";
+      if (scenario == 3) Console.Error.Write("denied");
+      if (scenario == 4) raw = new string('A', 1500);
+      if (scenario == 5) raw += "!";
+      if (scenario == 6) { input.ReadLine(); return 1; }
+      Console.Write("KEY " + data + " " + raw + "\\n");
+      if (scenario == 8) Console.Write("EXTRA\\n");
+      return scenario == 7 ? 1 : 0;
+    }
     if (line == "${reattach}") {
       Console.Write("READY -\\n");
       if (input.ReadLine() != "DATA") return 2;
@@ -109,6 +123,47 @@ describe.runIf(windows)("R10-AC3 · M1 거절", () => {
     helper = { path, sha256: hash("sha256", readFileSync(path)) }
   })
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+  test("R08-AC3 긴 응답·진단 출력·변조·과소 키·비정상 종료를 받아도 새 키로 열지 않는다", async () => {
+    const prior = {
+      isEncryptionAvailable: () => false,
+      decryptString: () => {
+        throw new Error("no legacy")
+      },
+    }
+    for (const scenario of [1, 2, 3, 4, 5, 7, 8]) {
+      const storage = new DraftEncryption(prior, () => helper, root)
+      const header = Buffer.concat([Buffer.from("OMPDRAFT\x02"), Buffer.from([0, 1, scenario])])
+      await expect(storage.prepare(header, false)).rejects.toThrow("disconnected")
+      expect(() => storage.encryptString("보호할 글")).toThrow("disconnected")
+    }
+  })
+  test("R08-AC3 멈춘 Windows 보호 도우미는 기한에 회수하고 편집본을 확인하지 않는다", async () => {
+    const storage = new DraftEncryption(
+      {
+        isEncryptionAvailable: () => false,
+        decryptString: () => {
+          throw new Error("no legacy")
+        },
+      },
+      () => helper,
+      root,
+    )
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const response = expect(
+        storage.prepare(
+          Buffer.concat([Buffer.from("OMPDRAFT\x02"), Buffer.from([0, 1, 6])]),
+          false,
+        ),
+      ).rejects.toThrow("disconnected")
+      vi.advanceTimersByTime(5000)
+      await response
+      expect(() => storage.encryptString("미확인")).toThrow("disconnected")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   test("R10-AC4 · 분리한 원본 복귀는 같은 의도·대상·원본 참조로 본문 없이 두 번 승인한다", async () => {
     const advance = vi.fn(async () => {})

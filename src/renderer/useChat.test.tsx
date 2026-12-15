@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { createRef } from "react"
+import { createRef, Profiler } from "react"
 import { afterEach, expect, test, vi } from "vitest"
 import type { ChatState, ChatUpdate, Draft, Options, Send } from "../shared/chat"
 import type { Snapshot } from "../shared/session"
@@ -255,6 +255,41 @@ test("R04-AC5 원본을 기다리는 동안 완료 답변이 사라지거나 두
   expect(screen.getAllByText("답변 첫 조각")).toHaveLength(1)
 })
 
+test("R04-AC1·5 완료한 순간부터 이력을 읽는 동안 다음 전송을 잠그고 초안을 유지한다", async () => {
+  const { props, view, emit, history, send } = setup()
+  const reload = Promise.withResolvers<unknown>()
+  history.mockReturnValueOnce(reload.promise)
+  view.mockResolvedValueOnce(ok({ chat: running, options }))
+  const enabled: boolean[] = []
+  render(
+    <Profiler
+      id="입력"
+      onRender={() => {
+        const button = screen.queryByRole<HTMLButtonElement>("button", { name: "전송" })
+        if (button) enabled.push(!button.disabled)
+      }}
+    >
+      <SessionView {...props} />
+    </Profiler>,
+  )
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  await screen.findByRole("button", { name: "중단" })
+  const body = "질문 답변 다음에 보낼 문장"
+  fireEvent.change(input, { target: { value: body } })
+  enabled.length = 0
+  emit({ type: "state", chat: { ...idle, seq: 2, phase: "completed" } })
+  expect(enabled).toContain(false)
+  expect(enabled).not.toContain(true)
+  fireEvent.keyDown(input, { key: "Enter" })
+  await act(async () => reload.resolve(ok({ messages: running.messages, totalMessages: 1 })))
+  expect(input).toHaveProperty("value", body)
+  expect(send).not.toHaveBeenCalled()
+  expect(screen.getByRole("button", { name: "전송" })).toHaveProperty("disabled", false)
+  send.mockResolvedValueOnce(ok({ draft: { body: "", revision: 4 }, runId: crypto.randomUUID() }))
+  fireEvent.keyDown(input, { key: "Enter" })
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ body, kind: "prompt" }))
+})
 test("R04-AC1·4 모델 확인 전의 Enter는 보류 전송이 아니라 초안으로 남긴다", async () => {
   const { props, view, send } = setup()
   const ready = Promise.withResolvers<unknown>()

@@ -295,6 +295,39 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       expect(await ref("indexRef")).toEqual({ git: false })
     })
 
+    test("아직 입력 전인 편집기와 닫은 뒤 남은 초안만 AI 교체에서 제외한다", async () => {
+      const { ctx, db, cwd, edit, checkpoint } = setup()
+      const file = join(cwd, "note.txt")
+      writeFileSync(file, "disk")
+      const { id, runId } = await checkpoint()
+      async function change(path: string) {
+        const write = await edit(path, Buffer.from("answer"))
+        write.actor = {
+          kind: "ai-write",
+          checkpointId: id,
+          runId,
+          toolCallId: randomUUID(),
+          callId: randomUUID(),
+          argsHash: hash("sha256", "args"),
+        }
+        return publish(ctx, [write])
+      }
+      db.prepare(
+        "INSERT INTO editorDrafts VALUES ('draft',?,?,'note.txt','NOTE.TXT','v1',1,X'FF',1)",
+      ).run(ctx.workspaceId, ctx.root.identity)
+      await expect(change("note.txt")).rejects.toThrow("conflict")
+      expect(readFileSync(file, "utf8")).toBe("disk")
+      await change("another.txt")
+      expect(readFileSync(join(cwd, "another.txt"), "utf8")).toBe("answer")
+      db.prepare("DELETE FROM editorDrafts WHERE draftId='draft'").run()
+      db.prepare("INSERT INTO openEditor VALUES (?,?)").run(ctx.root.identity, "NOTE.TXT")
+      await expect(change("note.txt")).rejects.toThrow("conflict")
+      expect(readFileSync(file, "utf8")).toBe("disk")
+      db.exec("DELETE FROM openEditor")
+      await change("note.txt")
+      expect(readFileSync(file, "utf8")).toBe("answer")
+    })
+
     test("AI는 현재 세대의 실행과 보호 범위에 묶이고 같은 도구 호출로 다시 쓸 수 없다", async () => {
       const { ctx, db, cwd, edit, checkpoint } = setup()
       const { id, runId } = await checkpoint()

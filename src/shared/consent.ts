@@ -1,12 +1,19 @@
 import type { Settings } from "./settings"
 
-export type ConsentField = { label: string; value: string; code?: boolean; multiline?: true }
+export type ConsentField = {
+  label: string
+  value: string
+  code?: boolean | "terminal-input"
+  multiline?: true
+}
 export type Consent = {
   title: string
   fields: ConsentField[]
   notice?: string
   action: string
   destructive?: boolean
+  draftReview?: { text?: string }
+  draftDiscard?: true
 }
 export type ConsentPrompt = Consent & {
   id: string

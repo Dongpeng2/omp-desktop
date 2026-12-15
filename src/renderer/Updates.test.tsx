@@ -29,13 +29,44 @@ function setup(status = unselected, ko = true) {
     disconnect: vi.fn(),
     update: vi.fn(),
   }
-  vi.stubGlobal("desktop", { desktopUpdate: api })
+  vi.stubGlobal("desktop", {
+    desktopUpdate: api,
+    files: { retained: async () => ({ ok: true, data: { items: [] } }) },
+  })
   const props = { ko, status, channel: status.channel, readOnly: false, onChannel: vi.fn() }
   const view = render(<Updates {...props} />)
   return { user: userEvent.setup(), api, props, rerender: view.rerender }
 }
 
 const button = (name: string) => screen.getByRole("button", { name })
+
+test("R08-AC3 읽기 실패와 빈 목록을 구분하고 변경된 항목을 이름만으로 처리하지 않는다", async () => {
+  const user = userEvent.setup()
+  const key = { draftId: "b4a22679-c1d9-42dc-af64-67c49825b9d4", revision: 1 }
+  const item = {
+    ...key,
+    relativePath: "old\u202etxt.md",
+    project: "Sample",
+    updatedAt: 7,
+    retired: true,
+  }
+  const retained = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, error: { code: "io" } })
+    .mockResolvedValueOnce({ ok: true, data: { items: [item] } })
+    .mockResolvedValue({ ok: true, data: { items: [{ ...item, revision: 2 }] } })
+  const review = vi.fn().mockResolvedValue({ ok: false, error: { code: "stale" } })
+  vi.stubGlobal("desktop", { files: { retained, review }, desktopUpdate: {} })
+  render(<Updates ko status={unselected} readOnly={false} channel="stable" onChannel={vi.fn()} />)
+  expect((await screen.findByRole("alert")).textContent).toContain("편집본을 확인하지 못했습니다")
+  await user.click(button("다시 시도"))
+  const name = "편집본 확인: old\\u202etxt.md"
+  await user.click(await screen.findByRole("button", { name }))
+  expect(await screen.findByText(/항목이 바뀌었거나/)).toBeTruthy()
+  expect(review).toHaveBeenCalledWith(key)
+  expect(review).toHaveBeenCalledTimes(1)
+  expect(button(name)).toBeTruthy()
+})
 
 test("R17-AC2 계정 미선택은 최신이 아니다. 외부 요청 없이 채널을 바꾸고 저장 불가 시 저장된 채널을 유지한다", async () => {
   const { user, api, props, rerender } = setup()

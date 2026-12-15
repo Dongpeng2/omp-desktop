@@ -289,14 +289,18 @@ export function SessionView({
   }, [flush, draft.flush, draft.handoff])
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
-  const [reading, setReading] = useState(false)
+  const [readFor, setReadFor] = useState<string | null>()
   const { projectId, workspaceId, sessionId } = session
   const live = chat.phase === "starting" || chat.phase === "running" || chat.phase === "stopping"
   const finished = live || chat.phase === "idle" ? undefined : (chat.runId ?? chat.phase)
+  // Gate the first completed frame too, before the history effect starts.
+  const reading = !live && readFor !== finished
   useEffect(() => {
-    if (live) return
     const reload = !!finished || attempt > 0
-    if (!reload && !history.nextCursor) return
+    if (live || (!reload && !history.nextCursor)) {
+      setReadFor(undefined)
+      return
+    }
     let current = true
     async function load() {
       const owner = { projectId, workspaceId, sessionId, generation }
@@ -321,13 +325,13 @@ export function SessionView({
       setMessages(rows)
     }
     setFailed(false)
-    setReading(true)
+    setReadFor(null)
     void load()
       .catch(() => {
         if (current) setFailed(true)
       })
       .finally(() => {
-        if (current) setReading(false)
+        if (current) setReadFor(finished)
       })
     return () => {
       current = false

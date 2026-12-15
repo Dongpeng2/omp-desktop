@@ -6,6 +6,7 @@ import {
   type UpdateAccount,
   updateFailure,
 } from "../shared/updates"
+import { RetainedDrafts } from "./RetainedDrafts"
 import { CheckedAt, ReleaseNotes } from "./RuntimeSetup"
 
 type AccountAction = "accounts" | "select" | "disconnect" | "issue" | "login"
@@ -339,6 +340,7 @@ export function Updates({
             : "Applies to this app immediately. Beta includes both stable and beta releases."}
         </p>
       </section>
+      <RetainedDrafts ko={ko} />
       <Account ko={ko} account={status.account} />
     </div>
   )

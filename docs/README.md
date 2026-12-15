@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태: Q19 셸과 제품 확인창 #6, Desktop·OMP 공용 업데이트 #7, 제한 대화 #8, 파일 복구 #9, 로컬 사용량 #10, 트레이·종료 #11 병합.** [도구 승인과 복구](work-log/2026-12-14.md#t14-병합과-t05-승인-만료)는 서명 OMP와 Windows의 격리된 로컬 제공자에서 확인했다. 전체 제품 인수 결과가 아니다.
+**현재 상태: Q19 셸과 제품 확인창 #6, Desktop·OMP 공용 업데이트 #7, 제한 대화 #8, 파일 복구 #9, 로컬 사용량 #10, 트레이·종료 #11, 도구·승인·계획 #12 병합.** [편집본과 실제 도구 쓰기](work-log/2026-12-15.md#t08-편집과-실제-도구의-쓰기-충돌)는 Windows와 서명 OMP 두 버전에서 검증했다. 전체 제품 인수 결과가 아니다.
 
-**다음 행동**: [작업 추적표](development/task-tracker.md)에서 T05 독립 검토와 CI를 확인하고 파일·터미널·알림을 통합한다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
+**다음 행동**: [작업 추적표](development/task-tracker.md)에서 [편집본과 터미널 수정 후보](work-log/2026-12-15.md#t08-편집본-확인과-터미널-종료)의 독립 재검토와 CI를 확인하고 알림함의 원본 이동을 통합한다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
