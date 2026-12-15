@@ -1,0 +1,244 @@
+import { hash, randomUUID } from "node:crypto"
+import { dirname } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import type { GitDiff, GitEntry, GitLink, GitSelection } from "../../shared/changes"
+import { DesktopError } from "../ipc"
+import type { OwnerContext } from "../protection/records"
+import { capture } from "./capture"
+import { gitCommand } from "./command"
+import { compare } from "./compare"
+import type { Comparison, Version } from "./comparison"
+import { planIndex } from "./plan"
+
+export type Source = Parameters<typeof capture>[0] & { revision: number }
+type Request = GitSelection & {
+  comparisonId: string
+  action: "stage" | "unstage"
+  selection: "all" | readonly string[]
+}
+
+export function source(
+  {
+    repository,
+    root,
+    objects,
+    assertAccess,
+  }: Pick<OwnerContext, "repository" | "root" | "objects" | "assertAccess">,
+  currentRevision: () => number,
+): Source {
+  if (!repository) throw new DesktopError("stale")
+  const folder = dirname(objects.directory)
+  const revision = currentRevision()
+  const check = () => {
+    assertAccess()
+    if (currentRevision() !== revision || dirname(objects.directory) !== folder)
+      throw new DesktopError("stale")
+  }
+  return { workspace: root, repository, folder, check, revision }
+}
+
+function origin({ workspace, repository, folder, revision }: Source) {
+  return JSON.stringify([workspace, repository, folder, revision])
+}
+
+function display(version: Version) {
+  return version && { mode: version.mode, text: version.bytes.toString("utf8") }
+}
+
+export class Review {
+  private generation = 0
+  private current?: {
+    link: GitLink
+    revision: string
+    proof: string
+    origin: string
+    files: Map<string, GitEntry>
+  }
+  private opened?: {
+    id: string
+    side: GitSelection["side"]
+    before: Version
+    after: Version
+    comparison: Comparison
+  }
+
+  async list(source: Source, link: GitLink) {
+    const generation = ++this.generation
+    this.current = undefined
+    this.opened = undefined
+    const scope = origin(source)
+    const owner = { ...link }
+    const result = await capture(source)
+    if (generation !== this.generation || scope !== origin(source)) throw new DesktopError("stale")
+    const revision = randomUUID()
+    const files = new Map<string, GitEntry>()
+    for (const [path, { changes }] of result.entries) {
+      if (!changes.blocked && !changes.staged && !changes.unstaged && !changes.untracked) continue
+      const id = randomUUID()
+      files.set(id, Object.freeze({ path, id, ...changes }))
+    }
+    this.current = { link: owner, revision, files, proof: result.proof, origin: scope }
+    return {
+      files: Array.from(files.values()),
+      branch: result.ref?.slice("refs/heads/".length) ?? null,
+      revision,
+    }
+  }
+
+  private async read(
+    source: Source,
+    { link, id, revision, side }: GitSelection,
+    desired?: Version,
+  ) {
+    const generation = this.generation
+    const current = this.current
+    const file = current?.files.get(id)
+    if (
+      !file?.[side] ||
+      !current ||
+      current.revision !== revision ||
+      origin(source) !== current.origin ||
+      !isDeepStrictEqual(current.link, link)
+    )
+      throw new DesktopError("stale")
+    const result = await capture(source, desired)
+    const entry = result.entries.get(file.path)
+    if (generation !== this.generation || result.proof !== current.proof || !entry?.changes[side])
+      throw new DesktopError("stale")
+    const { head, index, work } = entry
+    const before = side === "staged" ? head : side === "untracked" ? null : index
+    const after = side === "staged" ? index : work
+    source.check()
+    const comparison = await compare(source.folder, before, after, gitCommand)
+    return { result, current, path: file.path, before, after, comparison }
+  }
+
+  async diff(source: Source, request: GitSelection): Promise<GitDiff> {
+    const generation = ++this.generation
+    this.opened = undefined
+    const { id, side } = request
+    const { result, current, before, after, comparison } = await this.read(source, request)
+    result.originals()
+    if (generation !== this.generation || origin(source) !== current.origin)
+      throw new DesktopError("stale")
+    this.opened = { id, side, before, after, comparison }
+    return {
+      comparisonId: comparison.revision,
+      before: display(before),
+      after: display(after),
+      blocks: [...comparison.blocks],
+    }
+  }
+
+  async plan(source: Source, request: Request) {
+    const { comparisonId, id, side, action, selection } = request
+    const opened = this.opened
+    if (!opened || opened.comparison.revision !== comparisonId) throw new DesktopError("stale")
+    // 첫 await 전에 폐기한다. 검증 실패나 중복 요청으로도 다시 사용할 수 없다.
+    this.opened = undefined
+    const generation = this.generation
+    if (opened.id !== id || opened.side !== side) throw new DesktopError("stale")
+    if (action !== (side === "staged" ? "unstage" : "stage")) throw new DesktopError("invalid")
+    if (selection !== "all" && opened.before?.mode !== opened.after?.mode)
+      throw new DesktopError("unsupported")
+    const blocks = opened.comparison.blocks
+    if (selection !== "all" && (!Array.isArray(selection) || selection.length > blocks.length))
+      throw new DesktopError("invalid")
+    const picked = selection === "all" ? selection : [...selection]
+    const desired = opened.comparison.consume(comparisonId, picked, action)
+    const selected = { id, side, link: { ...request.link }, revision: request.revision }
+    const derive = async (refresh: boolean) => {
+      const { result, current, path, before, after, comparison } = await this.read(
+        source,
+        selected,
+        desired,
+      )
+      if (
+        generation !== this.generation ||
+        !isDeepStrictEqual(before, opened.before) ||
+        !isDeepStrictEqual(after, opened.after) ||
+        blocks.length !== comparison.blocks.length ||
+        blocks.some(
+          (block, i) =>
+            !isDeepStrictEqual(block.before, comparison.blocks[i]?.before) ||
+            !isDeepStrictEqual(block.after, comparison.blocks[i]?.after),
+        )
+      )
+        throw new DesktopError("stale")
+      result.originals()
+      let selectedVersion = desired
+      if (refresh) {
+        const ids = picked === "all" ? null : new Set(picked)
+        const selection = ids
+          ? comparison.blocks.filter((_, i) => ids.has(blocks[i]?.id ?? "")).map(({ id }) => id)
+          : "all"
+        selectedVersion = comparison.select(comparison.revision, selection, action)
+      }
+      const index = planIndex(result, path, selectedVersion)
+      const scopeSha256 = hash(
+        "sha256",
+        JSON.stringify([
+          origin(source),
+          current.link,
+          current.revision,
+          result.proof,
+          id,
+          path,
+          side,
+          action,
+          comparisonId,
+          before && [before.mode, hash("sha256", before.bytes)],
+          after && [after.mode, hash("sha256", after.bytes)],
+          blocks,
+          picked,
+          index.work,
+          index.object,
+          index.candidateSha256,
+        ]),
+      )
+      result.originals()
+      if (generation !== this.generation || origin(source) !== current.origin)
+        throw new DesktopError("stale")
+      return {
+        action,
+        path,
+        desired,
+        link: Object.freeze({ ...current.link }),
+        location: Object.freeze(result.location),
+        proof: result.proof,
+        scopeSha256,
+        ...index,
+      }
+    }
+    const plan = await derive(false)
+    if (generation !== this.generation) throw new DesktopError("stale")
+    // 재확인은 같은 비교의 원문과 경계를 다시 대조하되 새 선택이나 게시용 바이트를 주지 않는다.
+    async function refresh() {
+      const fresh = await derive(true)
+      return {
+        action: fresh.action,
+        rootIdentity: fresh.rootIdentity,
+        adminIdentity: fresh.adminIdentity,
+        scopeSha256: fresh.scopeSha256,
+        originalIdentity: fresh.originalIdentity,
+        originalSha256: fresh.originalSha256,
+        candidateSha256: fresh.candidateSha256,
+        mtime: fresh.mtime,
+      }
+    }
+    const check = () => {
+      source.check()
+      if (generation !== this.generation || origin(source) !== this.current?.origin)
+        throw new DesktopError("stale")
+    }
+    // O1으로 새 원문이 생긴 뒤에도 원래 조회의 작업 파일·참조·인덱스는 같아야 한다.
+    async function recheck() {
+      check()
+      const result = await capture(source)
+      result.originals()
+      if (result.proof !== plan.proof) throw new DesktopError("stale")
+      check()
+    }
+    return Object.freeze({ ...plan, folder: source.folder, refresh, check, recheck })
+  }
+}

@@ -3,55 +3,19 @@ import { randomUUID } from "node:crypto"
 import { lstatSync, readFileSync } from "node:fs"
 import { dirname, join, resolve, sep } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
-import { promisify } from "node:util"
+import { isDeepStrictEqual, promisify } from "node:util"
 import { z } from "zod"
 import type { GitStatus, Workspace, WorktreeIntent } from "../shared/session"
 import { transaction } from "./database"
+import { executable, gitCommand } from "./git/command"
+import { headRef, tip } from "./git/head"
 import { DesktopError } from "./ipc"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
+import { file, location, plumbing, present, read, stamp } from "./protection/git-index"
 
 const run = promisify(execFile)
 const windows = process.platform === "win32"
-const executable = windows ? "C:\\Program Files\\Git\\cmd\\git.exe" : "/usr/bin/git"
-
-export function gitCommand(cwd: string) {
-  return {
-    executable,
-    args: [
-      "--no-optional-locks",
-      "--no-lazy-fetch",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "-c",
-      "core.fsmonitor=false",
-      "-c",
-      "submodule.recurse=false",
-      "-c",
-      "status.submoduleSummary=false",
-      "-c",
-      "credential.helper=",
-    ],
-    options: {
-      cwd,
-      shell: false as const,
-      windowsHide: true as const,
-      timeout: 30_000,
-      maxBuffer: 16 * 1024 * 1024,
-      env: {
-        PATH: windows ? "C:\\Program Files\\Git\\cmd;C:\\Windows\\System32" : "/usr/bin:/bin",
-        SystemRoot: process.env.SystemRoot,
-        GIT_CEILING_DIRECTORIES: dirname(cwd),
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_TERMINAL_PROMPT: "0",
-        GCM_INTERACTIVE: "never",
-        GIT_ALLOW_PROTOCOL: "",
-        LC_ALL: "C",
-      },
-    },
-  }
-}
 
 async function git(cwd: string, ...args: string[]) {
   const command = gitCommand(cwd)
@@ -65,15 +29,104 @@ async function git(cwd: string, ...args: string[]) {
   return stdout.replace(/\r?\n$/, "")
 }
 
-async function status(cwd: string, verify: () => void): Promise<GitStatus> {
+function statusConfig(output: string) {
+  let format: "sha1" | "sha256" = "sha1"
+  let safe = true
+  let version = false
+  for (const pair of output.split("\0")) {
+    if (!pair) continue
+    if (/^core\.repositoryformatversion\n[01]$/.test(pair)) version = true
+    else if (pair === "extensions.objectformat\nsha256") format = "sha256"
+    else if (pair === "extensions.objectformat\nsha1") format = "sha1"
+    else if (pair === "core.bare\nfalse") continue
+    else if (/^(?:extensions\.|core\.(?:repositoryformatversion|worktree|bare)\b)/.test(pair))
+      throw new DesktopError("unsupported")
+    else if (
+      !/^core\.(?:filemode|ignorecase|logallrefupdates|symlinks)\n(?:true|false)$/.test(pair) &&
+      !/^core\.autocrlf\n(?:true|false|input)$/.test(pair) &&
+      !/^(?:remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge)|user\.(?:name|email))\n/.test(
+        pair,
+      )
+    )
+      safe = false
+  }
+  if (!version) throw new DesktopError("unsupported")
+  return { format, safe }
+}
+
+async function status(cwd: string, project: string, verify: () => void): Promise<GitStatus> {
   if (!lstatSync(executable, { throwIfNoEntry: false })?.isFile()) return { state: "unavailable" }
   if (!lstatSync(join(cwd, ".git"), { throwIfNoEntry: false })) return { state: "local" }
-  const top = await git(cwd, "rev-parse", "--show-toplevel")
-  if (inspectRoot(top).displayPath !== cwd) return { state: "unavailable" }
-  verify()
-  const records = (
-    await git(
-      cwd,
+  const workspace = inspectRoot(cwd)
+  const repository = inspectRoot(project)
+  if (workspace.displayPath !== cwd || repository.displayPath !== project)
+    throw new DesktopError("denied")
+  const before = location(workspace, repository, { left: 10_000 })
+  const { admin, common } = before
+  const config = join(common, "config")
+  const observed = new Map<string, string | undefined>()
+  function observe(path: string, limit: number) {
+    const stat = present(path)
+    observed.set(path, stat && stamp(stat))
+    if (!stat) return
+    if (stat.size > limit) throw new DesktopError("unsupported")
+    return read(path, file(path, stat))
+  }
+  const bytes = observe(config, 1024 * 1024)
+  const head = observe(join(admin, "HEAD"), 4096)
+  if (!bytes || !head || bytes.includes(0)) throw new DesktopError("unsupported")
+  const target = headRef(head, head.length === 65 ? "sha256" : "sha1")
+  const loose = "ref" in target ? observe(join(common, target.ref), 65) : undefined
+  const packed = observe(join(common, "packed-refs"), 4 * 1024 * 1024)
+  if (admin !== common) {
+    observe(join(cwd, ".git"), 128 * 1024)
+    for (const name of ["gitdir", "commondir"]) observe(join(admin, name), 128 * 1024)
+  }
+  const recheck = () => {
+    verify()
+    if (
+      present(join(common, "config.lock")) ||
+      present(join(common, "packed-refs.lock")) ||
+      !isDeepStrictEqual(before, location(workspace, repository, { left: 10_000 }))
+    )
+      throw new DesktopError("conflict")
+    for (const [path, value] of observed) {
+      const stat = present(path)
+      if ((stat && stamp(file(path, stat))) !== value) throw new DesktopError("conflict")
+    }
+    if (!read(config, file(config)).equals(bytes)) throw new DesktopError("conflict")
+  }
+
+  // Git 설치 폴더에서 확인한 설정 원문만 파싱한다. 사용자 저장소 탐색과 include는 금지한다.
+  const neutral = dirname(executable)
+  if (present(join(neutral, ".git")) || present(join(neutral, "HEAD")))
+    throw new DesktopError("denied")
+  const parser = gitCommand(neutral)
+  const parsing = run(
+    executable,
+    [...parser.args, "config", "--no-includes", "--file=-", "--null", "--list"],
+    parser.options,
+  )
+  parsing.child.stdin?.on("error", () => parsing.child.kill()).end(bytes)
+  const output = await parsing
+  if (output.stderr) throw new DesktopError("unsupported")
+  const { format, safe } = statusConfig(output.stdout)
+  const oid = "ref" in target ? tip(target.ref, loose, packed, format) : target.oid
+  if (oid && oid.length !== (format === "sha1" ? 40 : 64)) throw new DesktopError("unsupported")
+  const branch = "ref" in target ? target.ref.slice("refs/heads/".length) : "(detached)"
+  const state = oid ? "ready" : "unborn"
+  recheck()
+  if (!safe) return { state, branch }
+
+  const { args, options } = plumbing(cwd, before)
+  const { stdout, stderr } = await run(
+    executable,
+    [
+      ...args,
+      "-c",
+      "core.attributesFile=/dev/null",
+      "-c",
+      "core.excludesFile=/dev/null",
       "status",
       "--porcelain=v2",
       "--branch",
@@ -81,21 +134,25 @@ async function status(cwd: string, verify: () => void): Promise<GitStatus> {
       "--ignore-submodules=all",
       "--untracked-files=all",
       "-z",
-    )
-  ).split("\0")
-  let branch: string | undefined
-  let oid: string | undefined
+    ],
+    { ...options, encoding: "utf8" },
+  )
+  recheck()
+  const records = stdout.split("\0")
+  if (
+    stderr ||
+    records[0] !== `# branch.oid ${oid ?? "(initial)"}` ||
+    records[1] !== `# branch.head ${branch}`
+  )
+    throw new DesktopError("conflict")
   let changes = 0
   for (let i = 0; i < records.length; i++) {
     const entry = records[i]
     if (!entry) continue
-    if (entry.startsWith("# branch.head ")) branch = entry.slice(14)
-    if (entry.startsWith("# branch.oid ")) oid = entry.slice(13)
     if (!entry.startsWith("#")) changes++
     if (entry.startsWith("2 ")) i++ // 이름이 바뀌기 전의 경로는 같은 변경이다.
   }
-  if (!oid || !branch) return { state: "unavailable" }
-  return { state: oid === "(initial)" ? "unborn" : "ready", branch, changes }
+  return { state, branch, changes }
 }
 
 const intentSchema = z.object({
@@ -215,8 +272,15 @@ export class Worktrees {
 
   async status(projectId: string, workspaceId: string): Promise<GitStatus> {
     const { displayPath } = this.require(projectId, workspaceId)
-    const verify = () => this.require(projectId, workspaceId)
-    const result = await status(displayPath, verify).catch(() => ({
+    const project = this.projects.require(projectId)
+    const verify = () => {
+      if (
+        this.require(projectId, workspaceId).displayPath !== displayPath ||
+        this.local(projectId, project.revision) !== project.displayPath
+      )
+        throw new DesktopError("stale")
+    }
+    const result = await status(displayPath, project.displayPath, verify).catch(() => ({
       state: "unavailable" as const,
     }))
     verify()
