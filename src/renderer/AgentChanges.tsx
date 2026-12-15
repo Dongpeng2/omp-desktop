@@ -106,6 +106,13 @@ export function AgentChanges({
     <Modal
       title={title}
       className="open:grid grid-rows-[auto_minmax(0,1fr)_auto] grid-cols-[minmax(0,1fr)]"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return
+        // 연속 Esc에서 취소할 수 없는 네이티브 닫기가 발생하기 전에 처리한다.
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) close()
+      }}
       onClose={(event) => {
         event.preventDefault()
         event.stopPropagation()

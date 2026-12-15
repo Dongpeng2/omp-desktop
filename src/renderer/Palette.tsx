@@ -1,15 +1,24 @@
 import { Search, X } from "lucide-react"
-import { type ReactNode, type SyntheticEvent, useLayoutEffect, useRef, useState } from "react"
+import {
+  type KeyboardEventHandler,
+  type ReactNode,
+  type SyntheticEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 
 export function Modal({
   title,
   children,
   onClose,
+  onKeyDown,
   className,
 }: {
   title: string
   children: ReactNode
   onClose: (event: SyntheticEvent<HTMLDialogElement>) => void
+  onKeyDown?: KeyboardEventHandler<HTMLDialogElement>
   className?: string
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -19,7 +28,13 @@ export function Modal({
     return () => dialog?.close()
   }, [])
   return (
-    <dialog ref={ref} className={className} aria-label={title} onCancel={onClose}>
+    <dialog
+      ref={ref}
+      className={className}
+      aria-label={title}
+      onCancel={onClose}
+      onKeyDown={onKeyDown}
+    >
       {children}
     </dialog>
   )
