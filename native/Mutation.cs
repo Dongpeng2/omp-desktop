@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
-// Status tokens only, except K1's bounded, private parent-pipe reply.
+// Status tokens only, except D1's digest and K1's bounded, private parent-pipe reply.
 static partial class Mutation
 {
     sealed class Failure : Exception
@@ -199,6 +199,11 @@ static partial class Mutation
 
     static void Run(string[] request)
     {
+        if (request[0] == "D1")
+        {
+            ProbeDefinitions(request);
+            return;
+        }
         if (request[0] == "P1")
         {
             for (;;)

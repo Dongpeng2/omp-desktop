@@ -5,6 +5,12 @@ import type { DatabaseSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
 import type { BrowserWindow } from "electron"
 import { z } from "zod"
+import {
+  agentDefinitionBodyApi,
+  agentDefinitionsApi,
+  closeAgentDefinitionsApi,
+  compareAgentDefinitionApi,
+} from "../shared/agent-definitions"
 import { catalogApi } from "../shared/catalog"
 import type { ModelChoice } from "../shared/chat"
 import type { ApprovalMode, Project } from "../shared/runtime"
@@ -13,6 +19,7 @@ import { choose, confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import { readCatalog, readModels } from "./omp/catalog"
 import { chatPolicy } from "./omp/chat-policy"
+import { DefinitionReview } from "./omp/definition-summary"
 import {
   assertUnchanged,
   discover,
@@ -152,6 +159,20 @@ export class Runtime {
   private readonly neutral: string
   private readonly connections = new Set<Rpc>()
   private sessions?: Sessions
+  private readonly definitions = new DefinitionReview(() =>
+    this.exclusive(async () => {
+      const selected = this.selected
+      const sessions = this.sessions
+      if (!selected || this.state !== "ready" || !sessions) throw new DesktopError("disconnected")
+      if (selected.protocol !== 2 || !verifiedChatBuild(selected.exe))
+        throw new DesktopError("unsupported")
+      return sessions.agentDefinitions(() => {
+        if (this.selected !== selected) throw new DesktopError("conflict")
+        this.checkPath(selected.exe)
+        return selected.candidateId
+      })
+    }),
+  )
   private changing?: ReturnType<typeof Promise.withResolvers<void>>
 
   constructor(
@@ -188,9 +209,51 @@ export class Runtime {
     }
   }
 
+  private definitionConsent(compare: boolean) {
+    return (scope: "project" | "user", name: string) => {
+      const ko = this.korean()
+      const field = {
+        label: scope === "project" ? (ko ? "프로젝트" : "Project") : ko ? "사용자" : "User",
+        value: name,
+      }
+      return confirm(
+        this.win,
+        ko,
+        compare
+          ? {
+              title: ko ? "변경 전후를 비교할까요?" : "Compare your changes?",
+              fields: [field],
+              notice: ko
+                ? "원문 일부를 다시 표시합니다. 제안은 저장되거나 OMP로 전송되지 않습니다."
+                : "Parts of the original will be shown again. Your changes won’t be saved or sent to OMP.",
+              action: ko ? "비교" : "Compare",
+            }
+          : {
+              title: ko ? "정의 본문을 열까요?" : "View definition text?",
+              fields: [field],
+              notice: ko
+                ? "민감한 내용이 포함될 수 있습니다. 화면에만 표시하며 OMP로 전송하지 않습니다."
+                : "May contain sensitive information. Shown here only, not sent to OMP.",
+              action: ko ? "본문 보기" : "View text",
+            },
+      )
+    }
+  }
+
   bind(handle: ReturnType<typeof bindWindow>, sessions?: Sessions) {
     this.sessions = sessions
     handle(catalogApi, () => this.exclusive(() => this.observe(readCatalog)))
+    handle(agentDefinitionsApi, () => this.definitions.list())
+    handle(closeAgentDefinitionsApi, () => {
+      this.definitions.close()
+      return null
+    })
+    handle(agentDefinitionBodyApi, ({ id }) =>
+      this.definitions.body(id, this.definitionConsent(false)),
+    )
+    handle(compareAgentDefinitionApi, (input) =>
+      this.definitions.compare(input, this.definitionConsent(true)),
+    )
     handle(runtimeApi.inspect, () => this.exclusive(() => this.inspect()))
     handle(runtimeApi.select, ({ candidateId }) =>
       this.exclusive(async () => {
@@ -302,6 +365,7 @@ export class Runtime {
     const prior = Array.from(this.verified.values()).find(
       ({ exe }) => exe.identity === stored?.runtimeIdentity && exe.path === stored.runtimePath,
     )
+    this.definitions.close()
     this.selected = undefined
     this.pending = {}
     this.state = !paths.size ? "missing" : !this.verified.size ? "incompatible" : "disconnected"
@@ -318,6 +382,7 @@ export class Runtime {
   }
 
   private invalidate() {
+    this.definitions.close()
     this.selected = undefined
     this.pending = {}
     this.state = "failed"
@@ -534,6 +599,7 @@ export class Runtime {
       .run(exe.path, exe.identity)
     const candidate = this.remember(exe)
     this.candidates = [candidate, ...this.candidates.filter((x) => x.path !== exe.path)]
+    this.definitions.close()
     this.selected = { exe, candidateId: candidate.candidateId, ...verified }
     this.pending = {}
     this.state = verified.management ? "management" : "ready"

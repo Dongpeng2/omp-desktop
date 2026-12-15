@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react"
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
+import { type ReactNode, type SyntheticEvent, useLayoutEffect, useRef, useState } from "react"
 
 export function Modal({
   title,
@@ -9,7 +9,7 @@ export function Modal({
 }: {
   title: string
   children: ReactNode
-  onClose: () => void
+  onClose: (event: SyntheticEvent<HTMLDialogElement>) => void
   className?: string
 }) {
   const ref = useRef<HTMLDialogElement>(null)
