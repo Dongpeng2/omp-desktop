@@ -22,7 +22,7 @@ export const layoutSchema = z.strictObject({
   leftWidth: z.int().min(200).max(640),
   rightWidth: z.int().min(300).max(960),
   terminalHeight: z.int().min(120).max(960),
-  tab: z.enum(["changes", "files", "agents"]),
+  tab: z.enum(["changes", "files", "agents", "todo"]),
   bounds: z
     .strictObject({
       x: z.int(),

@@ -41,7 +41,7 @@ Worktree는 신뢰한 Git 루트에서만 다룬다. main이 절대 경로의 Gi
 
 ## JSON과 민감 정보 (R01, R15, R17)
 
-- Desktop 설정 JSON은 `schemaVersion, locale, theme, layout, shortcuts, notifications, updateChannel`을 갖는다. `layout`은 창 위치·크기와 패널 폭·열림 상태다. 가져오기는 버전·타입·허용값과 단축키 충돌을 검사하고 바뀔 항목을 확인받은 뒤 한 번에 교체한다. 내보내기는 이 키의 공개 설정값만 다시 구성한다. 신뢰·권한·경로·계정·실행 명령·초안·OMP 설정은 가져오거나 내보내지 않는다.
+- Desktop 설정 JSON은 `schemaVersion, locale, theme, layout, shortcuts, notifications, updateChannel`을 갖는다. `layout`은 창 위치·크기와 패널 폭·열림 상태, 선택한 오른쪽 탭을 보관한다. 할 일 내용과 단계별 펼침은 포함하지 않는다. 가져오기는 버전·타입·허용값과 단축키 충돌을 검사하고 바뀔 항목을 확인받은 뒤 한 번에 교체한다. 내보내기는 이 키의 공개 설정값만 다시 구성한다. 신뢰·권한·경로·계정·실행 명령·초안·OMP 설정은 가져오거나 내보내지 않는다.
 - 자격 증명은 OMP와 Git/GitHub의 인증 수단에 맡긴다. OAuth 등으로 별도 보관이 필요한 GitHub 자격은 OS 보호 저장소에만 둔다. DB·JSON·프로세스 인수·로그에 인증값을 넣지 않는다. 초안·복구 파일은 사용자 전용 접근 권한으로 보호하고 진단·설정 백업에서 제외한다. 진단은 버전, 상태 코드, 자원 수치 등 허용 필드만으로 구성한다. 원문 명령·환경·대화·절대 경로는 제외한다.
 
 ## Desktop 배포판과 읽기 인증 (R17)

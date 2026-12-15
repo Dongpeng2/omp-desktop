@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest"
 import type { ToolCall, ToolState } from "../shared/tools"
-import { ToolActivity } from "./ToolActivity"
+import { TodoPanel, ToolActivity } from "./ToolActivity"
 
 beforeAll(() => {
   Object.assign(HTMLDialogElement.prototype, {
@@ -204,4 +204,64 @@ test("R05-AC2 기억한 읽기 권한만 명시적으로 해제하고 실패 시
   rerender(<ToolActivity ko={false} tools={tools} onForget={forget} />)
   expect(screen.queryByRole("button")).toBeNull()
   expect(screen.queryByRole("alert")).toBeNull()
+})
+
+test("R05-AC6 같은 제목의 단계·포기·빈 단계와 마지막 32단계 64번째 항목을 각각 읽는다", async () => {
+  const user = userEvent.setup()
+  const panel = document.createElement("div")
+  const long = "a".repeat(1024)
+  const phases: ToolState["todos"] = Array.from({ length: 32 }, () => ({ name: "검토", tasks: [] }))
+  phases[0] = {
+    name: "확인",
+    tasks: [
+      { content: "자료 읽기", status: "completed" },
+      { content: "**원문** <img src=x>", status: "in_progress" },
+      { content: "과거 방식", status: "abandoned" },
+    ],
+  }
+  phases[2] = { name: "검토", tasks: [{ content: "보류", status: "abandoned" }] }
+  phases[31] = {
+    name: "마지막",
+    tasks: Array.from({ length: 64 }, (_, i) => ({
+      content: i === 63 ? long : `확인 ${i}`,
+      status: "pending",
+    })),
+  }
+  const mounted = (target: HTMLElement | null, todos: ToolState["todos"]) => (
+    <TodoPanel ko target={target} phases={todos} syncing={false} connected />
+  )
+  const { rerender } = render(mounted(panel, []))
+  expect(panel.textContent).toContain("아직 할 일이 없습니다")
+  rerender(mounted(panel, phases))
+  const view = within(panel)
+  const prep = view.getByRole("button", { name: /^I\. 확인.*1\/2.*포기 1/ })
+  const empty = view.getByRole("button", { name: /^II\. 검토$/ })
+  const skipped = view.getByRole("button", { name: /^III\. 검토.*포기 1/ })
+  expect(view.getByRole("button", { name: /^IV\. 검토$/ }).getAttribute("aria-expanded")).toBe(
+    "false",
+  )
+  expect(view.getByRole("button", { name: /^IX\. 검토$/ })).toBeTruthy()
+  expect(panel.textContent).not.toContain("0/0")
+  expect(prep.getAttribute("aria-expanded")).toBe("true")
+  expect(view.getByText("**원문** <img src=x>")).toBeTruthy()
+  expect(view.queryByRole("img")).toBeNull()
+  await user.click(empty)
+  expect(view.getByText("이 단계에 할 일이 없습니다.")).toBeTruthy()
+  await user.click(skipped)
+  expect(view.getByText("보류")).toBeTruthy()
+  await user.click(prep)
+  await user.click(view.getByRole("button", { name: /^XXXII\. 마지막.*0\/64/ }))
+  expect(view.getByText(long)).toBeTruthy()
+  rerender(mounted(null, phases))
+  expect(panel.textContent).toBe("")
+  rerender(mounted(panel, phases))
+  expect(view.getByRole("button", { name: /^I\. 확인/ }).getAttribute("aria-expanded")).toBe(
+    "false",
+  )
+  expect(view.getByText(long)).toBeTruthy()
+  rerender(
+    mounted(panel, [{ name: "다른 단계", tasks: [{ content: "시작", status: "in_progress" }] }]),
+  )
+  expect(view.getByText("시작")).toBeTruthy()
+  expect(view.queryByText(long)).toBeNull()
 })

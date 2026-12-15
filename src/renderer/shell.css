@@ -248,6 +248,16 @@ kbd {
 .tools {
   container: tools / size;
 }
+.tools:has(.file-browser, .todo-panel) {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+.tools .tool-content:has(> .file-browser, > .todo-panel) {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  align-items: stretch;
+  padding: 0;
+}
 .tools [role="tab"] {
   height: 52px;
   white-space: nowrap;

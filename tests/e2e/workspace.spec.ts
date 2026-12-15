@@ -68,6 +68,56 @@ test("R01-AC1 빈 프로젝트의 초기 배치와 각 도구 패널을 열고 �
   await expect(page.getByRole("tablist")).toBeHidden()
 })
 
+test("R01-AC1·R05-AC6 오른쪽 TODO를 키보드로 열고 작은 창에서도 네 탭과 닫기를 유지한다", async ({
+  launch,
+}, info) => {
+  const app = await launch("en", {}, 1)
+  const page = await app.firstWindow()
+  await expect(page.getByRole("navigation", { name: "Projects" })).toBeVisible()
+  await page.keyboard.press("Control+Shift+b")
+  const changes = page.getByRole("tab", { name: "Changes" })
+  const todo = page.getByRole("tab", { name: "TODO" })
+  await changes.press("ArrowLeft")
+  await expect(todo).toBeFocused()
+  await expect(todo).toHaveAttribute("aria-selected", "true")
+  const panel = page.getByRole("tabpanel", { name: "TODO" })
+  await expect(panel).toContainText("Open a project folder")
+  await todo.press("ArrowRight")
+  await expect(changes).toBeFocused()
+  await page.getByRole("tab", { name: "Agents" }).press("ArrowRight")
+  await expect(todo).toBeFocused()
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.setContentSize(640, 440),
+  )
+  await expect
+    .poll(() => page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]))
+    .toEqual([640, 440, 1])
+  const right = page.getByRole("separator", { name: "Right panel width" })
+  await right.press("End")
+  await right.press("Home")
+  await expect(right).toHaveAttribute("aria-valuenow", "300")
+  const tabs = page.getByRole("tablist")
+  await expect(tabs.getByRole("tab")).toHaveText(["Changes", "Files", "Agents", "TODO"])
+  for (const tab of await tabs.getByRole("tab").all()) {
+    await expect(tab).toBeInViewport({ ratio: 1 })
+    expect(await tab.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  }
+  await todo.focus()
+  await page.screenshot({ path: info.outputPath("todo-empty-en.png") })
+  await page.keyboard.press("Tab")
+  const close = page.getByRole("button", { name: "Close", exact: true })
+  await expect(close).toBeFocused()
+  await expect(close).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press("Enter")
+  await expect(tabs).toBeHidden()
+  await page.keyboard.press("Control+Shift+b")
+  await expect(todo).toHaveAttribute("aria-selected", "true")
+  const restored = await (await launch("en", {}, 1.5)).firstWindow()
+  await expect(restored.getByRole("tab", { name: "TODO" })).toHaveAttribute("aria-selected", "true")
+  await expect(restored.getByRole("tabpanel", { name: "TODO" })).toContainText(
+    "Open a project folder",
+  )
+})
 test("R01-AC2 좌우 너비와 접힘을 재실행해도 유지하고 좁은 창에서 다시 연다", async ({
   launch,
 }, info) => {

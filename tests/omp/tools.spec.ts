@@ -603,3 +603,183 @@ for (const mode of ["write", "yolo"] as const) {
     await page.screenshot({ path: info.outputPath("file-history.png") })
   })
 }
+
+test("R05-AC6 오른쪽 TODO는 승인한 현재 세션의 모든 단계를 접고 갱신한다", async ({
+  launch,
+  ompEnv,
+  toolRoot: workspace,
+  chat,
+}, info) => {
+  test.setTimeout(120000)
+  const app = await launch("ko", ompEnv, 1.5)
+  const page = await connect(app, workspace)
+  const resize = async (width: number, height: number) => {
+    await app.evaluate(
+      ({ BrowserWindow }, size) =>
+        BrowserWindow.getAllWindows()[0]?.setContentSize(size.width, size.height),
+      { width, height },
+    )
+    await expect
+      .poll(() => page.evaluate(() => [innerWidth, devicePixelRatio]))
+      .toEqual([width, 1.5])
+    // Windows 150%에서는 최소 창의 콘텐츠 높이가 물리 픽셀 반올림으로 441이 될 수 있다.
+    expect(height === 440 ? [440, 441] : [height, height + 1]).toContain(
+      await page.evaluate(() => innerHeight),
+    )
+  }
+  await resize(1536, 960)
+  await create(page, "목록 확인")
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  const mode = page.getByRole("combobox", { name: "도구 모드" })
+  await expect(mode).toHaveValue("off")
+  await page.keyboard.press("Control+Shift+b")
+  const tab = page.getByRole("tab", { name: "TODO" })
+  await tab.click()
+  const tasks = page.getByRole("tabpanel", { name: "TODO" })
+  await expect(tasks).toContainText("도구가 꺼져")
+  await mode.selectOption("plan")
+  await answer(await prompt(app, "이 세션에서 계획 도구를 켤까요?"), "계획 도구 켜기")
+  await expect(mode).toHaveValue("plan")
+  await expect(tasks).toContainText("아직 할 일이 없습니다")
+  await expect(tasks).not.toContainText("0/0")
+  await page.screenshot({ path: info.outputPath("todo-none.png") })
+  const phases = [
+    {
+      name: "요구사항 확인",
+      tasks: [
+        { content: "범위 정리", status: "completed" },
+        { content: "이전 방식", status: "abandoned" },
+      ],
+    },
+    {
+      name: "목록과 상세 설계",
+      tasks: [
+        { content: "정보 순서 확정", status: "completed" },
+        { content: "일반 창과 작은 창에서 단계별 상태 확인", status: "in_progress" },
+        { content: "키보드 동작 확인", status: "pending" },
+      ],
+    },
+    { name: "접근성 점검", tasks: [{ content: "문구와 대비 검토", status: "pending" }] },
+    { name: "변경 기록", tasks: [{ content: "검증 결과 기록", status: "pending" }] },
+  ]
+  const send = async (n: number, message: string, list: typeof phases) => {
+    await input.fill(message)
+    await expect(button(page, "전송")).toBeEnabled()
+    await input.press("Enter")
+    await expect.poll(() => chat.calls.length).toBe(n + 1)
+    chat.tool(n, "desk_todo", { phases: list })
+    const approval = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
+    await expect(approval).toContainText("desk_todo")
+    expect(await tasks.textContent()).not.toContain(n ? "범위 재확인" : "목록과 상세 설계")
+    await approval.getByRole("button", { name: "Approve", exact: true }).click()
+    await expect.poll(() => chat.calls.length).toBe(n + 2)
+    chat.finish(n + 1, n ? "목록을 갱신했습니다." : "네 단계로 준비했습니다.")
+  }
+  await send(0, "화면 점검 계획을 단계별로 정리해 줘", phases)
+  await expect(button(page, "할 일 2/6 완료 · 포기 1")).toBeVisible()
+  const prep = tasks.getByRole("button", { name: /요구사항 확인/ })
+  const design = tasks.getByRole("button", { name: /목록과 상세 설계/ })
+  const review = tasks.getByRole("button", { name: /접근성 점검/ })
+  const log = tasks.getByRole("button", { name: /변경 기록/ })
+  await expect(prep).toHaveAttribute("aria-expanded", "false")
+  await expect(prep).toContainText("1/1")
+  await expect(design).toHaveAttribute("aria-expanded", "true")
+  await expect(design).toContainText("1/3")
+  await expect(review).toHaveAttribute("aria-expanded", "false")
+  await expect(log).toHaveAttribute("aria-expanded", "false")
+  await expect(tasks).toContainText("일반 창과 작은 창에서 단계별 상태 확인")
+  await expect(tasks.getByText("검증 결과 기록")).toBeHidden()
+  await page.screenshot({ path: info.outputPath("todo-current.png") })
+  await expect(prep).toHaveAccessibleName(/^I\. 요구사항 확인/)
+  await expect(log).toHaveAccessibleName(/^IV\. 변경 기록/)
+  await prep.hover()
+  await page.screenshot({ path: info.outputPath("todo-hover.png") })
+  await prep.click()
+  await expect(tasks.getByText("이전 방식")).toBeVisible()
+  await expect(tasks.getByText("포기", { exact: true })).toBeVisible()
+  await design.press("Space")
+  await expect(design).toHaveAttribute("aria-expanded", "false")
+  await log.press("Enter")
+  await expect(tasks.getByText("검증 결과 기록")).toBeVisible()
+  await expect(tasks.getByText("범위 정리")).toBeVisible()
+  await expect(log).toBeFocused()
+  await expect(log).toHaveCSS("outline-style", "solid")
+  await page.screenshot({ path: info.outputPath("todo-two-open.png") })
+  await page.getByRole("tab", { name: "에이전트" }).click()
+  await tab.click()
+  await expect(log).toHaveAttribute("aria-expanded", "true")
+  await send(
+    2,
+    "요구사항을 다시 열고 문구 점검을 시작해 줘",
+    phases.map((p, i) =>
+      i === 0
+        ? { ...p, tasks: [{ content: "범위 재확인", status: "pending" }] }
+        : i === 2
+          ? {
+              ...p,
+              tasks: [
+                { content: "문구와 대비 검토", status: "in_progress" },
+                { content: "keyboard-focus-and-expanded-state-".repeat(4), status: "pending" },
+              ],
+            }
+          : p,
+    ),
+  )
+  await expect(prep).toContainText("0/1")
+  await expect(tasks.getByText("범위 재확인")).toBeVisible()
+  await expect(tasks.getByText("범위 정리")).toHaveCount(0)
+  await expect(design).toHaveAttribute("aria-expanded", "false")
+  await expect(review).toHaveAttribute("aria-expanded", "true")
+  await expect(log).toHaveAttribute("aria-expanded", "true")
+  await expect(button(page, "할 일 1/7 완료")).toBeVisible()
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(tasks).toContainText("In progress")
+  await expect(button(page, "Tasks 1/7 completed")).toBeVisible()
+  await page.screenshot({ path: info.outputPath("todo-dark.png") })
+  await resize(640, 440)
+  await page.getByRole("separator", { name: "Right panel width" }).press("Home")
+  await log.focus()
+  await tasks.getByText("검증 결과 기록").scrollIntoViewIfNeeded()
+  await expect(tasks.getByText("검증 결과 기록")).toBeInViewport({ ratio: 1 })
+  await expect(tab).toBeInViewport({ ratio: 1 })
+  await expect(page.getByRole("button", { name: "Close", exact: true })).toBeInViewport({
+    ratio: 1,
+  })
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeInViewport()
+  await page.screenshot({ path: info.outputPath("todo-small.png") })
+  await tasks.getByText(/^keyboard-focus/).scrollIntoViewIfNeeded()
+  expect(
+    await tasks
+      .getByText(/^keyboard-focus/)
+      .evaluate(
+        (el) =>
+          el.getBoundingClientRect().right <=
+          (el.closest('[role="tabpanel"]')?.getBoundingClientRect().right ?? 0),
+      ),
+  ).toBe(true)
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+  await review.press("Space")
+  await expect(review).toBeFocused()
+  await expect(review).toHaveAttribute("aria-expanded", "false")
+  await page.screenshot({ path: info.outputPath("todo-contrast.png") })
+  await page.emulateMedia({ forcedColors: null, reducedMotion: null })
+  await resize(1536, 960)
+  await button(page, "New task").click()
+  await expect(tasks).toContainText("Open a session")
+  await expect(tasks).not.toContainText("요구사항 확인")
+  await button(page, "Start Local session").click()
+  await expect(page.getByRole("main")).toContainText("vllm/alpha")
+  await expect(tasks).toContainText("Tools are off")
+  await expect(tasks).not.toContainText("목록과 상세 설계")
+  await page.screenshot({ path: info.outputPath("todo-other-session.png") })
+  await button(page, "목록 확인").click()
+  await expect(prep).toHaveAttribute("aria-expanded", "false")
+  await expect(design).toHaveAttribute("aria-expanded", "true")
+  await expect(review).toHaveAttribute("aria-expanded", "true")
+  await expect(log).toHaveAttribute("aria-expanded", "false")
+  expect(chat.calls).toHaveLength(4)
+})

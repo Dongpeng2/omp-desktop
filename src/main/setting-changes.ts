@@ -28,6 +28,7 @@ export function settingChanges(current: Settings, next: Settings, ko: boolean) {
     changes: ko ? "변경 사항" : "Changes",
     files: ko ? "파일" : "Files",
     agents: ko ? "에이전트" : "Agents",
+    todo: "TODO",
   }
   const a = current.layout
   const b = next.layout
