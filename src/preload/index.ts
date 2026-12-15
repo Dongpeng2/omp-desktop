@@ -136,7 +136,11 @@ const desktop = {
     compareAgentDefinition: method(compareAgentDefinitionApi),
     closeAgentDefinitions: method(closeAgentDefinitionsApi),
   },
-  changes: { list: method(changesApi.list), diff: method(changesApi.diff) },
+  changes: {
+    list: method(changesApi.list),
+    diff: method(changesApi.diff),
+    preview: method(changesApi.preview),
+  },
   checkpoint: {
     pending: method(checkpointApi.pending),
     resolve: method(checkpointApi.resolve),
