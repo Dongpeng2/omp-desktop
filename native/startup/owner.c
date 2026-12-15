@@ -2,6 +2,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winternl.h>
+#include <winioctl.h>
+#include <strsafe.h>
 #include <shlobj.h>
 #include <psapi.h>
 #include <node_api.h>
@@ -71,6 +73,19 @@ static BOOL same_owner(HANDLE parent, PWSTR *local) {
     return valid;
 }
 
+static BOOL canonical_handle(HANDLE file, const WCHAR *path, BOOL directory,
+        BY_HANDLE_FILE_INFORMATION *info) {
+    WCHAR final[PATH_CAP], fs[32];
+    DWORD count = GetFinalPathNameByHandleW(file, final, PATH_CAP, FILE_NAME_NORMALIZED);
+    return count > 4 && count < PATH_CAP && !wcsncmp(final, L"\\\\?\\", 4) &&
+        !wcscmp(final + 4, path) &&
+        GetVolumeInformationByHandleW(file, NULL, 0, NULL, NULL, NULL, fs, ARRAYSIZE(fs)) &&
+        !wcscmp(fs, L"NTFS") && GetFileInformationByHandle(file, info) &&
+        !(info->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+        (directory ? (info->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 :
+            !(info->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && info->nNumberOfLinks == 1);
+}
+
 static BOOL canonical(const WCHAR *path, BOOL directory) {
     if (path[0] < L'A' || path[0] > L'Z' || path[1] != L':' || path[2] != L'\\' ||
             wcschr(path + 2, L':')) return FALSE;
@@ -82,15 +97,7 @@ static BOOL canonical(const WCHAR *path, BOOL directory) {
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (file == INVALID_HANDLE_VALUE) return FALSE;
     BY_HANDLE_FILE_INFORMATION info;
-    WCHAR final[PATH_CAP], fs[32];
-    DWORD count = GetFinalPathNameByHandleW(file, final, PATH_CAP, FILE_NAME_NORMALIZED);
-    BOOL valid = count > 4 && count < PATH_CAP && !wcsncmp(final, L"\\\\?\\", 4) &&
-        !wcscmp(final + 4, path) &&
-        GetVolumeInformationByHandleW(file, NULL, 0, NULL, NULL, NULL, fs, ARRAYSIZE(fs)) &&
-        !wcscmp(fs, L"NTFS") && GetFileInformationByHandle(file, &info) &&
-        !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-        (directory ? (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 :
-            !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && info.nNumberOfLinks == 1);
+    BOOL valid = canonical_handle(file, path, directory, &info);
     CloseHandle(file);
     return valid;
 }
@@ -124,6 +131,162 @@ static void release(void *parent) {
 
 // Electron may be renamed. Resolve the stable C ABI from the loaded EXE only.
 #define HOST(name) __typeof__(&name) host_##name = (__typeof__(&name))(void *)GetProcAddress(host, #name)
+
+// Like native/Handles.cs, open each component relative to the verified directory.
+static HANDLE open_part(HANDLE parent, const WCHAR *part, size_t length, BOOL directory) {
+    USHORT bytes = (USHORT)(length * sizeof(WCHAR));
+    UNICODE_STRING name = { bytes, bytes, (PWSTR)part };
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &name, OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE, parent, NULL);
+    IO_STATUS_BLOCK status;
+    HANDLE file;
+    if (NtOpenFile(&file, SYNCHRONIZE | FILE_READ_ATTRIBUTES | (directory ? FILE_TRAVERSE : FILE_READ_DATA),
+            &attributes, &status, FILE_SHARE_READ | (directory ? FILE_SHARE_WRITE : 0),
+            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT |
+            (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE)) != 0) return NULL;
+    if (directory) {
+        BY_HANDLE_FILE_INFORMATION info;
+        if (!GetFileInformationByHandle(file, &info) ||
+                (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) {
+            CloseHandle(file);
+            return NULL;
+        }
+    }
+    return file;
+}
+
+static HANDLE installed_file(const WCHAR *path, BY_HANDLE_FILE_INFORMATION *info) {
+    if (path[0] < L'A' || path[0] > L'Z' || path[1] != L':' || path[2] != L'\\' ||
+            wcspbrk(path + 3, L":/")) return NULL;
+    // Resolve only the DOS device name, never traverse a mapped drive or SUBST.
+    WCHAR drive[] = { path[0], L':', 0 }, device[1024];
+    const WCHAR prefix[] = L"\\Device\\HarddiskVolume";
+    if (!QueryDosDeviceW(drive, device, ARRAYSIZE(device)) ||
+            wcsncmp(device, prefix, ARRAYSIZE(prefix) - 1)) return NULL;
+    const WCHAR *number = device + ARRAYSIZE(prefix) - 1;
+    if (!*number || number[wcsspn(number, L"0123456789")] ||
+            FAILED(StringCchCatW(device, ARRAYSIZE(device), L"\\"))) return NULL;
+    HANDLE current = open_part(NULL, device, wcslen(device), TRUE);
+    if (!current) return NULL;
+    IO_STATUS_BLOCK status;
+    FILE_FS_DEVICE_INFORMATION volume;
+    if (NtQueryVolumeInformationFile(current, &status, &volume, sizeof(volume), FileFsDeviceInformation) != 0 ||
+            volume.DeviceType != FILE_DEVICE_DISK || (volume.Characteristics & 0x11)) goto fail; // remote or removable
+
+    for (const WCHAR *part = path + 3; ; ) {
+        const WCHAR *next = wcschr(part, L'\\');
+        size_t length = next ? (size_t)(next - part) : wcslen(part);
+        if (!length || length > 255 || part[length - 1] == L'.' || part[length - 1] == L' ') goto fail;
+        HANDLE child = open_part(current, part, length, next != NULL);
+        CloseHandle(current);
+        if (!child) return NULL;
+        current = child;
+        if (!next) break;
+        part = next + 1;
+    }
+    if (canonical_handle(current, path, FALSE, info)) return current;
+fail:
+    CloseHandle(current);
+    return NULL;
+}
+
+static napi_value shortcut(napi_env env, napi_callback_info info) {
+    HMODULE host = GetModuleHandleW(NULL);
+    HOST(napi_get_cb_info);
+    HOST(napi_create_buffer);
+    napi_value arg, result = NULL;
+    size_t count = 1;
+    HANDLE user = NULL;
+    if (!host_napi_get_cb_info || !host_napi_create_buffer ||
+            host_napi_get_cb_info(env, info, &count, &arg, NULL, NULL) != napi_ok || count ||
+            !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_IMPERSONATE, &user)) return NULL;
+
+    DWORD flags = KF_FLAG_DONT_VERIFY | KF_FLAG_NO_ALIAS;
+    PWSTR programs = NULL, roaming = NULL;
+    WCHAR path[PATH_CAP];
+    if (SHGetKnownFolderPath(&FOLDERID_Programs, flags, user, &programs) != S_OK ||
+            SHGetKnownFolderPath(&FOLDERID_RoamingAppData, flags, user, &roaming) != S_OK ||
+            FAILED(StringCchPrintfW(path, PATH_CAP, L"%ls\\Microsoft\\Windows\\Start Menu\\Programs", roaming)) ||
+            wcscmp(path, programs) || FAILED(StringCchCatW(path, PATH_CAP, L"\\OMP Desktop.lnk"))) goto done;
+
+    BY_HANDLE_FILE_INFORMATION before, after;
+    HANDLE file = installed_file(path, &before);
+    if (file) {
+        DWORD size = before.nFileSizeLow, read;
+        void *bytes;
+        napi_value buffer;
+        if (!before.nFileSizeHigh && size && size <= 65536 &&
+                host_napi_create_buffer(env, size, &bytes, &buffer) == napi_ok &&
+                ReadFile(file, bytes, size, &read, NULL) && read == size &&
+                canonical_handle(file, path, FALSE, &after) &&
+                before.dwVolumeSerialNumber == after.dwVolumeSerialNumber &&
+                before.nFileIndexHigh == after.nFileIndexHigh && before.nFileIndexLow == after.nFileIndexLow &&
+                !after.nFileSizeHigh && after.nFileSizeLow == size &&
+                !CompareFileTime(&before.ftLastWriteTime, &after.ftLastWriteTime)) result = buffer;
+        CloseHandle(file);
+    }
+done:
+    CoTaskMemFree(programs);
+    CoTaskMemFree(roaming);
+    CloseHandle(user);
+    return result;
+}
+
+static BOOL desktop_version(const WCHAR *version) {
+    for (unsigned i = 0; i < 3; ++i) {
+        size_t digits = wcsspn(version, L"0123456789");
+        if (!digits) return FALSE;
+        version += digits;
+        if (i != 2 && *version++ != L'.') return FALSE;
+    }
+    if (!*version) return TRUE;
+    if (wcsncmp(version, L"-beta.", 6)) return FALSE;
+    version += 6;
+    return *version && !version[wcsspn(version, L"0123456789")];
+}
+
+static napi_value installed_launcher(napi_env env, napi_callback_info info) {
+    HMODULE host = GetModuleHandleW(NULL);
+    HOST(napi_get_cb_info);
+    HOST(napi_get_value_string_utf16);
+    HOST(napi_get_boolean);
+    napi_value args[2], result;
+    size_t count = ARRAYSIZE(args), length;
+    void *local;
+    WCHAR version[98], path[PATH_CAP];
+    BOOL valid = FALSE;
+    if (host_napi_get_cb_info && host_napi_get_value_string_utf16 &&
+            host_napi_get_cb_info(env, info, &count, args, NULL, &local) == napi_ok && count == 1 &&
+            host_napi_get_value_string_utf16(env, args[0], (char16_t *)version, ARRAYSIZE(version), &length) == napi_ok &&
+            length <= 96 && length == wcslen(version) && desktop_version(version) &&
+            SUCCEEDED(StringCchPrintfW(path, PATH_CAP, L"%ls\\Programs\\OMPDesktop\\versions\\%ls\\OMP-Desktop-%ls-Installed-x64.exe",
+                (PCWSTR)local, version, version))) {
+        BY_HANDLE_FILE_INFORMATION file_info;
+        HANDLE file = installed_file(path, &file_info);
+        if (file) {
+            valid = file_info.nFileSizeHigh || file_info.nFileSizeLow;
+            CloseHandle(file);
+        }
+    }
+    if (!host_napi_get_boolean || host_napi_get_boolean(env, valid, &result) != napi_ok) return NULL;
+    return result;
+}
+
+static BOOL notification_methods(napi_env env, napi_value exports, PWSTR local) {
+    HMODULE host = GetModuleHandleW(NULL);
+    HOST(napi_create_function);
+    HOST(napi_set_named_property);
+    napi_value value;
+    return host_napi_create_function && host_napi_set_named_property &&
+        host_napi_create_function(env, "shortcut", NAPI_AUTO_LENGTH, shortcut, NULL, &value) == napi_ok &&
+        host_napi_set_named_property(env, exports, "shortcut", value) == napi_ok &&
+        host_napi_create_function(env, "installedLauncher", NAPI_AUTO_LENGTH, installed_launcher, local, &value) == napi_ok &&
+        host_napi_set_named_property(env, exports, "installedLauncher", value) == napi_ok;
+}
+
+static void release_local(void *local) {
+    CoTaskMemFree(local);
+}
 
 static BOOL mark_window(HWND window, bool attach) {
     static HWND bound;
@@ -215,9 +378,11 @@ NAPI_MODULE_INIT() {
     if (!host_napi_create_function ||
             host_napi_create_function(env, "mainWindow", NAPI_AUTO_LENGTH, main_window, NULL, &value) != napi_ok ||
             host_napi_set_named_property(env, exports, "mainWindow", value) != napi_ok ||
+            !notification_methods(env, exports, local) ||
             WaitForSingleObject(parent, 0) != WAIT_TIMEOUT ||
-            host_napi_add_env_cleanup_hook(env, release, parent) != napi_ok) goto fail;
-    CoTaskMemFree(local);
+            host_napi_add_env_cleanup_hook(env, release_local, local) != napi_ok) goto fail;
+    local = NULL; // installedLauncher uses the authenticated boot root for this environment.
+    if (host_napi_add_env_cleanup_hook(env, release, parent) != napi_ok) goto fail;
     return exports;
 
 fail:

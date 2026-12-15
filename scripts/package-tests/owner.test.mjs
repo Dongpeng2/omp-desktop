@@ -3,16 +3,18 @@ import { spawnSync } from "node:child_process"
 import {
   copyFileSync,
   linkSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { after, before, test } from "node:test"
 import headers from "node-api-headers"
 import { buildOwner } from "../build-owner.mjs"
@@ -67,6 +69,170 @@ function run(t, file, args, options = {}) {
   assert.equal(result.status, 0, result.stderr)
   return result.stdout
 }
+
+test("R07-AC3 · 합성 설치 경로의 알려진 바로가기와 버전별 실행 파일만 검증한다", (t) => {
+  const root = fixture(t)
+  const local = join(root, "Local")
+  const roaming = join(root, "Roaming")
+  const programs = join(roaming, "Microsoft", "Windows", "Start Menu", "Programs")
+  const link = join(programs, "OMP Desktop.lnk")
+  const redirected = join(root, "Redirected")
+  const version = "1.0.0-beta.1"
+  function launcherFile(number) {
+    const path = join(
+      local,
+      "Programs",
+      "OMPDesktop",
+      "versions",
+      number,
+      `OMP-Desktop-${number}-Installed-x64.exe`,
+    )
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, "inert", { flag: "wx" })
+    return path
+  }
+  mkdirSync(programs, { recursive: true })
+  const target = launcherFile(version)
+  writeFileSync(
+    join(build, "Link.cs"),
+    `using System;
+using OmpDesktop;
+class Link {
+    [STAThread] static void Main(string[] args) {
+        using (var bytes = Shortcut.Create(args[0], "OMPDesktop.Installed"))
+        using (var link = System.IO.File.OpenWrite(args[1])) bytes.CopyTo(link);
+    }
+}`,
+  )
+  copyFileSync(
+    new URL("../../native/installer/Shortcut.cs", import.meta.url),
+    join(build, "Shortcut.cs"),
+  )
+  compile(compiler, [
+    "/nologo",
+    "/noconfig",
+    "/define:FIXTURE",
+    "/platform:x64",
+    "Link.cs",
+    "Shortcut.cs",
+  ])
+  run(t, join(build, "Link.exe"), [target, link])
+  const original = readFileSync(link)
+
+  // Compile the real callbacks in a separate module, with no startup or real folder lookup.
+  copyFileSync(new URL("../../native/startup/owner.c", import.meta.url), join(build, "owner.c"))
+  writeFileSync(
+    join(build, "reader.c"),
+    `
+#define _WIN32_WINNT 0x0A00
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <winternl.h>
+#include <shlobj.h>
+#include <node_api.h>
+
+static HRESULT folder(REFKNOWNFOLDERID id, DWORD flags, HANDLE user, PWSTR *out) {
+    if (!user || flags != (KF_FLAG_DONT_VERIFY | KF_FLAG_NO_ALIAS)) return E_FAIL;
+    PCWSTR programs = GetFileAttributesW(L${JSON.stringify(redirected)}) == INVALID_FILE_ATTRIBUTES ?
+        L${JSON.stringify(programs)} : L${JSON.stringify(redirected)};
+    PCWSTR path = IsEqualGUID(id, &FOLDERID_Programs) ? programs :
+        IsEqualGUID(id, &FOLDERID_RoamingAppData) ? L${JSON.stringify(roaming)} : NULL;
+    if (!path) return E_FAIL;
+    *out = CoTaskMemAlloc((wcslen(path) + 1) * sizeof(WCHAR));
+    if (!*out) return E_OUTOFMEMORY;
+    wcscpy(*out, path);
+    return S_OK;
+}
+#define SHGetKnownFolderPath folder
+#pragma push_macro("NAPI_MODULE_INIT")
+#undef NAPI_MODULE_INIT
+#define NAPI_MODULE_INIT() napi_value unused_init(napi_env env, napi_value exports)
+#include "owner.c"
+#pragma pop_macro("NAPI_MODULE_INIT")
+NAPI_MODULE_INIT() {
+    return notification_methods(env, exports, L${JSON.stringify(local)}) ? exports : NULL;
+}`,
+  )
+  compile("gcc.exe", [
+    "-m64",
+    "-std=gnu17",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-O2",
+    "-shared",
+    "-I",
+    headers.include_dir,
+    "reader.c",
+    "-o",
+    "reader.node",
+    "-lntdll",
+    "-ladvapi32",
+    "-lshell32",
+    "-lole32",
+    "-luuid",
+  ])
+  function inspect(number = version) {
+    return JSON.parse(
+      run(t, host, [
+        "-e",
+        `
+      const { shortcut, installedLauncher } = require(process.argv[1])
+      const bytes = shortcut()
+      const assert = require("node:assert/strict")
+      assert.equal(shortcut("other.lnk"), undefined)
+      for (const invalid of [undefined, 1, {}, ${JSON.stringify(version)} + String.fromCharCode(0) + "x"]) {
+        assert.equal(installedLauncher(invalid), false)
+      }
+      assert.equal(installedLauncher(process.argv[2], true), false)
+      process.stdout.write(JSON.stringify({
+        link: Buffer.isBuffer(bytes) ? bytes.toString("base64") : bytes === undefined ? null : false,
+        target: installedLauncher(process.argv[2]),
+      }))
+    `,
+        join(build, "reader.node"),
+        number,
+      ]),
+    )
+  }
+  const encoded = original.toString("base64")
+  assert.deepEqual(inspect(), { link: encoded, target: true })
+  launcherFile("1.2.3")
+  assert.equal(inspect("1.2.3").target, true)
+  for (const invalid of ["1.0", "1.2.3-rc.1", "1.2.3-beta.x", `${"1".repeat(93)}.2.3`]) {
+    launcherFile(invalid)
+    assert.equal(inspect(invalid).target, false)
+  }
+  const alternate = join(root, "alternate")
+  for (const file of [link, target]) {
+    linkSync(file, alternate)
+    assert.deepEqual(inspect(), { link: file === link ? null : encoded, target: file !== target })
+    rmSync(alternate)
+  }
+  mkdirSync(redirected)
+  copyFileSync(link, join(redirected, basename(link)))
+  assert.equal(inspect().link, null)
+  rmSync(redirected, { recursive: true })
+
+  renameSync(link, join(programs, "OMP DESKTOP.LNK"))
+  assert.equal(inspect().link, null)
+  renameSync(join(programs, "OMP DESKTOP.LNK"), link)
+  writeFileSync(link, Buffer.alloc(65_537))
+  assert.equal(inspect().link, null)
+  writeFileSync(link, Buffer.alloc(65_536, 1))
+  assert.equal(inspect().link, Buffer.alloc(65_536, 1).toString("base64"))
+  writeFileSync(link, original)
+  for (const dir of [roaming, local]) {
+    renameSync(dir, alternate)
+    symlinkSync(alternate, dir, "junction")
+    assert.deepEqual(inspect(), { link: dir === roaming ? null : encoded, target: dir !== local })
+    rmSync(dir)
+    renameSync(alternate, dir)
+  }
+  rmSync(link)
+  rmSync(target)
+  assert.deepEqual(inspect(), { link: null, target: false })
+})
 
 test("이름이 다른 호스트에서 실제 부모·실행 경로와 환경 변수에 의존하지 않는 로컬 폴더만 반환한다", (t) => {
   const script = `

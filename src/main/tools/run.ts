@@ -22,6 +22,7 @@ export type Effect = {
 type Owner = {
   check(): void
   update(): void
+  notice(kind: "approval" | "question", target: string): void
   fail(): void
   reviewFile: (request: FileRequest, remember: boolean, signal: AbortSignal) => Promise<void>
   execute(host: Host, effect: Effect): Promise<string>
@@ -63,6 +64,9 @@ export class ToolRun {
     this.holds = new Interactions(mode, tools)
     this.evidence = new ToolEvidence(tools)
   }
+  pending(target: string) {
+    return this.tickets.has(target)
+  }
   get waiting(): "question" | "approval" | undefined {
     const first = this.tickets.values().next().value
     return first ? (first.request.kind === "question" ? "question" : "approval") : undefined
@@ -72,6 +76,18 @@ export class ToolRun {
       calls: [...this.calls.values()],
       requests: Array.from(this.tickets.values(), (t) => t.request),
       problem: this.problem,
+    }
+  }
+  private issue(ticket: Ticket) {
+    const { id, kind } = ticket.request
+    this.tickets.set(id, ticket)
+    try {
+      // 알림 전달은 같은 호출 안에서 이 요청이 여전히 대기 중인지 확인한다.
+      this.owner.notice(kind === "question" ? "question" : "approval", id)
+    } catch (error) {
+      this.tickets.delete(id)
+      if (ticket.call) ticket.call.status = "running"
+      throw error
     }
   }
   private revokeTicket(id: string) {
@@ -93,12 +109,12 @@ export class ToolRun {
     for (const p of pending) {
       if (known.has(p.id)) continue
       const id = randomUUID()
-      if (p.kind === "question") this.tickets.set(id, { source: p.id, request: { ...p, id } })
+      if (p.kind === "question") this.issue({ source: p.id, request: { ...p, id } })
       else {
         const call = this.calls.get(p.call.toolCallId)
         if (!call?.input) throw new DesktopError("denied")
         call.status = "waiting"
-        this.tickets.set(id, {
+        this.issue({
           source: p.id,
           call,
           request: { kind: "permission", id, call: call.id, options: p.options },
@@ -253,7 +269,7 @@ export class ToolRun {
       const id = randomUUID()
       call.status = "waiting"
       return new Promise<boolean>((resolve, reject) => {
-        this.tickets.set(id, {
+        this.issue({
           request: { ...value, id },
           source: host.id,
           call,

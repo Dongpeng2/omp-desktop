@@ -24,6 +24,7 @@ type Access = {
   ): Promise<void>
   context(): Context
   update(): void
+  notice(kind: "approval" | "question", target: string): void
   fail(): void
 }
 // 계획과 읽기 권한은 세션의 같은 연결에서만 공유한다. 승인·질문·파일 변경은 한 실행에만 속한다.

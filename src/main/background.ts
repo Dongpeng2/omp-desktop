@@ -2,6 +2,7 @@ import { app, type BrowserWindow, Menu, nativeImage, nativeTheme, Tray } from "e
 import { DesktopError } from "./ipc"
 import light from "./mark.png?inline"
 import dark from "./mark-dark.png?inline"
+import { windowsNotices } from "./notifications/system"
 
 function mark() {
   const image = nativeImage.createFromDataURL(nativeTheme.shouldUseDarkColors ? dark : light)
@@ -12,6 +13,8 @@ export function background(
   win: BrowserWindow,
   korean: () => boolean,
   bind?: (handle: Buffer, attach: boolean) => boolean,
+  openInbox?: (id: string | null) => void,
+  route?: Parameters<typeof windowsNotices>[0],
 ) {
   const handle = win.getNativeWindowHandle()
   if (bind && !bind(handle, true)) throw new DesktopError("io")
@@ -37,26 +40,61 @@ export function background(
         if (hidden === requested && !win.isDestroyed() && !win.isMinimized()) reveal()
       })
     })
+  let unread = 0
+  function count(n: number) {
+    unread = n
+    tray.setToolTip(
+      unread ? "OMP Desktop · " + (korean() ? `읽지 않음 ${n}개` : `${n} unread`) : "OMP Desktop",
+    )
+  }
+  function inbox(id: string | null = null) {
+    reveal()
+    setImmediate(() => {
+      if (
+        win.isDestroyed() ||
+        !win.isVisible() ||
+        !win.isFocused() ||
+        win.isMinimized() ||
+        win.getChildWindows().some((child) => child.isVisible() && child.isModal())
+      )
+        return
+      openInbox?.(id)
+    })
+  }
   function icon() {
     tray.setImage(mark())
+    count(unread)
   }
   const menu = (ko: boolean) =>
     Menu.buildFromTemplate([
       { label: ko ? "OMP Desktop 열기" : "Open OMP Desktop", click: reveal },
+      ...(openInbox
+        ? [
+            {
+              label: (ko ? "알림함 열기" : "Open notifications") + (unread ? ` (${unread})` : ""),
+              click: () => inbox(),
+            },
+          ]
+        : []),
       { type: "separator" },
       { label: ko ? "종료" : "Quit", click: () => app.quit() },
     ])
   tray.on("right-click", () => tray.popUpContextMenu(menu(korean())))
   tray.on("click", reveal)
   nativeTheme.on("updated", icon)
+  const notices = route ? windowsNotices(route, tray, inbox) : undefined
   app.on("second-instance", reveal)
   win.once("closed", () => {
     nativeTheme.off("updated", icon)
     app.off("second-instance", reveal)
+    notices?.clear()
     tray.destroy()
   })
   return {
     reveal,
+    count,
+    notices,
+    inbox,
     hide() {
       hidden = ++generation
       win.hide()

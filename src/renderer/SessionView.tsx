@@ -16,6 +16,7 @@ import {
   useMemo,
   useState,
 } from "react"
+import type { NoticeDisplay } from "../shared/notifications"
 import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
 import { Composer } from "./Composer"
@@ -236,6 +237,9 @@ export function SessionView({
   connected,
   onMeter,
   flush,
+  focusNotice,
+  clearNotice,
+  inboxOpen,
 }: {
   ko: boolean
   active: Snapshot
@@ -244,6 +248,9 @@ export function SessionView({
   onTools?: SessionControls["tools"]
   connected: boolean
   onMeter?: (meter: Meter | undefined) => void
+  focusNotice?: NoticeDisplay
+  clearNotice?: () => void
+  inboxOpen?: boolean
   flush: RefObject<((final?: boolean) => Promise<unknown>) | null>
 }) {
   const { session, workspace, history, generation } = active
@@ -413,6 +420,9 @@ export function SessionView({
             <ToolBar
               ko={ko}
               tools={chat.tools}
+              focusNotice={focusNotice}
+              clearNotice={clearNotice}
+              inboxOpen={inboxOpen}
               actions={toolActions}
               ready={
                 !!options?.confirmed &&

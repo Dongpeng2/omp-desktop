@@ -13,6 +13,7 @@ import { openDatabase } from "./database"
 import { Diagnostics } from "./diagnostics"
 import { bindDialogs, korean } from "./dialogs"
 import { bindWindow, DesktopError } from "./ipc"
+import { delivery } from "./notifications/delivery"
 import { Preferences } from "./preferences"
 import { bindProjects } from "./project-actions"
 import { Projects } from "./projects"
@@ -216,20 +217,82 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
   bindProjects(handle, win, db, projects, runtime, ko, sessions, terminals)
   bindReports(handle, win, diagnostics, runtime, ko)
   win.once("closed", () => db?.close())
+  let refreshNotifications: (() => void) | undefined
   handle(appApi.snapshot, () => preferences.current)
   handle(appApi.settingsTransfer, async ({ action, revision }) => {
     const result = await transfer(win, preferences, action, revision)
-    if (result.applied) updateFrame()
+    if (result.applied) {
+      updateFrame()
+      refreshNotifications?.()
+    }
     return result
   })
   handle(appApi.preferences, ({ revision, patch }) => {
     const code = preferences.update(revision, patch)
     if (code) throw new DesktopError(code)
     if (patch.theme) updateFrame()
+    if (patch.locale || patch.notifications) refreshNotifications?.()
     return preferences.current
   })
   if (!checking) {
-    const tray = background(win, ko, boot?.mainWindow)
+    const tray = background(
+      win,
+      ko,
+      boot?.mainWindow,
+      sessions
+        ? (id) => {
+            if (
+              approved ||
+              closing ||
+              reserved ||
+              freezing ||
+              win.webContents.isDestroyed() ||
+              win.webContents.mainFrame.url !== url
+            )
+              return
+            win.webContents.send("notifications:open-inbox", id)
+          }
+        : undefined,
+      sessions ? boot?.notificationRoute : undefined,
+    )
+    if (sessions) {
+      tray.count(sessions.unread)
+      sessions.onNotifications = (count, id, owner) => {
+        tray.count(count)
+        if (!tray.notices) return
+        if (!owner) {
+          tray.notices.clear(id)
+          return
+        }
+        const { settings, readOnly } = preferences.current
+        if (
+          readOnly ||
+          !settings.notifications.desktop ||
+          approved ||
+          closing ||
+          reserved ||
+          freezing ||
+          win.webContents.mainFrame.url !== url
+        )
+          return
+        if (win.getChildWindows().some((child) => child.isModal() && child.isVisible())) return
+        try {
+          const item = sessions.notificationSource(id, owner)
+          if (!item) return
+          const foreground =
+            item.selected && win.isVisible() && win.isFocused() && !win.isMinimized()
+          const options = delivery(item, settings.notifications, foreground, ko())
+          if (options) tray.notices.show(id, options)
+        } catch {
+          // OS restrictions must not change the committed request or its read receipt.
+          diagnostics.record("io", "chat")
+        }
+      }
+      refreshNotifications = () => {
+        tray.count(sessions.unread)
+        if (!preferences.current.settings.notifications.desktop) tray.notices?.clear()
+      }
+    }
     function warn(reason: QuitBlocked) {
       if (
         win.isDestroyed() ||

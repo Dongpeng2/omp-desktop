@@ -4,6 +4,7 @@ import { catalogApi } from "../shared/catalog"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { appApi, type Operation, quitBlocked } from "../shared/ipc"
+import { noticeId, notificationApi } from "../shared/notifications"
 import { checkpointApi } from "../shared/recovery"
 import { rulesApi } from "../shared/rules"
 import { diagnosticsApi, projectApi, runtimeApi } from "../shared/runtime-api"
@@ -126,6 +127,13 @@ const desktop = {
     preview: method(checkpointApi.preview),
     restore: method(checkpointApi.restore),
     acknowledge: method(checkpointApi.acknowledge),
+  },
+  notifications: {
+    list: method(notificationApi.list),
+    open: method(notificationApi.open),
+    seen: method(notificationApi.seen),
+    onChanged: subscribe("notifications:changed", noticeId),
+    onOpen: subscribe("notifications:open-inbox", noticeId.nullable()),
   },
   usage: { live: method(usageApi.live), report: method(usageApi.report) },
   session: {

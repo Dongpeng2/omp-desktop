@@ -15,6 +15,8 @@ import type { Session } from "../shared/session"
 import type { TodoPhases } from "../shared/todo"
 import type { Plan, ToolAnswer, ToolRequest } from "../shared/tools"
 import { DesktopError } from "./ipc"
+import { settled } from "./notifications/settled"
+import type { ResultAnchor } from "./notifications/store"
 import { checkChat, checkInput, chooseModel, options, prepareChat } from "./omp/chat-options"
 import { watchChat } from "./omp/chat-policy"
 import type { JournalBoundary, Original, SessionSource } from "./omp/original"
@@ -49,6 +51,7 @@ type Owner = {
   sameRoot(): Promise<void>
   publish(update: ChatUpdate): void
   displayed(): boolean
+  notice(id: string): void
 }
 type Run = {
   id: string
@@ -91,6 +94,13 @@ export class Chat {
       context: owner.context,
       reviewFile: owner.reviewFile,
       update: () => this.update(true),
+      notice: (kind, target) => {
+        const run = this.active
+        this.check()
+        if (!run || run.turn.done || this.stopping) throw new DesktopError("stale")
+        const item = this.requests.notify(this.key, run.id, kind, target)
+        if (item) this.owner.notice(item.id)
+      },
       fail: () => this.uncertain(),
       check: () => {
         this.check()
@@ -108,6 +118,9 @@ export class Chat {
     )
   }
 
+  pending(runId: string, target: string) {
+    return this.active?.id === runId && this.active.tools?.pending(target) === true
+  }
   get running() {
     return !!this.active
   }
@@ -421,18 +434,20 @@ export class Chat {
     state: "completed" | "aborted" | "error" | "unknown",
     verified: string[],
     proof?: JournalBoundary,
+    notice?: { anchor?: ResultAnchor },
   ) {
     const run = this.active
     if (!run) return
     run.stopWatch()
     if (this.tools.mode) await this.tools.finish(state !== "completed")
-    this.requests.finish(this.key, run.id, state, verified, proof)
+    const item = this.requests.finish(this.key, run.id, state, verified, proof, notice)
     this.active = undefined
     this.stopping = false
     this.phase = this.requests.held(this.key).some((item) => item.reason === "unknown")
       ? "unknown"
       : state
     this.update(true)
+    if (item) this.owner.notice(item.id)
   }
   private uncertain() {
     this.unsafe = true
@@ -457,22 +472,44 @@ export class Chat {
     try {
       await checkChat(this.link.client, model, thinking, false)
       const outcome = run.turn.outcome
-      const { ids, proof } = await persisted(
-        this.link.original,
-        this.owner.cwd,
-        this.link.agent,
-        run.mark,
-        run.turn.consumed,
-        run.tools?.evidence,
-        run.approvedEdit,
-      )
+      const verify = () =>
+        persisted(
+          this.link.original,
+          this.owner.cwd,
+          this.link.agent,
+          run.mark,
+          run.turn.consumed,
+          run.tools?.evidence,
+          run.approvedEdit,
+        )
+      let checked: Awaited<ReturnType<typeof verify>> | undefined
+      const notify =
+        outcome !== "aborted" &&
+        !this.unsafe &&
+        !this.closed &&
+        (await settled(
+          this.link.rpc,
+          this.link.original.ompSessionId,
+          () => {
+            if (this.active !== run || this.closed) throw new DesktopError("stale")
+            this.owner.check()
+          },
+          async () => {
+            checked = await verify()
+          },
+        ))
+      const { ids, proof, anchor: receipt } = checked ?? (await verify())
       if (this.active !== run || this.closed) return
       if (run.tools && (!ids.length || !proof) && outcome === "completed") {
         this.warning = "unsupported"
         await this.finish("unknown", [])
         return
       }
-      await this.finish(outcome, ids, outcome === "completed" ? proof : undefined)
+      const notice =
+        notify && !this.unsafe && this.active === run
+          ? { anchor: outcome === "completed" ? receipt : undefined }
+          : undefined
+      await this.finish(outcome, ids, outcome === "completed" ? proof : undefined, notice)
     } catch (error) {
       if (code(error) === "busy") return
       throw error
