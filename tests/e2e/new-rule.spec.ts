@@ -28,6 +28,10 @@ function git(home: string, folder: string, ...args: string[]) {
   )
 }
 
+function consentBody(text: string) {
+  return text.replaceAll("\n", "⟦U+000A⟧\n")
+}
+
 async function trust(app: ElectronApplication, folder: string) {
   const page = await app.firstWindow()
   await chooseFolder(app, folder)
@@ -196,9 +200,7 @@ for (const approve of [false, true]) {
       const panel = await prompt(app, "새 규칙 문서를 만들까요?")
       await expect(button(panel, "취소")).toBeFocused()
       await expect(field(panel, "파일")).toHaveText(join(folder, "AGENTS.md"))
-      expect(await field(panel, "새 파일 내용").textContent()).toBe(
-        text.replaceAll("\n", "⟦U+000A⟧\n"),
-      )
+      expect(await field(panel, "새 파일 내용").textContent()).toBe(consentBody(text))
       await expect(panel.getByRole("alertdialog")).toContainText("원본이 없습니다")
       expect(await readdir(folder)).toEqual([".git"])
       expect(creationJournal(home, folder)).toBeUndefined()
@@ -329,6 +331,8 @@ for (const lang of ["ko", "en"]) {
   for (const scale of [1, 1.5]) {
     test(`R12-AC9·10 격리된 최초 생성 ${lang} ${scale}`, async ({ launch, home }, info) => {
       const ko = lang === "ko"
+      const tddHeading = ko ? "테스트 우선 개발" : "Test-driven development"
+      const sddHeading = ko ? "명세 우선 개발" : "Spec-driven development"
       const folder = await mkdtemp(join(home, "..", "규칙 만들기-"))
       const file = join(await realpath(folder), "AGENTS.md")
       try {
@@ -367,7 +371,7 @@ for (const lang of ["ko", "en"]) {
         const lock = join(folder, ".git", "index.lock")
         await writeFile(lock, "held", { flag: "wx" })
         await compare.click()
-        await expect(preview).toContainText("테스트 우선 개발")
+        await expect(preview).toContainText(tddHeading)
         await expect(preview.getByRole("status")).toContainText(ko ? "Git 작업 중" : "Git is busy")
         await expect(preview.getByRole("button")).toHaveCount(0)
         await shot("locked")
@@ -378,14 +382,14 @@ for (const lang of ["ko", "en"]) {
         await expect(preview.getByRole("status")).toContainText(
           ko ? "이 Git 구성" : "this Git setup",
         )
-        await expect(preview).toContainText("테스트 우선 개발")
+        await expect(preview).toContainText(tddHeading)
         await expect(preview.getByRole("button")).toHaveCount(0)
         await shot("split")
         git(home, folder, "config", "--unset", "core.splitIndex")
         await expect(create).toHaveCount(0)
         await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
         await compare.click()
-        await expect(preview).toContainText("테스트 우선 개발")
+        await expect(preview).toContainText(tddHeading)
         await expect(preview.getByRole("status")).toHaveCount(0)
         await shot("ready")
         await expect(create).toBeInViewport({ ratio: 1 })
@@ -408,6 +412,7 @@ for (const lang of ["ko", "en"]) {
         await compare.click()
         await expect(preview).toContainText(ko ? "연결 문서 검토 필요" : "Review linked files")
         await expect(preview).toContainText("WORKLOG.md")
+        await expect(preview).toContainText(ko ? "## 작업 기록" : "## Work log")
         await expect(preview.getByRole("button")).toHaveCount(0)
         await shot("mixed")
         await log.uncheck()
@@ -421,7 +426,7 @@ for (const lang of ["ko", "en"]) {
         const request = async () => {
           await sdd.check()
           await compare.press("Enter")
-          await expect(preview).toContainText("명세 우선 개발")
+          await expect(preview).toContainText(sddHeading)
           await page.keyboard.press("Tab")
           await expect(create).toBeFocused()
           await expect(create).toBeInViewport({ ratio: 1 })
@@ -434,9 +439,10 @@ for (const lang of ["ko", "en"]) {
           )
           await expect(button(panel, ko ? "취소" : "Cancel")).toBeFocused()
           await expect(field(panel, ko ? "파일" : "File")).toHaveText(file)
-          await expect(field(panel, ko ? "새 파일 내용" : "New file contents")).toContainText(
-            "명세 우선 개발",
-          )
+          const body = field(panel, ko ? "새 파일 내용" : "New file contents")
+          await expect(body).toContainText(sddHeading)
+          expect(await body.textContent()).toBe(consentBody(text))
+          if (!ko) expect(text).not.toMatch(/[가-힣]/u)
           return { panel, text }
         }
         const result = async (message: string, alert = false) => {
@@ -450,7 +456,7 @@ for (const lang of ["ko", "en"]) {
           expect(app.windows()).toHaveLength(1)
         }
         const cancel = await request()
-        expect(cancel.text).not.toContain("테스트 우선 개발")
+        expect(cancel.text).not.toContain(tddHeading)
         const cancelled = cancel.panel.waitForEvent("close")
         await Promise.race([cancelled, cancel.panel.keyboard.down("Escape")])
         await cancelled
@@ -486,8 +492,9 @@ for (const lang of ["ko", "en"]) {
         await again.click()
         await tdd.check()
         const { panel, text } = await request()
-        expect(text).toContain("테스트 우선 개발")
+        expect(text).toContain(tddHeading)
         expect(text).not.toMatch(/\r|\ufeff/u)
+        await panel.screenshot({ path: info.outputPath(`create-${lang}-approval.png`) })
         await panel.keyboard.press("Shift+Tab")
         await expect(panel.locator("main")).toBeFocused()
         await panel.keyboard.press("End")
@@ -516,18 +523,25 @@ for (const lang of ["ko", "en"]) {
         await expect(create).toHaveCount(0)
         await expect(settings).not.toContainText(createHint)
         await shot("append")
+        const section = await preview.locator("pre").textContent()
+        if (!section) throw Error("Missing section")
         await append.click()
         const confirmation = await prompt(
           app,
           ko ? "이 문서에 구역을 추가할까요?" : "Append sections to this file?",
         )
+        const proposed = field(confirmation, ko ? "추가할 내용" : "Sections to add")
+        expect(await proposed.textContent()).toBe(consentBody(section))
         await answer(confirmation, ko ? "추가" : "Append")
         await expect(settings.getByRole("status")).toHaveText(
           ko ? "AGENTS.md · 구역을 추가했습니다." : "AGENTS.md · Sections added.",
         )
         const appended = await readFile(file)
         expect(appended.subarray(0, external.length)).toEqual(external)
-        expect(appended.toString()).toContain("테스트 우선 개발")
+        expect(appended.toString()).toContain(tddHeading)
+        expect(appended.subarray(external.length).toString()).toBe(
+          `\r\n${section.replaceAll("\n", "\r\n")}`,
+        )
         await page.keyboard.press("Escape")
         await expect(settings).toHaveCount(0)
       } finally {
@@ -536,3 +550,71 @@ for (const lang of ["ko", "en"]) {
     })
   }
 }
+
+test("R01-AC3·R12-AC9 자동 언어에서는 앱 표시 언어로 작성하고 전환 후 같은 구역을 반복하지 않는다", async ({
+  launch,
+  home,
+}, info) => {
+  const folder = await mkdtemp(join(home, "..", "rule-locale-"))
+  try {
+    git(home, folder, "init", "-q", "--initial-branch=main")
+    const first = await launch("ko-KR")
+    const initial = await trust(first, folder)
+    await initial.keyboard.press("Control+Comma")
+    await expect(initial.getByRole("combobox", { name: "언어" })).toHaveValue("auto")
+    await button(initial, "프로젝트 규칙").click()
+    await button(initial, "문서 확인").click()
+    await initial.getByRole("checkbox", { name: "TDD" }).check()
+    await button(initial, "변경 내용 비교").click()
+    await expect(initial.getByRole("region", { name: "변경 내용" })).toContainText(
+      "테스트 우선 개발",
+    )
+    await initial.keyboard.press("Escape")
+
+    const app = await launch("fr")
+    const page = await app.firstWindow()
+    await expect(page.getByRole("navigation")).toBeVisible()
+    const system = await app.evaluate(({ app }) => app.getLocale())
+    const visible = await page.evaluate(() => document.documentElement.lang)
+    expect({ system, visible }).toEqual({
+      system: expect.stringMatching(/^fr(-|$)/i),
+      visible: "en",
+    })
+    await page.keyboard.press("Control+Comma")
+    await expect(page.getByRole("combobox", { name: "Language" })).toHaveValue("auto")
+    await button(page, "Project rules").click()
+    await button(page, "Inspect files").click()
+    await page.getByRole("checkbox", { name: "TDD" }).check()
+    await button(page, "Compare changes").click()
+    const proposal = page.getByRole("region", { name: "Changes", exact: true }).locator("pre")
+    await expect(proposal).toContainText("Test-driven development")
+    const body = await proposal.textContent()
+    if (!body) throw Error("Missing proposal")
+    await button(page, "Create AGENTS.md…").click()
+    const consent = await prompt(app, "Create a new rules file?")
+    expect(await field(consent, "New file contents").textContent()).toBe(consentBody(body))
+    await consent.screenshot({ path: info.outputPath("language-auto-en.png") })
+    await answer(consent, "Create")
+    await expect(page.getByRole("dialog")).toContainText("File created.")
+    const path = join(folder, "AGENTS.md")
+    expect(await readFile(path, "utf8")).toBe(body)
+
+    await button(page, "General").click()
+    await page.getByRole("combobox", { name: "Language" }).selectOption("ko")
+    await button(page, "프로젝트 규칙").click()
+    await button(page, "문서 확인").click()
+    await page.getByRole("checkbox", { name: "TDD" }).check()
+    await button(page, "변경 내용 비교").click()
+    const result = page.getByRole("region", { name: "변경 내용" })
+    await expect(result).toContainText("변경 없음")
+    await page.getByRole("checkbox", { name: "SDD" }).check()
+    await button(page, "변경 내용 비교").click()
+    await expect(result).toContainText("명세 우선 개발")
+    await expect(result).not.toContainText(/테스트 우선 개발|Test-driven development/)
+    await page.getByRole("dialog").screenshot({ path: info.outputPath("language-switch-ko.png") })
+    expect(await readFile(path, "utf8")).toBe(body)
+    await page.keyboard.press("Escape")
+  } finally {
+    await rm(folder, { recursive: true, force: true, maxRetries: 5 })
+  }
+})

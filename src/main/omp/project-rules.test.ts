@@ -55,7 +55,10 @@ function setup() {
     })
   }
   const objects = new Objects(data, helper)
-  const selection = { generation: "first" }
+  const selection: { generation: string; language: "ko" | "en" } = {
+    generation: "first",
+    language: "ko",
+  }
   const target = { projectId, workspaceId }
   function context(w: FileTarget): WorkspaceContext {
     const { revision } = projects.require(w.projectId, w.workspaceId)
@@ -74,7 +77,7 @@ function setup() {
       },
     }
   }
-  const preview = new RulePreview(context)
+  const preview = new RulePreview(context, () => selection.language)
   async function compare(keys: RuleKey[] = ["tdd"], document: RuleDocument = "AGENTS.md") {
     const { reviewId } = await preview.inspect(target)
     const { planId, files } = await preview.compare({ ...target, reviewId, keys })
@@ -206,10 +209,10 @@ test("R12-AC9 선택한 문서의 추가분만 순서대로 제시하고 링크 
 
 test("R12-AC9 기존 대상 문서가 그대로여도 미리보기에서 연결을 승인하지 않는다", async () => {
   const { cwd, preview, target } = setup()
-  const log = previewProjectTemplates("WORKLOG.md", null, ["log"])
+  const log = previewProjectTemplates("ko", "WORKLOG.md", null, ["log"])
   if (log.kind !== "create") throw new Error(log.kind)
   const current = { name: "WORKLOG.md", bytes: log.bytes }
-  const agents = previewProjectTemplates("AGENTS.md", null, ["log"], {
+  const agents = previewProjectTemplates("ko", "AGENTS.md", null, ["log"], {
     "WORKLOG.md": { status: "unchanged", reviewed: log.bytes, current },
   })
   if (agents.kind !== "create") throw new Error(agents.kind)
@@ -316,6 +319,29 @@ function guard(ctx: WorkspaceContext, name: RuleDocument) {
 async function unexpectedConsent() {
   expect.fail("동의를 요청할 수 없는 계획")
 }
+
+test("R12-AC10 표시 언어가 바뀌면 확인 중이거나 이미 비교한 제안은 게시하지 않는다", async () => {
+  const { cwd, db, preview, compare, selection } = setup()
+  const first = await compare()
+  selection.language = "en"
+  await expect(preview.create(first.request, unexpectedConsent, guard)).rejects.toThrow("stale")
+  const next = await compare()
+  const confirm = async (_ctx: WorkspaceContext, _document: RuleDocument, text: string) => {
+    expect(text).toContain("## Test-driven development")
+    expect(text).not.toMatch(/[가-힣]/u)
+    selection.language = "ko"
+  }
+  await expect(preview.create(next.request, confirm, guard)).rejects.toThrow("stale")
+  expect(readdirSync(cwd)).toEqual([])
+  const path = join(cwd, "AGENTS.md")
+  const original = "# Existing instructions\r\n"
+  writeFileSync(path, original)
+  const append = await compare(["sdd"])
+  selection.language = "en"
+  await expect(preview.apply(append.request, unexpectedConsent, guard)).rejects.toThrow("stale")
+  expect(readFileSync(path, "utf8")).toBe(original)
+  expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+})
 
 test("R12-AC9 최초 생성은 승인한 전체 문구만 루트 AGENTS.md에 한 번 게시한다", async () => {
   const { cwd, db, preview, compare } = setup()
@@ -591,7 +617,7 @@ test("R12-AC10 새 비교는 이전 계획만 무효화하고 승인에 쓸 문�
 
 test("R12-AC10 생성·검토·비교 불가·변경 없음은 동의를 요청하거나 게시하지 않는다", async () => {
   const { cwd, preview, compare, db } = setup()
-  const log = previewProjectTemplates("WORKLOG.md", null, ["log"])
+  const log = previewProjectTemplates("ko", "WORKLOG.md", null, ["log"])
   if (log.kind !== "create") throw new Error(log.kind)
   writeFileSync(join(cwd, "AGENTS.md"), "원본")
   writeFileSync(join(cwd, "WORKLOG.md"), log.bytes)

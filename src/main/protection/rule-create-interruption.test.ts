@@ -167,7 +167,10 @@ function reopen({ data, work, projectId, workspaceId, helper }: Fixture): Worksp
 async function checkLocked(ctx: WorkspaceContext, bytes: Buffer) {
   const { projectId, workspaceId } = ctx
   const target = { projectId, workspaceId }
-  const preview = new RulePreview(() => ctx)
+  const preview = new RulePreview(
+    () => ctx,
+    () => "ko",
+  )
   const { reviewId } = await preview.inspect(target)
   const { planId } = await preview.compare({ ...target, reviewId, keys: ["tdd"] })
   const result = await preview.create(

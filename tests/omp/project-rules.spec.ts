@@ -24,6 +24,7 @@ for (const ko of [true, false]) {
       : "R12-AC8·9·10 선택한 Worktree의 문서만 영어 최소 창에서 직접 확인한다",
     async ({ home, workspace, launch, ompEnv }, info) => {
       test.setTimeout(130000)
+      const tddHeading = ko ? "테스트 우선 개발" : "Test-driven development"
       const folder = join(workspace, "guide")
       await mkdir(folder)
       const app = await launch(
@@ -165,7 +166,7 @@ for (const ko of [true, false]) {
         name: ko ? "변경 내용" : "Changes",
         exact: true,
       })
-      await expect(preview).toContainText("테스트 우선 개발")
+      await expect(preview).toContainText(tddHeading)
       await expect(preview).not.toContainText(/literal|local-only|alternate-only|WORKLOG/)
       await expect(current).toHaveCount(0)
       await settings
@@ -215,7 +216,7 @@ for (const ko of [true, false]) {
           await expect(preview.or(settings.getByRole("alert"))).toBeVisible()
           await page.screenshot({ path: info.outputPath("rules-locked.png") })
           await expect(preview).toContainText("Git is busy")
-          await expect(preview).toContainText("테스트 우선 개발")
+          await expect(preview).toContainText(tddHeading)
           await expect(button(page, "Append to AGENTS.md…")).toHaveCount(0)
           expect(await readFile(file, "utf8")).toBe(original)
           expect(await readFile(lock, "utf8")).toBe("test")
@@ -227,7 +228,7 @@ for (const ko of [true, false]) {
         await inspect.click()
         await tdd.check()
         await compare.click()
-        await expect(preview).toContainText("테스트 우선 개발")
+        await expect(preview).toContainText(tddHeading)
       }
       const append = button(page, ko ? "AGENTS.md에 추가…" : "Append to AGENTS.md…")
       if (ko) await selectAppend()
@@ -236,7 +237,7 @@ for (const ko of [true, false]) {
         await compare.click()
         await expect(append).toBeVisible()
         await expect(preview).not.toContainText("Git is busy")
-        await expect(preview).toContainText("테스트 우선 개발")
+        await expect(preview).toContainText(tddHeading)
       }
       await page.screenshot({ path: info.outputPath("rules-append.png") })
       await expect(append).toBeInViewport({ ratio: 1 })
@@ -247,7 +248,7 @@ for (const ko of [true, false]) {
         const confirmation = await prompt(app, title)
         await expect(field(confirmation, ko ? "파일" : "File")).toHaveText(file)
         await expect(field(confirmation, ko ? "추가할 내용" : "Sections to add")).toContainText(
-          "테스트 우선 개발",
+          tddHeading,
         )
         await expect(confirmation.getByRole("alertdialog")).toContainText(
           ko ? "암호화되지 않은" : "Unencrypted copies of both versions",
@@ -273,7 +274,8 @@ for (const ko of [true, false]) {
       await page.screenshot({ path: info.outputPath("rules-applied.png") })
       const output = await readFile(file, "utf8")
       expect(output.startsWith(original + "external\r\n\r\n")).toBe(true)
-      expect(output).toContain("테스트 우선 개발")
+      expect(output).toContain(tddHeading)
+      if (!ko) expect(output.slice(original.length)).not.toMatch(/[가-힣]/u)
       expect(output).not.toMatch(/(?<!\r)\n/)
       expect(await readFile(changes, "utf8")).toBe("edited")
       expect(await readFile(damaged)).toEqual(Buffer.of(255))

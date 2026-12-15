@@ -752,6 +752,7 @@ export function Workspace({
             (storageWarning || (
               <ProjectRules
                 key={[
+                  ko,
                   target?.projectId,
                   target?.workspaceId,
                   current?.revision,

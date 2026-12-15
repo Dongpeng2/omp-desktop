@@ -311,7 +311,10 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
         const { ctx, db, cwd } = setup()
         const workspace = { ...ctx, sessionId: null }
         const target = { projectId: ctx.projectId, workspaceId: ctx.workspaceId }
-        const preview = new RulePreview(() => workspace)
+        const preview = new RulePreview(
+          () => workspace,
+          () => "ko",
+        )
         const { reviewId } = await preview.inspect(target)
         const { planId } = await preview.compare({ ...target, reviewId, keys: ["tdd"] })
         const request = { ...target, reviewId, planId, document: "AGENTS.md" as const }

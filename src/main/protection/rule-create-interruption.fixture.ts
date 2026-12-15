@@ -16,19 +16,22 @@ const root = inspectRoot(join(base, "work"))
 const helper = { path, sha256 }
 const target = { projectId, workspaceId }
 const objects = new Objects(data, helper)
-const preview = new RulePreview(() => ({
-  ...target,
-  db,
-  root,
-  repository: root,
-  sessionId: null,
-  generation: "creating",
-  helper,
-  objects,
-  assertAccess() {
-    assert(db.isOpen)
-  },
-}))
+const preview = new RulePreview(
+  () => ({
+    ...target,
+    db,
+    root,
+    repository: root,
+    sessionId: null,
+    generation: "creating",
+    helper,
+    objects,
+    assertAccess() {
+      assert(db.isOpen)
+    },
+  }),
+  () => "ko",
+)
 const { reviewId } = await preview.inspect(target)
 const { planId, files } = await preview.compare({ ...target, reviewId, keys: ["tdd"] })
 const document = "AGENTS.md"

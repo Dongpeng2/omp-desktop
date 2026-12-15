@@ -18,7 +18,7 @@ import { inspectFile } from "../protection/objects"
 import type { OwnerContext, WorkspaceContext, Write } from "../protection/records"
 import { publish } from "../protection/writer"
 import { captureProjectDocuments } from "./project-documents"
-import { previewProjectTemplates, siblings } from "./project-templates"
+import { previewProjectTemplates, siblings, type TemplateLanguage } from "./project-templates"
 
 type Request = FileTarget & { reviewId: string }
 type Application = Request & { planId: string; document: RuleDocument }
@@ -34,6 +34,7 @@ type Plan = {
   changes: Map<RuleDocument, PlannedChange>
 }
 type Review = {
+  language: TemplateLanguage
   reviewId: string
   target: FileTarget
   generation: string
@@ -83,7 +84,10 @@ export function consumeRuleCreation(ctx: OwnerContext, write: Write): boolean {
 export class RulePreview {
   private slot?: Review
 
-  constructor(private readonly context: (target: FileTarget) => WorkspaceContext) {}
+  constructor(
+    private readonly context: (target: FileTarget) => WorkspaceContext,
+    private readonly language: () => TemplateLanguage,
+  ) {}
 
   reset() {
     if (this.slot) {
@@ -105,7 +109,7 @@ export class RulePreview {
   }
 
   private check(slot: Review, current?: WorkspaceContext) {
-    if (this.slot !== slot) throw new DesktopError("stale")
+    if (this.slot !== slot || this.language() !== slot.language) throw new DesktopError("stale")
     const ctx = current ?? this.context(slot.target)
     if (
       ctx.projectId !== slot.target.projectId ||
@@ -124,7 +128,13 @@ export class RulePreview {
     const target = { projectId, workspaceId }
     const context = this.context(target)
     const reviewId = randomUUID()
-    const slot: Review = { reviewId, target, generation: context.generation, context }
+    const slot: Review = {
+      reviewId,
+      target,
+      generation: context.generation,
+      context,
+      language: this.language(),
+    }
     this.slot = slot
     try {
       this.check(slot, context)
@@ -196,7 +206,7 @@ export class RulePreview {
         files.push({ name, kind: "blocked", reason: source.kind })
         continue
       }
-      const result = previewProjectTemplates(name, source.document, keys, {})
+      const result = previewProjectTemplates(slot.language, name, source.document, keys)
       const { kind } = result
       if (kind === "conflict") files.push({ name, kind: "blocked", reason: result.reason })
       else if (kind === "unchanged") files.push({ name, kind })
@@ -238,7 +248,6 @@ export class RulePreview {
     return this.commit("append", request, confirm, guard)
   }
 
-  // 격리된 최초 생성 전용이다. rules.apply에는 연결하지 않는다.
   create(request: Application, confirm: Confirm, guard: Guard) {
     return this.commit("create", request, confirm, guard)
   }
@@ -276,7 +285,7 @@ export class RulePreview {
         assertAccess()
         const source = (await this.verified(slot, kind))[document]
         if (source.kind !== "present" && source.kind !== "missing") throw new DesktopError("stale")
-        const result = previewProjectTemplates(document, source.document, plan.keys)
+        const result = previewProjectTemplates(slot.language, document, source.document, plan.keys)
         if (
           result.kind !== kind ||
           result.suggestion !== suggestion ||

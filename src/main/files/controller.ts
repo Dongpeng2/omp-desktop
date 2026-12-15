@@ -41,7 +41,10 @@ export class Files {
   private readonly storage: DraftEncryption
   private scans = new Map<string, FileTarget & { control: AbortController }>()
   private generation = randomUUID()
-  private readonly rules = new RulePreview((target) => this.context(target, this.generation))
+  private readonly rules = new RulePreview(
+    (target) => this.context(target, this.generation),
+    () => (this.korean() ? "ko" : "en"),
+  )
   private current?: Active
   private busy = false
   constructor(

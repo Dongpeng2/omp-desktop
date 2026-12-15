@@ -313,7 +313,10 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 Â· ë
     const removal = await write(document, null)
     await finish()
 
-    const rules = new RulePreview(() => ({ ...ctx, sessionId: null }))
+    const rules = new RulePreview(
+      () => ({ ...ctx, sessionId: null }),
+      () => "ko",
+    )
     const { reviewId } = await rules.inspect(ctx)
     const request = { projectId: ctx.projectId, workspaceId: ctx.workspaceId, reviewId }
     const { planId } = await rules.compare({ ...request, keys: ["tdd"] })
