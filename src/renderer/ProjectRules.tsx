@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import type { FileTarget } from "../shared/files"
 import {
+  type RuleApplication,
   type RuleComparison,
   type RuleDocument,
   type RuleInspection,
@@ -31,8 +32,8 @@ const problems = {
   fence: ["닫히지 않은 코드 블록", "Unclosed code block"],
 } as const
 
-function release(reviewId: string) {
-  void window.desktop.rules.close({ reviewId }).catch(() => null)
+function release(reviewId: string, planId?: string) {
+  void window.desktop.rules.close({ reviewId, planId }).catch(() => null)
 }
 function reveal(el: HTMLElement | null) {
   if (!el) return
@@ -75,6 +76,7 @@ export function ProjectRules({
   const [keys, setKeys] = useState<RuleKey[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const [result, setResult] = useState<{ name: RuleDocument; status: RuleApplication["status"] }>()
   const active = useRef<string | undefined>(undefined)
   const mounted = useRef(true)
   const lang = ko ? 0 : 1
@@ -94,6 +96,7 @@ export function ProjectRules({
     }
     setBusy(true)
     setError(undefined)
+    setResult(undefined)
     setOpen(undefined)
     setPreview(undefined)
     const api = window.desktop.rules
@@ -152,6 +155,48 @@ export function ProjectRules({
       if (mounted.current) setBusy(false)
     }
   }
+
+  async function apply(name: RuleDocument) {
+    if (!target || !review || !preview || busy) return
+    setBusy(true)
+    setError(undefined)
+    const { reviewId } = review
+    const { planId } = preview
+    try {
+      const response = await value(
+        window.desktop.rules.apply({ ...target, reviewId, planId, document: name }),
+      )
+      if (mounted.current) setResult({ name, status: response.status })
+    } catch (reason) {
+      if (!mounted.current) return
+      const code = failure(reason)
+      if (code === "cancelled") setResult({ name, status: "unchanged" })
+      else if (code === "busy" || code === "conflict")
+        setError(
+          ko
+            ? "진행 중인 작업과 미저장 편집을 확인한 후 다시 확인하세요."
+            : "Check running tasks and unsaved edits. Inspect again.",
+        )
+      else if (code === "stale" || code === "denied")
+        setError(
+          ko
+            ? "문서나 작업 위치를 확인할 수 없습니다. 다시 확인하세요."
+            : "Files or workspace could not be verified. Inspect again.",
+        )
+      else setResult({ name, status: "uncertain" })
+    } finally {
+      release(reviewId)
+      active.current = undefined
+      if (mounted.current) {
+        setBusy(false)
+        setReview(undefined)
+        setOpen(undefined)
+        setPreview(undefined)
+        setKeys([])
+      }
+    }
+  }
+
   return (
     <div className="min-w-0 wrap-anywhere break-keep">
       <div className="actions justify-between">
@@ -190,8 +235,30 @@ export function ProjectRules({
         </p>
       )}
       {error && (
-        <p role="alert" className="feedback mt-2">
+        <p role="alert" className="feedback mt-2" tabIndex={-1} ref={reveal}>
           {error}
+        </p>
+      )}
+      {result && (
+        <p
+          tabIndex={-1}
+          ref={reveal}
+          className={result.status === "uncertain" ? "feedback mt-2" : "mt-2"}
+          role={result.status === "uncertain" ? "alert" : "status"}
+        >
+          <bdi>{result.name}</bdi>
+          {" · "}
+          {result.status === "applied"
+            ? ko
+              ? "구역을 추가했습니다."
+              : "Sections added."
+            : result.status === "unchanged"
+              ? ko
+                ? "미반영"
+                : "Not applied"
+              : ko
+                ? "확인 필요 · 작업 위치의 미결 변경을 확인하세요."
+                : "Check pending changes in this workspace."}
         </p>
       )}
       {review?.warning && (
@@ -260,6 +327,7 @@ export function ProjectRules({
                     type="checkbox"
                     checked={keys.includes(key)}
                     onChange={(e) => {
+                      if (preview) release(review.reviewId, preview.planId)
                       setPreview(undefined)
                       setKeys(
                         e.currentTarget.checked
@@ -275,8 +343,8 @@ export function ProjectRules({
             <div className="actions justify-between mt-3">
               <span className="hint">
                 {ko
-                  ? "미리보기만 제공하며 저장하지 않습니다."
-                  : "Preview only. No files are saved."}
+                  ? "기존 문서에만 한 번에 하나씩 추가할 수 있습니다."
+                  : "Append to one existing file at a time."}
               </span>
               <button
                 type="button"
@@ -295,18 +363,44 @@ export function ProjectRules({
               ref={reveal}
               tabIndex={-1}
             >
+              {preview.readOnly && (
+                <p role="status" className="pb-2 text-(--warning)">
+                  {preview.readOnly === "conflict"
+                    ? ko
+                      ? "Git 작업 중이라 읽기만 가능합니다. 작업이 끝나면 다시 비교하세요."
+                      : "Git is busy. Read only until you compare again after it finishes."
+                    : ko
+                      ? "이 Git 구성에서는 제안만 확인할 수 있습니다."
+                      : "You can preview changes, but this Git setup does not support applying them."}
+                </p>
+              )}
               {preview.files.map((file) => (
                 <div key={file.name} className="border-t border-(--line) py-3">
-                  <h3 className="font-semibold">{file.name}</h3>
-                  <p
-                    className={
-                      file.kind === "review" || file.kind === "blocked"
-                        ? "text-(--warning)"
-                        : "hint"
-                    }
-                  >
-                    {changesTitle(file, ko)}
-                  </p>
+                  <div className="actions justify-between">
+                    <div className="min-w-0">
+                      <h3 className="font-semibold">{file.name}</h3>
+                      <p
+                        className={
+                          file.kind === "review" || file.kind === "blocked"
+                            ? "text-(--warning)"
+                            : "hint"
+                        }
+                      >
+                        {changesTitle(file, ko)}
+                      </p>
+                    </div>
+                    {file.kind === "append" && !preview.readOnly && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => apply(file.name)}
+                        aria-label={ko ? file.name + "에 추가…" : "Append to " + file.name + "…"}
+                      >
+                        {ko ? "추가…" : "Append…"}
+                      </button>
+                    )}
+                  </div>
                   {"suggestion" in file && file.suggestion && (
                     <pre
                       className="mt-2 whitespace-pre-wrap wrap-anywhere select-text bg-(--input) p-2"
