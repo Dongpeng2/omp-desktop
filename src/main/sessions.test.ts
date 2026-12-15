@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto"
 import { EventEmitter } from "node:events"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { type BrowserWindow, type IpcMainInvokeEvent, ipcMain } from "electron"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { recordedRolesApi } from "../shared/catalog"
@@ -235,4 +243,67 @@ test("R11-AC5 마지막 연결 검사 중 선택이 해제되면 읽은 결과�
   const { invoke, key, check, sessions, verify } = await connected()
   check.mockImplementationOnce(verify).mockImplementationOnce(() => sessions.deselect())
   expect(await invoke(channel, key)).toMatchObject({ ok: false, error: { code: "stale" } })
+})
+
+test("R11-AC7 열려 있는 세션과 선택한 작업 위치의 파일만 읽고 역할·인증·파일 원문은 보내지 않는다", async () => {
+  const { key, sessions, request, start, db, file } = await connected()
+  const original =
+    "colorBlindMode: false\nsymbolPreset: 'ascii'\nmodelRoles: {default: private/other}\n"
+  writeFileSync(file, original)
+  const before = readdirSync(dirname(file))
+  const target = { projectId: key.projectId, workspaceId: key.workspaceId }
+  const unset = {
+    colorBlindMode: "unset",
+    "tui.scrollbar": "unset",
+    "model.loopGuard.checkAssistantContent": "unset",
+    symbolPreset: "unset",
+  }
+  const expected = {
+    global: unset,
+    project: { ...unset, colorBlindMode: false, symbolPreset: "ascii" },
+  }
+  expect(sessions.recordedSettings(target)).toStrictEqual(expected)
+  expect(() => sessions.recordedSettings({ ...target, workspaceId: randomUUID() })).toThrow("stale")
+  db.exec("UPDATE appState SET selectedSessionId=NULL")
+  expect(sessions.recordedSettings(target)).toStrictEqual(expected)
+  db.exec("UPDATE appState SET selectedProjectId=NULL")
+  expect(() => sessions.recordedSettings(target)).toThrow("stale")
+  expect(readFileSync(file, "utf8")).toBe(original)
+  expect(readdirSync(dirname(file))).toEqual(before)
+  expect(request).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+})
+
+test("R11-AC7 신뢰 철회 중과 확정 뒤에는 저장된 설정을 확인하지 않는다", async () => {
+  const { key, sessions, project, projects } = await connected()
+  const read = () => sessions.recordedSettings(key)
+  await expect(
+    sessions.revoke(key.projectId, async () => {
+      expect(read).toThrow("stale")
+      throw new DesktopError("cancelled")
+    }),
+  ).rejects.toThrow("cancelled")
+  projects.revoke(key.projectId, project.revision)
+  expect(read).toThrow("denied")
+})
+
+test("R11-AC7 기록 판독 중 신뢰 세대가 바뀌면 이전 결과를 보내지 않는다", async () => {
+  const { key, sessions, projects, db } = await connected()
+  const requireProject = projects.require.bind(projects)
+  const inspect = vi.spyOn(projects, "require").mockImplementationOnce((id) => {
+    const previous = requireProject(id)
+    db.prepare("UPDATE projects SET revision=revision+1 WHERE id=?").run(id)
+    return previous
+  })
+  try {
+    expect(() => sessions.recordedSettings(key)).toThrow("stale")
+  } finally {
+    inspect.mockRestore()
+  }
+})
+
+test("R11-AC7 은퇴한 위치에는 연결이 남아 있어도 설정 기록을 반환하지 않는다", async () => {
+  const { key, sessions, db } = await connected()
+  db.prepare("UPDATE workspaces SET retiredAt=1 WHERE id=?").run(key.workspaceId)
+  expect(() => sessions.recordedSettings(key)).toThrow("notFound")
 })

@@ -303,3 +303,87 @@ test("R11-AC6 설정 항목 조회는 설치 경로나 임의 키를 받지 않�
     expect(response.safeParse({ requestId, ok: true, data }).success).toBe(false)
   }
 })
+
+const readFields = {
+  colorBlindMode: true,
+  "tui.scrollbar": false,
+  "model.loopGuard.checkAssistantContent": "unset",
+  symbolPreset: "nerd",
+} as const
+
+test("R11-AC7 설치본과 작업 위치가 일치하면 정해진 기록만 반환하고 호출 전후의 설치본을 대조한다", async () => {
+  const { runtime, launch, exe } = await connected()
+  const recordedSettings = vi.fn(() => ({ global: readFields, project: readFields }))
+  const run = bind(runtime, { recordedSettings } as unknown as Sessions)
+  const target = { projectId: randomUUID(), workspaceId: randomUUID() }
+  const candidateId = runtime.status.current?.candidateId
+  const key = { ...target, candidateId }
+  const op = runtimeApi.recordedSettings
+  const starts = launch.mock.calls.length
+  await expect(run(op, { ...key, candidateId: randomUUID() })).rejects.toThrow("stale")
+  await runtime.exclusive(async () => {
+    await expect(run(op, key)).rejects.toThrow("busy")
+  })
+  expect(recordedSettings).not.toHaveBeenCalled()
+  const data = await run(op, key)
+  expect(data).toStrictEqual({ global: readFields, project: readFields })
+  expect(recordedSettings).toHaveBeenCalledWith(target)
+  recordedSettings.mockImplementationOnce(() => {
+    writeFileSync(exe, "replaced during inspect")
+    return { global: readFields, project: readFields }
+  })
+  await expect(run(op, key)).rejects.toThrow("stale")
+  expect(runtime.status.current).toBeUndefined()
+  await expect(run(op, key)).rejects.toThrow("disconnected")
+  expect(recordedSettings).toHaveBeenCalledTimes(2)
+  expect(launch).toHaveBeenCalledTimes(starts)
+})
+
+test("R11-AC7 버전만 일치하는 설치본은 프로젝트를 읽기 전에 거부한다", async () => {
+  const { runtime } = await connected("19.6.0", 2, v1)
+  const recordedSettings = vi.fn()
+  const run = bind(runtime, { recordedSettings } as unknown as Sessions)
+  await expect(
+    run(runtimeApi.recordedSettings, {
+      candidateId: runtime.status.current?.candidateId,
+      projectId: randomUUID(),
+      workspaceId: randomUUID(),
+    }),
+  ).rejects.toThrow("unsupported")
+  expect(recordedSettings).not.toHaveBeenCalled()
+})
+
+test("R11-AC7 설정 기록은 세 ID 외의 입력과 범위 밖 키·임의 문자열·해시를 거절한다", () => {
+  const op = runtimeApi.recordedSettings
+  const requestId = randomUUID()
+  const key = { candidateId: randomUUID(), projectId: randomUUID(), workspaceId: randomUUID() }
+  expect(op.request.safeParse({ requestId, input: key }).success).toBe(true)
+  for (const extra of [
+    { candidateId: "invalid" },
+    { projectId: "other" },
+    { workspaceId: 0 },
+    { cwd: "any" },
+    { fingerprint: "raw" },
+    { key: "secret" },
+  ])
+    expect(op.request.safeParse({ requestId, input: { ...key, ...extra } }).success).toBe(false)
+  const reply = { requestId, ok: true, data: { global: readFields, project: readFields } }
+  expect(op.response.safeParse(reply).success).toBe(true)
+  for (const field of [
+    { apiKey: true },
+    { symbolPreset: "custom" },
+    { colorBlindMode: "ascii" },
+    { "tui.scrollbar": null },
+    { fingerprint: "raw" },
+  ]) {
+    expect(
+      op.response.safeParse({
+        ...reply,
+        data: { ...reply.data, global: { ...readFields, ...field } },
+      }).success,
+    ).toBe(false)
+  }
+  expect(
+    op.response.safeParse({ ...reply, data: { ...reply.data, path: "private" } }).success,
+  ).toBe(false)
+})

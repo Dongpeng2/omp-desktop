@@ -247,6 +247,17 @@ export class Runtime {
     handle(runtimeApi.settingsSource, ({ candidateId }) =>
       this.exclusive(async () => ({ version: this.settingsVersion(candidateId) })),
     )
+    handle(runtimeApi.recordedSettings, ({ candidateId, projectId, workspaceId }) =>
+      this.exclusive(async () => {
+        this.settingsVersion(candidateId)
+        const selected = this.selected
+        if (!sessions) throw new DesktopError("disconnected")
+        const result = sessions.recordedSettings({ projectId, workspaceId })
+        if (this.selected !== selected) throw new DesktopError("stale")
+        this.settingsVersion(candidateId)
+        return result
+      }),
+    )
     handle(agentDefinitionsApi, () => this.definitions.list())
     handle(closeAgentDefinitionsApi, () => {
       this.definitions.close()

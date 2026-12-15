@@ -55,7 +55,23 @@ export type Offer = z.infer<typeof offer>
 export const settingVersion = z.enum(["19.6.0", "19.6.1"])
 export type SettingVersion = z.infer<typeof settingVersion>
 
+const unconfirmed = z.enum(["absent", "unset", "unknown"])
+const recordedFlag = z.union([z.boolean(), unconfirmed])
+const recordedFile = z.strictObject({
+  colorBlindMode: recordedFlag,
+  "tui.scrollbar": recordedFlag,
+  "model.loopGuard.checkAssistantContent": recordedFlag,
+  symbolPreset: z.union([z.enum(["unicode", "nerd", "ascii"]), unconfirmed]),
+})
+const records = z.strictObject({ global: recordedFile, project: recordedFile })
+export type RecordedSettings = z.infer<typeof records>
+
 export const runtimeApi = {
+  recordedSettings: operation(
+    "runtime:recordedSettings",
+    z.strictObject({ candidateId: z.uuid(), projectId: z.uuid(), workspaceId: z.uuid() }),
+    records,
+  ),
   settingsSource: operation(
     "runtime:settingsSource",
     z.strictObject({ candidateId: z.uuid() }),
