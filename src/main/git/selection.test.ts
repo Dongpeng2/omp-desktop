@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { expect, it } from "vitest"
 import { DesktopError } from "../ipc"
-import { chosen, parseChanges } from "./selection"
+import { chosen, parseChanges, SelectionLimit } from "./selection"
 
 function patch(before: Buffer, after: Buffer, body: string) {
   function oid(bytes: Buffer) {
@@ -33,10 +33,10 @@ it("R09-AC1 부분 선택으로 각 원문보다 커지는 결과도 바이트�
   }
   const old = "a".repeat(max - 8) + "\n"
   expect(combine(old, "가!\n", 1, 1).length).toBe(max)
-  expect(() => combine(old, "가!!\n", 1, 1)).toThrow(new DesktopError("unsupported"))
+  expect(() => combine(old, "가!!\n", 1, 1)).toThrow(new SelectionLimit("size"))
   const lines = "a\n".repeat(49_998)
   expect(combine(lines, "b\n", 49_998, 1).toString()).toBe(lines + "=\nb\n")
-  expect(() => combine(lines, "b\nc\n", 49_998, 2)).toThrow(new DesktopError("unsupported"))
+  expect(() => combine(lines, "b\nc\n", 49_998, 2)).toThrow(new SelectionLimit("lines"))
 })
 
 it("separates contiguous edits in one hunk even with repeated context", () => {
