@@ -774,6 +774,8 @@ export function Workspace({
                 fallback={<p role="status">{ko ? "설정 목록 여는 중…" : "Opening settings…"}</p>}
               >
                 <OmpSettings
+                  key={[runtime.state, current?.revision, view?.generation].join(":")}
+                  target={sessions.pending || projectState.pending ? undefined : target}
                   ko={ko}
                   candidateId={
                     runtime.state === "ready" || runtime.state === "management"

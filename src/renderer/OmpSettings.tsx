@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
-import type { SettingVersion } from "../shared/runtime-api"
+import type { RecordedSettings, SettingVersion } from "../shared/runtime-api"
 import { findSettings } from "../shared/settings-catalog"
-import type { SettingDefinition } from "../shared/settings-definitions"
+import { type SettingDefinition, settings } from "../shared/settings-definitions"
 
 import { restoreFocus } from "./SettingsDialog"
 
@@ -19,19 +19,24 @@ const categories = {
   providers: ["제공자", "Providers"],
 } satisfies Record<SettingDefinition["tab"], [string, string]>
 
-type Props = { ko: boolean; candidateId?: string }
+type Props = {
+  ko: boolean
+  candidateId?: string
+  target?: { projectId: string; workspaceId: string }
+}
+type Selected = Props & { candidateId: string }
 
-export default function OmpSettings({ ko, candidateId }: Props) {
+export default function OmpSettings({ ko, candidateId, target }: Props) {
   if (!candidateId)
     return (
       <p role="status" className="hint">
         {ko ? "OMP 준비에서 설치본을 연결하세요." : "Connect an installation in Set up OMP."}
       </p>
     )
-  return <SelectedMenu key={candidateId} ko={ko} candidateId={candidateId} />
+  return <SelectedMenu key={candidateId} ko={ko} candidateId={candidateId} target={target} />
 }
 
-function SelectedMenu({ ko, candidateId }: Required<Props>) {
+function SelectedMenu({ ko, candidateId, target }: Selected) {
   const [source, setSource] = useState<{ version: SettingVersion } | ErrorCode>()
   useEffect(() => {
     if (source) return
@@ -54,7 +59,8 @@ function SelectedMenu({ ko, candidateId }: Required<Props>) {
         {ko ? "OMP 설치본 확인 중…" : "Checking your OMP installation…"}
       </p>
     )
-  if (typeof source !== "string") return <Menu ko={ko} version={source.version} />
+  if (typeof source !== "string")
+    return <Menu ko={ko} candidateId={candidateId} target={target} version={source.version} />
   const stale = source === "stale" || source === "disconnected"
   return (
     <div className="actions justify-between">
@@ -83,7 +89,7 @@ function SelectedMenu({ ko, candidateId }: Required<Props>) {
   )
 }
 
-function Menu({ ko, version }: { ko: boolean; version: SettingVersion }) {
+function Menu({ ko, version, candidateId, target }: Selected & { version: SettingVersion }) {
   const [query, setQuery] = useState("")
   const [tab, setTab] = useState("all")
   const label = ko ? "OMP 설정 검색" : "Search OMP settings"
@@ -103,6 +109,14 @@ function Menu({ ko, version }: { ko: boolean; version: SettingVersion }) {
           ? "확인한 CLI 메뉴이며 현재 설정값은 아닙니다. CLI 테마는 Desktop 테마와 별개입니다."
           : "Menu at last check, not your current settings. CLI themes don’t change the Desktop theme."}
       </p>
+      {target && (
+        <SavedSettings
+          key={`${target.projectId}:${target.workspaceId}`}
+          ko={ko}
+          candidateId={candidateId}
+          target={target}
+        />
+      )}
       <div className="sticky top-0 z-10 bg-(--bg) pt-3 pb-2 border-b border-(--line)">
         <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
           <input
@@ -206,5 +220,136 @@ function MenuRow({ ko, row }: { ko: boolean; row: SettingDefinition }) {
         )}
       </details>
     </li>
+  )
+}
+
+type FileRecords = RecordedSettings["global"]
+const fields = (
+  [
+    "colorBlindMode",
+    "tui.scrollbar",
+    "model.loopGuard.checkAssistantContent",
+    "symbolPreset",
+  ] as const
+).map((id) => {
+  const row = settings.find((item) => item.id === id)
+  if (!row) throw Error("Missing setting")
+  return { id, ko: row.ko, label: row.label }
+})
+
+function valueLabel(value: FileRecords[keyof FileRecords], ko: boolean) {
+  switch (value) {
+    case true:
+      return ko ? "켬" : "On"
+    case false:
+      return ko ? "끔" : "Off"
+    case "absent":
+      return ko ? "파일 없음" : "No file"
+    case "unset":
+      return ko ? "미지정" : "Not set"
+    case "unknown":
+      return ko ? "확인 필요" : "Check value"
+    case "ascii":
+      return "ASCII"
+    case "nerd":
+      return "Nerd Font"
+    case "unicode":
+      return "Unicode"
+  }
+}
+
+function SavedSettings({ ko, candidateId, target }: Required<Props>) {
+  const button = useRef<HTMLButtonElement>(null)
+  const [records, setRecords] = useState<RecordedSettings | "pending" | "failed">()
+  async function check() {
+    setRecords("pending")
+    try {
+      const response = await window.desktop.runtime.recordedSettings({ candidateId, ...target })
+      setRecords(response.ok ? response.data : "failed")
+    } catch {
+      setRecords("failed")
+    }
+  }
+  const pending = records === "pending"
+  return (
+    <div className="mt-3">
+      <div className="actions">
+        <button
+          type="button"
+          className="secondary"
+          ref={button}
+          aria-expanded={!!records}
+          aria-disabled={pending}
+          onClick={() => {
+            if (!pending) void check()
+          }}
+        >
+          {pending
+            ? ko
+              ? "확인 중…"
+              : "Checking…"
+            : records
+              ? ko
+                ? "다시 확인"
+                : "Check again"
+              : ko
+                ? "저장된 값 확인"
+                : "Check saved values"}
+        </button>
+        {records && !pending && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              button.current?.focus()
+              setRecords(undefined)
+            }}
+          >
+            {ko ? "기록 숨기기" : "Hide records"}
+          </button>
+        )}
+      </div>
+      {records === "failed" && (
+        <p className="feedback mt-2" role="alert">
+          {ko
+            ? "설치본과 프로젝트 선택, 설정 파일을 다시 확인하세요."
+            : "Check your installation, project selection and configuration files."}
+        </p>
+      )}
+      {records && typeof records !== "string" && (
+        <>
+          <p role="status" className="hint mt-2">
+            {ko
+              ? "네 항목의 파일 기록입니다. 실제 적용값과 다를 수 있습니다."
+              : "Four values as saved. Effective settings may differ."}
+          </p>
+          <table
+            className="recorded-roles select-text"
+            aria-label={ko ? "저장된 설정 기록" : "Saved settings records"}
+          >
+            <colgroup>
+              <col className="w-2/5" />
+              <col span={2} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">{ko ? "항목" : "Setting"}</th>
+                <th scope="col">{ko ? "전역 config.yml 기록" : "Global config.yml record"}</th>
+                <th scope="col">{ko ? "프로젝트 config.yml 기록" : "Project config.yml record"}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fields.map((row) => (
+                <tr key={row.id}>
+                  <th scope="row">{ko ? row.ko : row.label}</th>
+                  <td>{valueLabel(records.global[row.id], ko)}</td>
+                  <td>{valueLabel(records.project[row.id], ko)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
   )
 }

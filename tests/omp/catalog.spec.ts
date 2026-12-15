@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { readFile, unlink, writeFile } from "node:fs/promises"
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { answer, prompt } from "../e2e/consent"
 import { button, chooseFolder, connect } from "./actions"
@@ -330,4 +330,75 @@ test("R11-AC6 선택한 OMP의 한영 메뉴·고정 선택지를 실제 값과 
   await page.keyboard.press("Escape")
   await expect(dialog).toHaveCount(0)
   expect(await readFile(config)).toEqual(original)
+})
+
+test("R11-AC7 실제 설치본과 연결한 뒤 요청한 두 파일의 기록만 읽고 기존 원문과 구별한다", async ({
+  launch,
+  agent,
+  workspace,
+  ompEnv,
+}, info) => {
+  test.setTimeout(100000)
+  const globalFile = join(agent, "config.yml")
+  const projectFile = join(workspace, ".omp", "config.yml")
+  const globalText =
+    "mcp:\n  shared: false\nmodel:\n  default: vllm/alpha\ncolorBlindMode: false\nsymbolPreset: ascii\ntui:\n  scrollbar: true\n"
+  await writeFile(globalFile, globalText)
+  const app = await launch("ko", ompEnv, 1.5)
+  const page = await connect(app, workspace)
+  await button(page, "설정").click()
+  await button(page, "OMP 설정").click()
+  const panel = page.getByRole("dialog")
+  const inspect = button(page, "저장된 값 확인")
+  await expect(inspect).toBeVisible({ timeout: 5000 })
+  const table = panel.getByRole("table", { name: "저장된 설정 기록" })
+  await expect(table).toHaveCount(0)
+  await inspect.click()
+  await expect(table.getByRole("row", { name: /아이콘 및 기호 프리셋/ })).toContainText(
+    "ASCII파일 없음",
+  )
+  await expect(table.getByRole("row", { name: /색각 이상/ })).toContainText("끔파일 없음")
+  await panel.screenshot({ path: info.outputPath("recorded-global-ko.png") })
+  await mkdir(join(workspace, ".omp"), { recursive: true })
+  const projectText = "symbolPreset: nerd\ntui:\n  scrollbar: True\n"
+  await writeFile(projectFile, projectText, { flag: "wx" })
+  await panel.getByRole("button", { name: "다시 확인", exact: true }).click()
+  await expect(table.getByRole("row", { name: /아이콘 및 기호 프리셋/ })).toContainText(
+    "ASCIINerd Font",
+  )
+  await expect(table.getByRole("row", { name: /스크롤 막대/ })).toContainText("켬확인 필요")
+  await expect(table).not.toContainText(/vllm|alpha|True/)
+  await panel.screenshot({ path: info.outputPath("recorded-both-ko.png") })
+  await button(page, "기록 숨기기").click()
+  await expect(inspect).toBeFocused()
+  await expect(table).toHaveCount(0)
+  await button(page, "일반").click()
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  const main = await app.browserWindow(page)
+  await main.evaluate((w) => w.setSize(640, 440))
+  await main.dispose()
+  await button(page, "OMP settings").click()
+  await button(page, "Check saved values").press("Enter")
+  const records = panel.getByRole("table", { name: "Saved settings records" })
+  await expect(records.getByRole("row", { name: /Fullscreen Scrollbar/ })).toContainText(
+    "OnCheck value",
+  )
+  await expect(
+    records.getByRole("columnheader", { name: "Project config.yml record" }),
+  ).toBeInViewport()
+  expect(await records.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await panel.screenshot({ path: info.outputPath("recorded-small-en.png") })
+  const last = records.getByRole("row", { name: /Symbol Preset/ })
+  await last.scrollIntoViewIfNeeded()
+  await expect(last).toBeInViewport()
+  await panel.screenshot({ path: info.outputPath("recorded-small-bottom.png") })
+  expect(await readFile(globalFile, "utf8")).toBe(globalText)
+  expect(await readFile(projectFile, "utf8")).toBe(projectText)
+  await writeFile(projectFile, "tui: [")
+  await panel.getByRole("button", { name: "Check again", exact: true }).click()
+  await expect(records).toHaveCount(0)
+  await expect(panel.getByRole("alert")).toContainText("Check")
+  await panel.screenshot({ path: info.outputPath("recorded-failed-en.png") })
+  expect(await readFile(projectFile, "utf8")).toBe("tui: [")
 })
