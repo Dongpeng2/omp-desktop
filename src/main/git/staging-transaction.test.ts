@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
@@ -24,7 +24,7 @@ import { afterAll, beforeAll, expect, test } from "vitest"
 import { openDatabase, validate } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
-import { directory, file, read, stamp } from "../protection/git-index"
+import { directory, file, location, read, stamp } from "../protection/git-index"
 import { objectHelper } from "../protection/object-helper.fixture"
 import { Objects, safeFile } from "../protection/objects"
 import { candidate } from "./candidate"
@@ -400,6 +400,160 @@ test.each(["delete", "added"] as const)(
   },
 )
 
+// 합성 보관본의 읽기 대조만 한다. 원래 loose 객체의 정체나 보존 기간은 입증하지 않는다.
+async function observePack(
+  root: string,
+  row: ReturnType<typeof stagingRecord>,
+  desired: Buffer,
+  afterCopy?: () => void,
+) {
+  const limit = 1024 * 1024
+  const unknown = { status: "unverified" as const }
+  const { oid, format, backup } = row
+  const { OMP_TEST_GIT: exe, RUNNER_TEMP: temp } = process.env
+  if (
+    !temp ||
+    exe !== join(temp, "MinGit-2.55.0.3", "mingw64", "bin", "git.exe") ||
+    exe !== directGit ||
+    dirname(root) !== base ||
+    !/^root-[a-zA-Z0-9]{6}$/.test(basename(root))
+  )
+    throw Error("격리 시험 전용")
+  const workspace = inspectRoot(root)
+  const pack = join(root, ".git", "objects", "pack")
+  function select() {
+    const current = location(workspace, workspace, { left: 64 })
+    if (
+      current.adminIdentity !== row.admin ||
+      current.database !== row.objects ||
+      !current.noRefs ||
+      lstatSync(join(current.common, "packed-refs"), { throwIfNoEntry: false }) ||
+      lstatSync(object(root, oid), { throwIfNoEntry: false })
+    )
+      throw new DesktopError("unsupported")
+    const folder = directory(pack)
+    const names = readdirSync(pack).sort()
+    const stem = names[0]?.match(/^pack-([0-9a-f]+)\.idx$/)?.[1]
+    if (
+      !stem ||
+      stem.length !== oid.length ||
+      names[1] !== `pack-${stem}.pack` ||
+      names.length > 3 ||
+      (names.length === 3 && names[2] !== `pack-${stem}.rev`)
+    )
+      throw new DesktopError("unsupported")
+    const files = names.slice(0, 2).map((name) => {
+      const path = join(pack, name)
+      const stat = file(path)
+      if (stat.size > limit + 65536) throw new DesktopError("unsupported")
+      const bytes = read(path, stat)
+      return { name, bytes, stamp: stamp(stat), digest: hash("sha256", bytes) }
+    })
+    return { current, folder, files }
+  }
+  try {
+    const before = select()
+    const copy = repository(format)
+    const folder = join(copy.admin, "objects", "pack")
+    mkdirSync(folder)
+    for (const { name, bytes } of before.files)
+      writeFileSync(join(folder, name), bytes, { flag: "wx" })
+    afterCopy?.()
+    const command = git(copy.root)
+    command.options.maxBuffer = limit
+    const size = await run(command, ["cat-file", "-s", oid])
+    if (backup.length > limit || size.toString() !== `${backup.length}\n`) return unknown
+    const bytes = await run(command, ["cat-file", "blob", oid])
+    if (
+      bytes.length !== backup.length ||
+      !bytes.equals(desired) ||
+      hash("sha256", bytes) !== backup.sha256 ||
+      createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== oid ||
+      !isDeepStrictEqual(before, select())
+    )
+      return unknown
+    return { ...unknown, observed: true }
+  } catch (error) {
+    if (error instanceof DesktopError || (error as NodeJS.ErrnoException).code === "ENOENT")
+      return unknown
+    throw error
+  }
+}
+
+test.skipIf(!process.env.OMP_TEST_GIT)(
+  "I0 묶음으로 옮긴 원문은 사본에서만 대조하고 게시를 확정하지 않는다",
+  { timeout: 30000 },
+  async () => {
+    const { plan, root, admin, userData, expected, environment, target } =
+      await workspacePlan("modify")
+    const row = stagingRecord(
+      plan,
+      directory(join(admin, "objects")),
+      snapshot(join(admin, "config")),
+      hash("sha256", expected),
+    )
+    const { publish } = await prepareStaging(plan, environment)
+    await publish()
+    await run(git(root), ["repack", "-adqn"])
+    expect(lstatSync(target, { throwIfNoEntry: false })).toBeUndefined()
+    const before = evidence(root, userData)
+    await expect(observePack(root, row, expected)).resolves.toEqual({
+      status: "unverified",
+      observed: true,
+    })
+    expect(evidence(root, userData)).toStrictEqual(before)
+    const check = async () => {
+      const prior = evidence(root, userData)
+      await expect(observePack(root, row, expected)).resolves.toEqual({ status: "unverified" })
+      expect(evidence(root, userData)).toStrictEqual(prior)
+    }
+    const folder = join(admin, "objects", "pack")
+    const name = readdirSync(folder).find((entry) => entry.endsWith(".pack"))
+    if (!name) throw Error("missing pack")
+    const packed = join(folder, name)
+    const raw = readFileSync(packed)
+    for (const alternate of [
+      target,
+      join(folder, `pack-${"a".repeat(40)}.pack`),
+      join(admin, "refs", "replace", row.oid),
+      join(admin, "objects", "info", "alternates"),
+      join(admin, "objects", "info", "http-alternates"),
+    ]) {
+      mkdirSync(dirname(alternate), { recursive: true })
+      writeFileSync(alternate, "fixture", { flag: "wx" })
+      await check()
+      rmSync(alternate)
+    }
+    const saved = join(base, "fixture.pack")
+    renameSync(packed, saved)
+    for (const altered of [Buffer.alloc(1024 * 1024 + 65537), raw.subarray(0, raw.length >> 1)]) {
+      writeFileSync(packed, altered, { flag: "wx" })
+      await check()
+      rmSync(packed)
+    }
+    renameSync(saved, packed)
+    for (const replace of [false, true]) {
+      let expectedDisk: ReturnType<typeof evidence> | undefined
+      const result = await observePack(root, row, expected, () => {
+        renameSync(packed, join(userData, "holding"))
+        if (replace) writeFileSync(packed, raw, { flag: "wx" })
+        expectedDisk = evidence(root, userData)
+      })
+      expect(result).toEqual({ status: "unverified" })
+      expect(evidence(root, userData)).toStrictEqual(expectedDisk)
+      if (replace) rmSync(packed)
+      renameSync(join(userData, "holding"), packed)
+    }
+    const final = evidence(root, userData)
+    await expect(
+      observePack(root, { ...row, backup: { ...row.backup, sha256: "a".repeat(64) } }, expected),
+    ).resolves.toEqual({ status: "unverified" })
+    await expect(
+      observePack(root, { ...row, backup: { ...row.backup, length: 1024 * 1024 + 1 } }, expected),
+    ).resolves.toEqual({ status: "unverified" })
+    expect(evidence(root, userData)).toStrictEqual(final)
+  },
+)
 test("H-3 같은 작업 위치에서 중첩 경로를 게시하고 재개봉해 독립적으로 대조한다", {
   timeout: 45_000,
 }, async () => {
