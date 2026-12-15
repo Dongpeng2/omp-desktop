@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { app, type BrowserWindow } from "electron"
 import { recordedRolesApi } from "../shared/catalog"
+import { changesApi, type GitLink } from "../shared/changes"
 import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { type NoticeDisplay, notificationApi } from "../shared/notifications"
@@ -746,6 +747,18 @@ export class Sessions {
       checkSelection()
       return roles
     })
+    const changes = new Review()
+    const gitSource = (ctx: OwnerContext) =>
+      source(ctx, () => this.projects.require(ctx.projectId).revision)
+    handle(changesApi.list, ({ link }) =>
+      this.gitReview(link, async (ctx) => {
+        if (!ctx.repository) return { local: true as const }
+        return changes.list(gitSource(ctx), link)
+      }),
+    )
+    handle(changesApi.diff, (input) =>
+      this.gitReview(input.link, (ctx) => changes.diff(gitSource(ctx), input)),
+    )
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
       const value = await live(owner.rpc, owner.original, current)

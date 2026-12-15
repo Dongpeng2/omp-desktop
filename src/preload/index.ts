@@ -1,6 +1,7 @@
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
 import { catalogApi, recordedRolesApi } from "../shared/catalog"
+import { changesApi } from "../shared/changes"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { appApi, type Operation, quitBlocked } from "../shared/ipc"
