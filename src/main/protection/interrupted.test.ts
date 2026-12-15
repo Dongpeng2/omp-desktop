@@ -22,7 +22,7 @@ import { inspectRoot } from "../paths"
 import { captureIndex } from "./git-index"
 import { acknowledge, inspectInterruption, reattach } from "./interrupted"
 import { mutate, type Phase } from "./mutation"
-import { objectHelper as helper } from "./object-helper.fixture"
+import { objectHelper as helper, testMutation } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { type Context, readRef, saveRef } from "./records"
 import { checkpoint, finishCheckpoint } from "./snapshot"
@@ -345,18 +345,25 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       expect(readFileSync(path)).toEqual(Buffer.alloc(0))
     })
 
-    test("부분 복원의 게시 대상과 미시도 대상을 각각 확인해야 복원이 종결된다", async () => {
-      const { ctx, id, path, other, remaining, restoreId } = await interrupt("published", "restore")
-      const status =
-        ctx.db.prepare(`SELECT r.state AS batch,i.state AS item FROM restores r JOIN restoreItems i ON i.restoreId=r.id
+    testMutation(
+      "부분 복원의 게시 대상과 미시도 대상을 각각 확인해야 복원이 종결된다",
+      10_000,
+      async () => {
+        const { ctx, id, path, other, remaining, restoreId } = await interrupt(
+          "published",
+          "restore",
+        )
+        const status =
+          ctx.db.prepare(`SELECT r.state AS batch,i.state AS item FROM restores r JOIN restoreItems i ON i.restoreId=r.id
       WHERE r.id=? AND i.relativePath=?`)
-      await acknowledge(ctx, await inspectInterruption(ctx, id))
-      expect(status.get(restoreId, relativePath)).toEqual({ batch: "pending", item: "applied" })
-      expect(readFileSync(path)).toEqual(changed)
-      await acknowledge(ctx, await inspectInterruption(ctx, other))
-      expect(status.get(restoreId, remaining)).toEqual({ batch: "completed", item: "cancelled" })
-      expect(existsSync(join(ctx.root.displayPath, remaining))).toBe(false)
-    })
+        await acknowledge(ctx, await inspectInterruption(ctx, id))
+        expect(status.get(restoreId, relativePath)).toEqual({ batch: "pending", item: "applied" })
+        expect(readFileSync(path)).toEqual(changed)
+        await acknowledge(ctx, await inspectInterruption(ctx, other))
+        expect(status.get(restoreId, remaining)).toEqual({ batch: "completed", item: "cancelled" })
+        expect(existsSync(join(ctx.root.displayPath, remaining))).toBe(false)
+      },
+    )
 
     test("확인 중 보존된 복원 근거가 바뀌면 분리 원본을 정리하지 않는다", async () => {
       const { ctx, id, held, path } = await interrupt("published", "restore")
@@ -468,56 +475,68 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       expect(readFileSync(`${path}.published`)).toEqual(changed)
     })
 
-    test("원본 CAS 손상과 권한 철회 모두 게시 대상과 분리본을 유지한다", async () => {
-      const { ctx, id, path, held } = await interrupt("published")
-      const prior = await inspectInterruption(ctx, id)
-      const revoked = {
-        ...ctx,
-        assertAccess() {
-          throw new DesktopError("denied")
-        },
-      }
-      await expect(acknowledge(revoked, prior)).rejects.toThrow("denied")
-      const fresh = await inspectInterruption(ctx, id)
-      if (!fresh.before.exists) throw new Error("missing fixture")
-      writeFileSync(join(ctx.objects.directory, fresh.before.sha256), "damaged")
-      await expect(acknowledge(ctx, fresh)).rejects.toThrow("conflict")
-      expect(readFileSync(path)).toEqual(changed)
-      expect(readFileSync(held)).toEqual(original)
-    })
-
-    test("분리본이 읽기 전용으로 바뀌면 원래 ID와 내용만으로 정리 대상으로 인정하지 않는다", async () => {
-      const { ctx, id, path, held } = await interrupt("published")
-      chmodSync(held, 0o444)
-      try {
-        const observation = await inspectInterruption(ctx, id)
-        expect(observation).toMatchObject({ state: "conflict", held: "unknown" })
-        await expect(acknowledge(ctx, observation)).rejects.toThrow("conflict")
+    testMutation(
+      "원본 CAS 손상과 권한 철회 모두 게시 대상과 분리본을 유지한다",
+      10_000,
+      async () => {
+        const { ctx, id, path, held } = await interrupt("published")
+        const prior = await inspectInterruption(ctx, id)
+        const revoked = {
+          ...ctx,
+          assertAccess() {
+            throw new DesktopError("denied")
+          },
+        }
+        await expect(acknowledge(revoked, prior)).rejects.toThrow("denied")
+        const fresh = await inspectInterruption(ctx, id)
+        if (!fresh.before.exists) throw new Error("missing fixture")
+        writeFileSync(join(ctx.objects.directory, fresh.before.sha256), "damaged")
+        await expect(acknowledge(ctx, fresh)).rejects.toThrow("conflict")
         expect(readFileSync(path)).toEqual(changed)
         expect(readFileSync(held)).toEqual(original)
-      } finally {
-        chmodSync(held, 0o666)
-      }
-    })
+      },
+    )
 
-    test("정리 도우미가 분리본을 잠근 뒤 대상이 다시 편집되면 삭제 허가를 내지 않는다", async () => {
-      const { ctx, id, path, held } = await interrupt("published")
-      const observation = await inspectInterruption(ctx, id)
-      let intervened = false
-      ctx.assertAccess = () => {
-        if (intervened) return
+    testMutation(
+      "분리본이 읽기 전용으로 바뀌면 원래 ID와 내용만으로 정리 대상으로 인정하지 않는다",
+      10_000,
+      async () => {
+        const { ctx, id, path, held } = await interrupt("published")
+        chmodSync(held, 0o444)
         try {
-          readFileSync(held)
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EBUSY") throw error
-          writeFileSync(path, "새 편집")
-          intervened = true
+          const observation = await inspectInterruption(ctx, id)
+          expect(observation).toMatchObject({ state: "conflict", held: "unknown" })
+          await expect(acknowledge(ctx, observation)).rejects.toThrow("conflict")
+          expect(readFileSync(path)).toEqual(changed)
+          expect(readFileSync(held)).toEqual(original)
+        } finally {
+          chmodSync(held, 0o666)
         }
-      }
-      await expect(acknowledge(ctx, observation)).rejects.toBeInstanceOf(DesktopError)
-      expect(readFileSync(path, "utf8")).toBe("새 편집")
-      expect(readFileSync(held)).toEqual(original)
-    })
+      },
+    )
+
+    testMutation(
+      "정리 도우미가 분리본을 잠근 뒤 대상이 다시 편집되면 삭제 허가를 내지 않는다",
+      10_000,
+      async () => {
+        const { ctx, id, path, held } = await interrupt("published")
+        const observation = await inspectInterruption(ctx, id)
+        let intervened = false
+        ctx.assertAccess = () => {
+          if (intervened) return
+          try {
+            readFileSync(held)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EBUSY") throw error
+            writeFileSync(path, "새 편집")
+            intervened = true
+          }
+        }
+        await expect(acknowledge(ctx, observation)).rejects.toBeInstanceOf(DesktopError)
+        expect(readFileSync(path, "utf8")).toBe("새 편집")
+        expect(readFileSync(held)).toEqual(original)
+      },
+    )
 
     test("다시 열린 세션에서 원래 실행 세대와 일치하는 AI 쓰기만 확인한다", async () => {
       const { ctx, id, path, stage } = await interrupt("prepared", "ai")

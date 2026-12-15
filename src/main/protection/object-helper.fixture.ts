@@ -3,8 +3,19 @@ import { mkdtempSync, realpathSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, beforeAll } from "vitest"
+import { afterAll, beforeAll, onTestFinished, test } from "vitest"
 import type { Helper } from "./mutation"
+
+// setup이 첫 await 전에 DB 정리를 등록한다. 역순 정리에서 진행 중인 작업부터 기다린다.
+export function testMutation(name: string, timeout: number, run: () => Promise<void>) {
+  test(name, { timeout }, () => {
+    const work = run()
+    onTestFinished(async () => {
+      await Promise.allSettled([work])
+    })
+    return work
+  })
+}
 
 let base: string
 export let objectHelper: Helper
