@@ -72,7 +72,7 @@ Windows 11 x64, OMP 19.6.0, 임시 홈·세션·데몬과 루프백 제공자를
 
 ## 기존 OpenAI 구독으로 보내기 전의 대조
 
-[AT11 기존 인증](../testing/acceptance-tests.md)의 실계정 전송은 보류한다. 별도의 로그인이나 설정 변경을 뜻하지 않는다. 아래는 [19.6.0 태그](https://github.com/can1357/oh-my-pi/tree/f8e5b80af1229795be26731e0904864a0090f3de)과 [19.6.1 태그](https://github.com/can1357/oh-my-pi/tree/5ab17fa19e9128932c8cf8a923704e82870fd913)을 읽은 결과다. 공식 태그와 서명 실행본의 판별 지문은 [연결 기준](../../src/main/runtime.ts)과 일치한다. 이 사실만으로 해당 커밋에서 빌드했다거나 실행본의 통신 방식이 같다고 단정할 수 없다.
+[AT11 기존 인증](../testing/acceptance-tests.md)의 실계정 전송은 보류한다. 별도의 로그인이나 설정 변경을 뜻하지 않는다. 아래는 [19.6.0 태그](https://github.com/can1357/oh-my-pi/tree/f8e5b80af1229795be26731e0904864a0090f3de)와 [19.6.1 태그](https://github.com/can1357/oh-my-pi/tree/5ab17fa19e9128932c8cf8a923704e82870fd913)를 읽은 결과다. 공식 태그와 서명 실행본의 판별 지문은 [연결 기준](../../src/main/runtime.ts)과 일치한다. 이 사실만으로 해당 커밋에서 빌드했다거나 실행본의 통신 방식이 같다고 단정할 수 없다.
 
 | OMP | 공개 태그의 커밋 | Windows 서명 실행본 SHA-256 |
 |---|---|---|
