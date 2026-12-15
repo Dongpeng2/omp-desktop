@@ -15,8 +15,9 @@ const model = z.strictObject({
   id: label,
   name: label,
   reasoning: z.boolean(),
-  contextWindow: z.int().positive().optional(),
-  maxTokens: z.int().positive().optional(),
+  input: z.array(z.enum(["text", "image", "audio"])).optional(),
+  contextWindow: z.int().positive().nullish(),
+  maxTokens: z.int().positive().nullish(),
 })
 export type Model = z.infer<typeof model>
 export const catalogSchema = z.strictObject({

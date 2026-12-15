@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, expect, test, vi } from "vitest"
 import { Catalog } from "./Catalog"
@@ -186,12 +186,74 @@ test("R11-AC1 이름과 출처가 같아도 로그인 항목을 합치거나 방
   expect(screen.getByRole("alert").textContent).toMatch(/timed out/i)
   expect(screen.queryByText(label, { exact: false })).toBeNull()
 })
+test("R11-AC4 직접 연 모델의 입력 형식·미보고 한도·정확히 일치한 역할만 확인한다", async () => {
+  const key = {
+    projectId: crypto.randomUUID(),
+    workspaceId: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(),
+    generation: crypto.randomUUID(),
+  }
+  const first = { provider: "studio", id: "large" }
+  const other = { provider: "elsewhere", id: "large" }
+  const catalog = vi.fn().mockResolvedValue({
+    ok: true,
+    data: {
+      providers: [],
+      models: [
+        { ...first, name: "Large", reasoning: false, input: ["text", "image", "audio"] },
+        { ...other, name: "Large", reasoning: true },
+      ],
+    },
+  })
+  const unknown = {
+    default: "unset",
+    smol: "unset",
+    slow: "unset",
+    plan: "unset",
+    advisor: "unset",
+  }
+  const recordedRoles = vi.fn().mockResolvedValue({
+    ok: true,
+    data: {
+      global: { ...unknown, default: first, slow: other, plan: "unknown" },
+      project: { ...unknown, smol: first, advisor: "unavailable" },
+    },
+  })
+  vi.stubGlobal("desktop", { runtime: { catalog, recordedRoles } })
+  const user = userEvent.setup()
+  const view = render(<Catalog ko session={key} />)
+  await user.click(button("목록 조회"))
+  expect(screen.queryByText(/입력:|컨텍스트 미보고/)).toBeNull()
+  await user.click(screen.getByText("studio/large"))
+  const entry = screen.getByText("studio/large").closest("li")
+  await screen.findByText("입력: 텍스트, 이미지, 오디오")
+  expect(entry?.textContent).toContain("컨텍스트 미보고")
+  expect(entry?.textContent).toContain("최대 출력 미보고")
+  expect(entry?.textContent).toContain("역할 미조회")
+  expect(recordedRoles).not.toHaveBeenCalled()
+  await user.click(button("역할 설정 확인"))
+  expect(entry?.textContent).toContain("전역: Default · 확인 불가: Plan")
+  expect(entry?.textContent).toContain("프로젝트: Smol · 확인 불가: Advisor")
+  expect(entry?.textContent).not.toMatch(/Slow|elsewhere/)
+  await user.click(button("새로고침"))
+  expect(screen.queryByText(/입력:|컨텍스트 미보고/)).toBeNull()
+  const otherList = screen.getByRole("list", { name: "elsewhere 모델 후보" })
+  await user.click(within(otherList).getByText("elsewhere/large"))
+  await within(otherList).findByText("입력: 미보고")
+  expect(otherList.textContent).toContain("전역: Slow · 확인 불가: Plan")
+  view.rerender(<Catalog ko session={{ ...key, generation: crypto.randomUUID() }} />)
+  expect(screen.queryByText("elsewhere/large")).toBeNull()
+  expect(screen.queryByText(/전역: Slow/)).toBeNull()
+})
+
 test("R11-AC1 로그인 노출과 출처 보고, 로그인 목록에 없는 모델 후보를 독립적으로 표시한다", async () => {
   const { user, catalog } = setup()
   catalog.mockResolvedValueOnce({ ok: true, data: profiles })
   await user.click(button("목록 조회"))
   expect(screen.getByText(/인증 유효성이나 연결은 검사하지 않습니다/)).toBeTruthy()
   expect(screen.getAllByText(/이 버전의 OMP는 인증 방식을 보고하지 않습니다/)).toHaveLength(1)
+  await user.click(screen.getByText("one/alpha"))
+  await screen.findByText("추론 지원")
   const local = screen.getByText("로컬 하나").closest("li")?.textContent
   expect(local).toContain("로그인 제공")
   expect(local).toContain("보고된 인증 출처 없음")
