@@ -1,5 +1,11 @@
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from "electron"
 import type { z } from "zod"
+import {
+  agentDefinitionBodyApi,
+  agentDefinitionsApi,
+  closeAgentDefinitionsApi,
+  compareAgentDefinitionApi,
+} from "../shared/agent-definitions"
 import { catalogApi, recordedRolesApi } from "../shared/catalog"
 import { changesApi } from "../shared/changes"
 import { chatApi, chatUpdate, flushRequest } from "../shared/chat"
@@ -122,6 +128,10 @@ const desktop = {
     install: method(runtimeApi.install),
     catalog: () => call(catalogApi, {}),
     recordedRoles: method(recordedRolesApi),
+    agentDefinitions: method(agentDefinitionsApi),
+    agentDefinitionBody: method(agentDefinitionBodyApi),
+    compareAgentDefinition: method(compareAgentDefinitionApi),
+    closeAgentDefinitions: method(closeAgentDefinitionsApi),
   },
   changes: { list: method(changesApi.list), diff: method(changesApi.diff) },
   checkpoint: {
