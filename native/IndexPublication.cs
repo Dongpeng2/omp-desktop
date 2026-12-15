@@ -24,8 +24,14 @@ static partial class Mutation
     {
         Guid intent;
         long modified, count;
+        bool freshen = request[0] == "O1F";
         bool hold = request[0] == "I1O";
-        Require(request.Length == (hold ? 22 : 14), "invalid");
+        Require(request.Length == (freshen ? 24 : hold ? 22 : 14), "invalid");
+        long previous = 0;
+        if (freshen)
+            Require(request[22] == "REUSED" && long.TryParse(request[23], NumberStyles.None,
+                CultureInfo.InvariantCulture, out previous) && previous > 0 &&
+                previous.ToString(CultureInfo.InvariantCulture) == request[23], "invalid");
         Require(Guid.TryParseExact(request[1], "D", out intent) && request[1] == intent.ToString("D"), "invalid");
         string root = Decode(request[2]), relative = Decode(request[5]);
         string[] chain = request[3].Split(',');
@@ -41,7 +47,7 @@ static partial class Mutation
             count >= 32 && count < 16777216 && count.ToString(CultureInfo.InvariantCulture) == request[13], "invalid");
         Require(root.Length + 17 < 32767, "invalid");
         int size = 0;
-        if (hold)
+        if (hold || freshen)
         {
             Require(Identity(request[14]) && Identity(request[15]) && Identity(request[18]) &&
                 Regex.IsMatch(request[19], hash) && Identity(request[20]) && Regex.IsMatch(request[21], hash), "invalid");
@@ -58,7 +64,12 @@ static partial class Mutation
                 work.Verify(source, work.Leaf, request[7], request[8]);
             };
             verify();
-            if (!hold) git.ReplaceIndex(request, modified, count, verify, null);
+            if (freshen)
+            {
+                using (var fan = new Location(root, request[16].Substring(2), rootId, rootId, null, chain))
+                    git.CheckFreshen(request, modified, verify, gate => fan.FreshenLoose(request, size, previous, gate));
+            }
+            else if (!hold) git.ReplaceIndex(request, modified, count, verify, null);
             else
                 using (var fan = new Location(root, request[16].Substring(2), rootId, rootId, null, chain))
                     fan.HoldLoose(request, size, guard => git.ReplaceIndex(request, modified, count, verify, guard));
@@ -90,6 +101,27 @@ static partial class Mutation
             Absent("config.lock");
             Require(config.Length <= 1048576, "unsupported");
             Verify(config, "config", request[20], request[21]);
+        }
+
+        // An O1F receipt alone never publishes the index or acquires index.lock.
+        public void CheckFreshen(string[] request, long modified, Action verifyWork, Action<Action> freshen)
+        {
+            Require(Descend(".git", ReadDirectory) == request[4], "conflict");
+            using (var old = Pin(Leaf))
+            using (var config = Pin("config"))
+            {
+                Require(old.Length >= 32 && old.Length < 16777216, "unsupported");
+                Action guard = () => {
+                    IdleRepository();
+                    Absent("index.lock");
+                    Verify(old, Leaf, request[9], request[10]);
+                    CheckTime(old, modified);
+                    CheckCleanupPolicy(config, request);
+                    verifyWork();
+                };
+                guard();
+                freshen(guard);
+            }
         }
 
         void AddCleanupRaceLink(FileStream file)

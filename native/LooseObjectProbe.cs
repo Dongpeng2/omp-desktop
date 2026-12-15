@@ -4,13 +4,18 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 static partial class Mutation
 {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern SafeFileHandle ReOpenFile(SafeFileHandle file, uint access, uint share, uint flags);
+
     const int MaxBlob = 1048576;
 
     static void ProbeLooseObject(string[] request)
@@ -188,29 +193,103 @@ static partial class Mutation
                 Require(policy.SequenceEqual(DirectoryPermissions(directories[i])), "denied");
         }
 
+        void LoosePolicy(FileStream file, byte[] policy)
+        {
+            var info = new uint[13];
+            Require(GetFileInformationByHandle(Directory, info), "io");
+            indexing = info[0] & 0x2000;
+            permissions = Permissions(file);
+            Require(ObjectAcl(policy).SequenceEqual(InheritedAcl(permissions).Cast<GenericAce>()) &&
+                new RawSecurityDescriptor(policy, 0).Group == new RawSecurityDescriptor(permissions, 0).Group, "denied");
+        }
+
+        static void LooseBytes(FileStream file, string[] request, int size)
+        {
+            string header = "blob " + request[17] + "\0";
+            byte[] raw = new byte[header.Length + size];
+            CompareLoose(file, raw, null, request[19]);
+            Require(Encoding.ASCII.GetString(raw, 0, header.Length) == header, "conflict");
+            CheckBlobHash(raw, request[16]);
+        }
+
+        void FreshName(SafeFileHandle handle)
+        {
+            // FILE_STANDARD_INFORMATION: even a valid handle can have lost its name.
+            var info = new byte[24];
+            IoStatus io;
+            Require(NtQueryInformationFile(handle, out io, info, info.Length, 5) == 0 &&
+                info[20] == 0 && BitConverter.ToUInt32(info, 16) == 1, "conflict");
+            var id = new ulong[3];
+            var actual = new ulong[3];
+            using (var named = Open(Leaf, 0x100080, 7, 1, 0x40))
+                Require(GetFileInformationByHandleEx(handle, 18, id, 24) &&
+                    GetFileInformationByHandleEx(named, 18, actual, 24) && id.SequenceEqual(actual), "conflict");
+        }
+
+        public void FreshenLoose(string[] request, int size, long previous, Action gate)
+        {
+            const uint share = 5; // READ | DELETE: never postpone a prune until after publishing.
+            var policy = EnterFan(request[4], request[14], request[15], request[16]);
+            CheckFan(policy);
+            using (var file = new FileStream(Open(Leaf, ReadFile & ~0x10000u, share, 1, 0x40), FileAccess.Read))
+            {
+                LoosePolicy(file, policy);
+                var handle = file.SafeFileHandle;
+                var info = new uint[13];
+                Require(GetFileInformationByHandle(handle, info), "io");
+                uint attributes = info[0];
+                // MinGit clears READONLY when it has already selected an old file for cleanup.
+                Require((attributes & 1) != 0, "conflict");
+                Action<long> check = expected => {
+                    gate();
+                    CheckFan(policy);
+                    FreshName(handle);
+                    Require(CheckExistingLoose(file) == request[18], "conflict");
+                    LooseBytes(file, request, size);
+                    CheckTime(file, expected);
+                    Require(GetFileInformationByHandle(handle, info) && info[0] == attributes, "conflict");
+                    FreshName(handle);
+                };
+                check(previous);
+                Require(previous <= DateTime.UtcNow.ToFileTimeUtc() - 2 * TimeSpan.TicksPerDay, "unsupported");
+                Go("PREPARED");
+                using (var timestamp = ReOpenFile(handle, 0x180, share, 0x200000))
+                {
+                    Require(!timestamp.IsInvalid, "conflict");
+                    check(previous);
+                    long now = DateTime.UtcNow.ToFileTimeUtc();
+                    Require(now > previous, "conflict");
+                    Barrier();
+                    FreshName(timestamp);
+                    Require(SetFileTime(timestamp, IntPtr.Zero, IntPtr.Zero, ref now), "denied");
+                    try
+                    {
+                        string fault = Environment.GetEnvironmentVariable("INDEX_PROBE_FAULT");
+                        if (fault == "freshened") Environment.Exit(91);
+                        if (fault == "after-time") Go("TIMESTAMPED");
+                        FreshName(timestamp);
+                        check(now);
+                        Require(now <= DateTime.UtcNow.ToFileTimeUtc(), "conflict");
+                    }
+                    catch (Failure) { throw new Failure("unverified"); }
+                    Send("FRESHENED " + now.ToString(CultureInfo.InvariantCulture));
+                }
+            }
+        }
+
         public void HoldLoose(string[] request, int size, Action<Action> publish)
         {
             var policy = EnterFan(request[4], request[14], request[15], request[16]);
             CheckFan(policy);
             using (var file = Pin(Leaf))
             {
-                // No temporary file in I1O: project the inherited ACL from the pinned fan-out.
-                var info = new uint[13];
-                Require(GetFileInformationByHandle(Directory, info), "io");
-                indexing = info[0] & 0x2000;
-                permissions = Permissions(file);
-                Require(ObjectAcl(policy).SequenceEqual(InheritedAcl(permissions).Cast<GenericAce>()) &&
-                    new RawSecurityDescriptor(policy, 0).Group == new RawSecurityDescriptor(permissions, 0).Group, "denied");
+                LoosePolicy(file, policy);
                 Action guard = () => {
                     CheckFan(policy);
                     Require(CheckExistingLoose(file, true) == request[18], "conflict");
                 };
                 guard();
-                string header = "blob " + request[17] + "\0";
-                byte[] raw = new byte[header.Length + size];
-                CompareLoose(file, raw, null, request[19]);
-                Require(Encoding.ASCII.GetString(raw, 0, header.Length) == header, "conflict");
-                CheckBlobHash(raw, request[16]);
+                LooseBytes(file, request, size);
                 publish(guard);
             }
         }

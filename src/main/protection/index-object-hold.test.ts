@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import {
+  chmodSync,
   copyFileSync,
   linkSync,
   lstatSync,
@@ -17,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { deflateSync } from "node:zlib"
 import { afterAll, beforeAll, expect, test } from "vitest"
@@ -51,12 +52,13 @@ async function exchange(
   data: Buffer,
   prepared?: () => void | Promise<void>,
   helper = probe,
+  fault?: "freshened" | "after-time",
 ) {
   const child = spawn(helper, [], {
     cwd: base,
     windowsHide: true,
     timeout: 15000,
-    env: { SystemRoot: process.env.SystemRoot, TEMP: base, TMP: base },
+    env: { SystemRoot: process.env.SystemRoot, TEMP: base, TMP: base, INDEX_PROBE_FAULT: fault },
   })
   const closed = once(child, "close")
   const result: string[] = []
@@ -73,12 +75,15 @@ async function exchange(
         child.stdin.write("DATA\n")
         child.stdin.write(data)
       }
-      if (line === "PREPARED") {
-        await prepared?.()
+      if (line === "PREPARED" || line === "TIMESTAMPED") {
+        if (fault !== "after-time" || line === "TIMESTAMPED") await prepared?.()
         child.stdin.write("GO\n")
       }
     }
-    expect(await closed).toEqual([result.at(-1) === "DONE" ? 0 : 1, null])
+    expect(await closed).toEqual([
+      fault === "freshened" ? 91 : result.at(-1) === "DONE" ? 0 : 1,
+      null,
+    ])
     expect(error).toBe("")
     return result
   } finally {
@@ -201,6 +206,196 @@ async function fixture(format: "sha1" | "sha256", ageDays?: number) {
   return { command, root, admin, objects, fan, target, object, oid, next, unchanged, published }
 }
 
+function freshen(fields: (string | number)[], object: ReturnType<typeof snapshot>) {
+  return [...fields.with(0, "O1F"), "REUSED", String(object.mtimeNs / 100n + 116444736000000000n)]
+}
+
+test.each(["sha1", "sha256"] as const)(
+  "O1F: %s 동일한 읽기 전용 원문의 수정 시각만 갱신한다",
+  async (format) => {
+    const { command, object, root, oid, target, unchanged } = await fixture(format, 21)
+    const permissions = () =>
+      execFileSync(join(process.env.SystemRoot as string, "System32", "icacls.exe"), [target], {
+        cwd: base,
+        windowsHide: true,
+      })
+    const acl = permissions()
+    const before = Date.now()
+    const result = await exchange(freshen(command, object), Buffer.alloc(0), unchanged)
+    const after = snapshot(target)
+    expect(result).toEqual([
+      "PREPARED",
+      "FRESHENED " + String(after.mtimeNs / 100n + 116444736000000000n),
+      "DONE",
+    ])
+    expect(after).toEqual({ ...object, mtimeNs: after.mtimeNs })
+    expect(after.mtimeNs).toBeGreaterThanOrEqual(BigInt(before - 20) * 1000000n)
+    expect(after.mtimeNs).toBeLessThanOrEqual(BigInt(Date.now() + 20) * 1000000n)
+    expect(permissions()).toEqual(acl)
+    expect(lstatSync(target).mode & 0o777).toBe(0o444)
+    unchanged()
+    expect(prune(root)).not.toContain(oid)
+    expect(snapshot(target)).toEqual(after)
+    unchanged()
+  },
+)
+for (const format of ["sha1", "sha256"] as const) {
+  test.each(["미래 시각", "바뀐 만료 조건", "압축본 교체", "시각 쓰기 거절"] as const)(
+    "O1F: " + format + " %s에서는 원문 시각을 그대로 둔다",
+    async (reason) => {
+      const { command, target, object, admin, unchanged } = await fixture(
+        format,
+        reason === "미래 시각" ? -1 : 21,
+      )
+      const fields = freshen(command, object)
+      if (reason === "바뀐 만료 조건")
+        writeFileSync(join(admin, "config"), "[gc]\npruneExpire = 1.hour.ago\n")
+      if (reason === "압축본 교체") fields[19] = hash("sha256", work)
+      const denied = reason === "시각 쓰기 거절"
+      const acl = (...args: string[]) =>
+        execFileSync(
+          join(process.env.SystemRoot as string, "System32", "icacls.exe"),
+          [target, ...args],
+          { cwd: base, windowsHide: true },
+        )
+      try {
+        const answers = await exchange(fields, Buffer.alloc(0), () => {
+          if (denied) acl("/deny", "*S-1-1-0:(WA)")
+        })
+        expect(answers).toEqual([
+          ...(denied ? ["PREPARED"] : []),
+          reason === "미래 시각" ? "ERROR unsupported" : "ERROR conflict",
+        ])
+        expect(snapshot(target)).toEqual(object)
+        expect(lstatSync(target).mode & 0o777).toBe(0o444)
+        unchanged()
+      } finally {
+        if (denied) acl("/remove:d", "*S-1-1-0")
+      }
+    },
+  )
+  test.each([
+    "gc.pid",
+    "config.lock",
+    "index.lock",
+    "시각",
+    "생성",
+    "속성",
+    "권한",
+    "링크",
+    "추가 스트림",
+    "삭제",
+    "교체",
+    "자동 정리",
+  ] as const)(
+    "O1F: " + format + " 재확인 중 %s 변화에 수정 시각과 인덱스를 적용하지 않는다",
+    async (change) => {
+      const { command, object, target, unchanged, admin, root, oid, next } = await fixture(
+        format,
+        21,
+      )
+      const fields = freshen(command, object)
+      const other = target + ".other"
+      if (change === "시각") fields[23] = String(BigInt(fields[23] as string) + 1n)
+      if (change === "생성") fields[22] = "CREATED"
+      if (change === "추가 스트림") {
+        chmodSync(target, 0o600)
+        writeFileSync(target + ":memo", "held")
+        chmodSync(target, 0o444)
+      }
+      let observed = false
+      const before = snapshot(target)
+      const status = await exchange(fields, Buffer.alloc(0), () => {
+        observed = true
+        if (change === "gc.pid" || change === "config.lock" || change === "index.lock")
+          writeFileSync(join(admin, change), "other")
+        if (change === "속성") chmodSync(target, 0o600)
+        if (change === "권한")
+          execFileSync(
+            join(process.env.SystemRoot as string, "System32", "icacls.exe"),
+            [target, "/inheritance:d"],
+            { cwd: base, windowsHide: true },
+          )
+        if (change === "링크") linkSync(target, other)
+        if (change === "삭제") unlinkSync(target)
+        if (change === "교체") {
+          renameSync(target, other)
+          copyFileSync(other, target)
+        }
+        if (change === "자동 정리") expect(prune(root)).toContain(oid)
+      })
+      const beforePrepare = change === "시각" || change === "생성" || change === "추가 스트림"
+      expect(observed).toBe(!beforePrepare)
+      const error =
+        change === "생성"
+          ? "invalid"
+          : ["권한", "추가 스트림"].includes(change)
+            ? "unsupported"
+            : "conflict"
+      expect(status).toEqual([...(observed ? ["PREPARED"] : []), "ERROR " + error])
+      if (change === "index.lock") {
+        expect(readFileSync(join(admin, change), "utf8")).toBe("other")
+        unlinkSync(join(admin, change))
+      }
+      unchanged()
+      if (change === "삭제" || change === "자동 정리") {
+        expect(readdirSync(dirname(target))).not.toContain(basename(target))
+        expect(await exchange(command, next)).toEqual(["ERROR conflict"])
+        unchanged()
+      } else if (change === "교체") {
+        expect(snapshot(other)).toEqual(object)
+        expect(snapshot(target).id).not.toBe(object.id)
+      } else {
+        expect(snapshot(target)).toEqual({ ...before, nlink: change === "링크" ? 2n : 1n })
+        if (change === "추가 스트림") expect(readFileSync(target + ":memo", "utf8")).toBe("held")
+      }
+    },
+  )
+  test(
+    "O1F: " +
+      format +
+      " 갱신 뒤 이름이 바뀐 경우 확인되지 않은 시각을 남기고 원본을 다시 쓰지 않는다",
+    async () => {
+      const { command, object, target, unchanged } = await fixture(format, 21)
+      const other = target + ".moved"
+      const result = await exchange(
+        freshen(command, object),
+        Buffer.alloc(0),
+        () => renameSync(target, other),
+        probe,
+        "after-time",
+      )
+      expect(result).toEqual(["PREPARED", "TIMESTAMPED", "ERROR unverified"])
+      expect(readdirSync(dirname(target))).not.toContain(basename(target))
+      const saved = snapshot(other)
+      expect(saved.mtimeNs).toBeGreaterThan(object.mtimeNs)
+      expect(saved).toEqual({ ...object, mtimeNs: saved.mtimeNs })
+      unchanged()
+    },
+  )
+  test(
+    "O1F: " + format + " 수정 직후에도 중단한 갱신을 게시로 해석하거나 되돌리지 않는다",
+    async () => {
+      const { command, object, unchanged, target } = await fixture(format, 21)
+      const fields = freshen(command, object)
+      const intent = join(base, String(fields[1]) + ".intent")
+      writeFileSync(intent, JSON.stringify(fields), { flush: true, flag: "wx" })
+      expect(await exchange(fields, Buffer.alloc(0), unchanged, probe, "freshened")).toEqual([
+        "PREPARED",
+      ])
+      const after = snapshot(target)
+      expect(after.mtimeNs).toBeGreaterThan(object.mtimeNs)
+      expect(after).toEqual({ ...object, mtimeNs: after.mtimeNs })
+      expect(lstatSync(target).mode & 0o777).toBe(0o444)
+      expect(JSON.parse(readFileSync(intent, "utf8"))).toEqual(fields)
+      unchanged()
+      expect(await exchange(fields, Buffer.alloc(0))).toEqual(["ERROR conflict"])
+      expect(snapshot(target)).toEqual(after)
+      unchanged()
+    },
+  )
+}
+
 test("I1O 탐침: 잠금 중 객체 쓰기·삭제·이름 교환을 막고 게시 확인 뒤 해제한다", async () => {
   const { command, admin, objects, fan, target, object, next, published } = await fixture("sha256")
   const result = await exchange(command, next, () => {
@@ -284,7 +479,7 @@ test("I1O 탐침: 필드 경계와 제품 도우미의 거절을 구별한다", 
   ]
   for (const fields of [...forms, command.with(0, "I1")])
     expect(await exchange(fields, next)).toEqual(["ERROR invalid"])
-  for (const fields of [...forms, command])
+  for (const fields of [...forms, command, freshen(command, object)])
     expect(await exchange(fields, next, undefined, product)).toEqual(["ERROR invalid"])
   unchanged()
   expect(snapshot(target)).toEqual(object)
