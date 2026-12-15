@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
-import type { RecordedSettings, SettingVersion } from "../shared/runtime-api"
+import {
+  type RecordedSettings,
+  type SettingRecord,
+  type SettingVersion,
+  singleRecord,
+} from "../shared/runtime-api"
+import { recordDefinition } from "../shared/setting-record"
 import { findSettings } from "../shared/settings-catalog"
 import { type SettingDefinition, settings } from "../shared/settings-definitions"
 
@@ -101,6 +107,22 @@ function Menu({ ko, version, candidateId, target }: Selected & { version: Settin
     else regular.push(row)
   }
   const count = regular.length + conditional.length
+  const inspect = target && {
+    candidateId,
+    target,
+    version,
+    context: JSON.stringify([
+      candidateId,
+      version,
+      target.projectId,
+      target.workspaceId,
+      tab,
+      query,
+    ]),
+  }
+  const renderRow = (row: SettingDefinition) => (
+    <MenuRow key={row.id} row={row} ko={ko} inspect={inspect} />
+  )
   return (
     <div className="min-w-0 wrap-anywhere break-keep">
       <p className="hint">
@@ -154,31 +176,31 @@ function Menu({ ko, version, candidateId, target }: Selected & { version: Settin
         </p>
       </div>
       {!!regular.length && (
-        <ul className="divide-y divide-(--line) select-text">
-          {regular.map((row) => (
-            <MenuRow key={row.id} row={row} ko={ko} />
-          ))}
-        </ul>
+        <ul className="divide-y divide-(--line) select-text">{regular.map(renderRow)}</ul>
       )}
       {!!conditional.length && (
         <section className="mt-3">
           <h2>{ko ? "조건에 따라 표시되는 항목" : "Conditional settings"}</h2>
-          <ul className="divide-y divide-(--line) select-text">
-            {conditional.map((row) => (
-              <MenuRow key={row.id} row={row} ko={ko} />
-            ))}
-          </ul>
+          <ul className="divide-y divide-(--line) select-text">{conditional.map(renderRow)}</ul>
         </section>
       )}
     </div>
   )
 }
 
-function MenuRow({ ko, row }: { ko: boolean; row: SettingDefinition }) {
+function MenuRow({
+  ko,
+  row,
+  inspect,
+}: {
+  ko: boolean
+  row: SettingDefinition
+  inspect?: Inspection
+}) {
   const [open, setOpen] = useState(false)
   return (
     <li>
-      <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <details name="omp-setting" onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary className="cursor-pointer scroll-mt-24 py-2 rounded-(--row-radius) hover:bg-(--side) marker:text-(--muted)">
           <span className="inline-flex w-[calc(100%-1.5rem)] flex-wrap justify-between items-baseline align-top gap-x-3">
             <span>{ko ? row.ko : row.label}</span>
@@ -215,6 +237,9 @@ function MenuRow({ ko, row }: { ko: boolean; row: SettingDefinition }) {
                   {row.choices.map(([, label]) => label).join(" · ")}
                 </p>
               )
+            )}
+            {inspect && recordDefinition(row.id, inspect.version) && (
+              <SingleRecord key={inspect.context} row={row} ko={ko} inspect={inspect} />
             )}
           </div>
         )}
@@ -256,6 +281,110 @@ function valueLabel(value: FileRecords[keyof FileRecords], ko: boolean) {
     case "unicode":
       return "Unicode"
   }
+}
+
+type Inspection = {
+  candidateId: string
+  target: NonNullable<Props["target"]>
+  version: SettingVersion
+  context: string
+}
+
+function SingleRecord({
+  row,
+  ko,
+  inspect,
+}: {
+  row: SettingDefinition
+  ko: boolean
+  inspect: Inspection
+}) {
+  const [record, setRecord] = useState<SettingRecord | "pending" | "failed">()
+  const section = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const view = section.current
+    if (record && record !== "pending" && view?.contains(document.activeElement))
+      view.scrollIntoView?.({ block: "nearest" })
+  }, [record])
+  const { candidateId, target, version } = inspect
+  const { id } = row
+  async function check() {
+    setRecord("pending")
+    try {
+      const result = await window.desktop.runtime.settingRecord({ candidateId, ...target, id })
+      setRecord(
+        result.ok &&
+          result.data.id === id &&
+          recordDefinition(id, version) === row &&
+          singleRecord.safeParse(result.data).success
+          ? result.data
+          : "failed",
+      )
+    } catch {
+      setRecord("failed")
+    }
+  }
+  function label(value: SettingRecord["project"]) {
+    return typeof value === "number" ? row.choices?.[value]?.[1] : valueLabel(value, ko)
+  }
+  const pending = record === "pending"
+  return (
+    <div className="grid gap-2 mt-1 scroll-mt-24" ref={section}>
+      <button
+        type="button"
+        className="secondary justify-self-start scroll-mt-24"
+        aria-disabled={pending}
+        onClick={() => {
+          if (!pending) void check()
+        }}
+      >
+        {pending
+          ? ko
+            ? "확인 중…"
+            : "Checking…"
+          : record
+            ? ko
+              ? "이 항목 다시 확인"
+              : "Check this record again"
+            : ko
+              ? "이 항목의 기록 확인"
+              : "Check this record"}
+      </button>
+      {record === "failed" && (
+        <p role="alert" className="feedback">
+          {ko
+            ? "설치본과 프로젝트 선택, 설정 파일을 다시 확인하세요."
+            : "Check your installation, project selection and configuration files."}
+        </p>
+      )}
+      {typeof record === "object" && (
+        <>
+          <fieldset
+            aria-label={ko ? "config.yml 기록" : "config.yml records"}
+            className="grid min-w-0 grid-cols-2 gap-3 border-y border-(--line) py-2"
+          >
+            <div>
+              <p className="hint">{ko ? "전역" : "Global"}</p>
+              {label(record.global)}
+            </div>
+            <div>
+              <p className="hint">{ko ? "프로젝트" : "Project"}</p>
+              {label(record.project)}
+            </div>
+          </fieldset>
+          <p role="status" className="hint">
+            {ko
+              ? "config.yml 기록입니다. 프로젝트 기록의 적용 여부는 확인할 수 없습니다."
+              : "config.yml records only. Project applicability is unknown."}
+            {row.condition?.endsWith("NotProject") &&
+              (ko
+                ? " 프로젝트 기록은 CLI의 표시 조건에 영향을 줍니다."
+                : " A project record affects visibility in the CLI.")}
+          </p>
+        </>
+      )}
+    </div>
+  )
 }
 
 function SavedSettings({ ko, candidateId, target }: Required<Props>) {

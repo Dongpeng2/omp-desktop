@@ -332,6 +332,115 @@ test("R11-AC6 선택한 OMP의 한영 메뉴·고정 선택지를 실제 값과 
   expect(await readFile(config)).toEqual(original)
 })
 
+test("R11-AC7 한 항목의 config.yml 기록을 요청하고 적용 여부와 구별한다", async ({
+  launch,
+  agent,
+  workspace,
+  ompEnv,
+}, info) => {
+  test.setTimeout(100000)
+  const globalFile = join(agent, "config.yml")
+  const projectFile = join(workspace, ".omp", "config.yml")
+  const globalText =
+    "mcp:\n  shared: false\nmodel:\n  default: vllm/alpha\ntui:\n  autoGraph: 'off'\n  vimMode: true\n"
+  const projectText = "tui:\n  autoGraph: off\n  vimMode: false\n"
+  await writeFile(globalFile, globalText)
+  const app = await launch("ko", ompEnv, 1.5)
+  const page = await connect(app, workspace)
+  await mkdir(join(workspace, ".omp"), { recursive: true })
+  await writeFile(projectFile, projectText, { flag: "wx" })
+  await button(page, "설정").click()
+  const panel = page.getByRole("dialog")
+  await button(page, "OMP 설정").click()
+  const query = panel.getByRole("searchbox", { name: "OMP 설정 검색" })
+  await expect(panel).toContainText(expectedVersion)
+  const findRow = (id: string) =>
+    panel.locator("details").filter({ has: page.getByText(id, { exact: true }) })
+  const lookup = async (id: string) => {
+    await query.fill(id)
+    const row = findRow(id)
+    await row.locator("summary").press("Enter")
+    return row
+  }
+  const graph = await lookup("tui.autoGraph")
+  const compare = button(page, "이 항목의 기록 확인")
+  const output = graph.getByRole("group", { name: "config.yml 기록" })
+  await expect(output).toHaveCount(0)
+  await expect(graph).toContainText("선택지:")
+  await panel.screenshot({ path: info.outputPath("one-graph-ko.png") })
+  await expect(compare).toBeVisible({ timeout: 5000 })
+  await compare.press("Enter")
+  await expect(output).toContainText("전역Off")
+  await expect(output).toContainText("프로젝트확인 필요")
+  await expect(graph).toContainText("프로젝트 기록의 적용 여부는 확인할 수 없습니다.")
+  await expect(output).not.toContainText(/vllm|alpha|off|[a-f0-9]{64}|[A-Z]:\\/)
+  await panel.screenshot({ path: info.outputPath("one-checked-ko.png") })
+  await graph.locator("summary").press("Space")
+  await expect(output).toHaveCount(0)
+  for (const id of [
+    "steeringMode",
+    "doubleEscapeAction",
+    "startup.changelogMode",
+    "statusLine.contextLine",
+    "task.eager",
+    "colorBlindMode",
+    "symbolPreset",
+    "model.loopGuard.checkAssistantContent",
+    "tui.scrollbar",
+  ]) {
+    const row = await lookup(id)
+    await expect(row).toHaveAttribute("open", "")
+    await expect(compare).toHaveCount(0)
+  }
+  if (expectedVersion === "19.6.0") {
+    await lookup("out.enabled")
+    await compare.click()
+    await expect(panel.getByRole("group", { name: "config.yml 기록" })).toContainText(
+      "전역미지정프로젝트미지정",
+    )
+  } else {
+    await query.fill("out.enabled")
+    await expect(panel).toContainText("일치하는 항목이 없습니다.")
+  }
+  const conditional = await lookup("lsp.projectConfig")
+  await compare.click()
+  await expect(conditional).toContainText("프로젝트 기록은 CLI의 표시 조건에 영향을 줍니다.")
+  await panel.screenshot({ path: info.outputPath("one-conditional-ko.png") })
+  await button(page, "일반").click()
+  await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  const main = await app.browserWindow(page)
+  await main.evaluate((w) => w.setSize(640, 440))
+  await main.dispose()
+  await button(page, "OMP settings").click()
+  const find = panel.getByRole("searchbox", { name: "Search OMP settings" })
+  await find.fill("tui.vimMode")
+  await findRow("tui.vimMode").locator("summary").press("Enter")
+  const read = button(page, "Check this record")
+  await read.press("Enter")
+  const records = panel.getByRole("group", { name: "config.yml records" })
+  await expect(records).toContainText("GlobalOnProjectOff")
+  const note = panel.getByText(/Project applicability is unknown/)
+  await expect(note).toBeVisible()
+  await expect(note).toBeInViewport({ ratio: 1 })
+  await expect(button(page, "Check this record again")).toBeFocused()
+  await expect(button(page, "Check this record again")).toBeInViewport({ ratio: 1 })
+  await expect(records).toBeInViewport({ ratio: 1 })
+  await expect(find).toBeInViewport({ ratio: 1 })
+  expect(await records.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await panel.screenshot({ path: info.outputPath("one-small-en.png") })
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+  await panel.getByRole("combobox", { name: "Settings category" }).selectOption("interaction")
+  await expect(records).toHaveCount(0)
+  await read.press("Enter")
+  await expect(records).toContainText("GlobalOnProjectOff")
+  await expect(note).toBeInViewport({ ratio: 1 })
+  await expect(records).toBeInViewport({ ratio: 1 })
+  await panel.screenshot({ path: info.outputPath("one-contrast-en.png") })
+  expect(await readFile(globalFile, "utf8")).toBe(globalText)
+  expect(await readFile(projectFile, "utf8")).toBe(projectText)
+})
+
 test("R11-AC7 실제 설치본과 연결한 뒤 요청한 두 파일의 기록만 읽고 기존 원문과 구별한다", async ({
   launch,
   agent,

@@ -304,6 +304,107 @@ test("R11-AC6 설정 항목 조회는 설치 경로나 임의 키를 받지 않�
   }
 })
 
+test.each([
+  ["19.6.0", v0],
+  ["19.6.1", v1],
+] as const)("R11-AC7 %s 한 항목을 해당 설치본의 고정 메뉴에서만 읽는다", async (version, hash) => {
+  const { runtime, launch, exe } = await connected(version, 2, hash)
+  const target = { projectId: randomUUID(), workspaceId: randomUUID() }
+  const key = { candidateId: runtime.status.current?.candidateId, ...target }
+  const settingRecord = vi.fn((_target, _version, id) => ({ id, global: true, project: "unset" }))
+  const run = bind(runtime, { settingRecord } as unknown as Sessions)
+  const read = (id: string) => run(runtimeApi.settingRecord, { ...key, id })
+  const starts = launch.mock.calls.length
+  for (const id of [
+    "steeringMode",
+    "task.eager",
+    "startup.changelogMode",
+    "doubleEscapeAction",
+    "display.toolActivity",
+    "spelling.autocomplete",
+    "secrets.enabled",
+    "live.apiKey",
+    "colorBlindMode",
+    "theme.dark",
+    "tui.maxFps",
+    "auth.unpausedProviders",
+    "not.a.setting",
+  ])
+    await expect(read(id)).rejects.toThrow("unsupported")
+  await expect(
+    run(runtimeApi.settingRecord, { ...key, candidateId: randomUUID(), id: "tui.vimMode" }),
+  ).rejects.toThrow("stale")
+  await runtime.exclusive(async () => {
+    await expect(read("tui.vimMode")).rejects.toThrow("busy")
+  })
+  expect(settingRecord).not.toHaveBeenCalled()
+  if (version === "19.6.1") {
+    await expect(read("out.enabled")).rejects.toThrow("unsupported")
+    expect(settingRecord).not.toHaveBeenCalled()
+  } else await expect(read("out.enabled")).resolves.toMatchObject({ global: true })
+  await expect(read("tui.vimMode")).resolves.toStrictEqual({
+    id: "tui.vimMode",
+    global: true,
+    project: "unset",
+  })
+  expect(settingRecord).toHaveBeenLastCalledWith(target, version, "tui.vimMode")
+  settingRecord.mockImplementationOnce(() => {
+    writeFileSync(exe, "replaced during inspect")
+    return { id: "tui.vimMode", global: true, project: "unset" }
+  })
+  await expect(read("tui.vimMode")).rejects.toThrow("stale")
+  await expect(read("tui.vimMode")).rejects.toThrow("disconnected")
+  expect(launch).toHaveBeenCalledTimes(starts)
+})
+
+test("R11-AC7 한 항목의 키·종류·순번을 엄격히 대조하고 파일 정보는 전달하지 않는다", () => {
+  const { request, response } = runtimeApi.settingRecord
+  const requestId = randomUUID()
+  const key = {
+    candidateId: randomUUID(),
+    projectId: randomUUID(),
+    workspaceId: randomUUID(),
+    id: "tui.autoGraph",
+  }
+  expect(request.safeParse({ requestId, input: key }).success).toBe(true)
+  for (const extra of [
+    { cwd: "example" },
+    { hash: "private" },
+    { candidateId: "other" },
+    { workspaceId: null },
+    ...[
+      "",
+      "__proto__",
+      "a..b",
+      "constructor.x",
+      "foo.prototype",
+      "a".repeat(101),
+      "live.apiKey",
+      "theme.dark",
+      "steeringMode",
+      "task.eager",
+      "colorBlindMode",
+    ].map((id) => ({ id })),
+  ])
+    expect(request.safeParse({ requestId, input: { ...key, ...extra } }).success).toBe(false)
+  const data = { id: key.id, global: 3, project: "unknown" }
+  const accepts = (value: unknown) =>
+    response.safeParse({ requestId, ok: true, data: value }).success
+  expect(accepts(data)).toBe(true)
+  for (const extra of [
+    { path: "any" },
+    { id: "live.apiKey" },
+    { id: "tui.vimMode" },
+    { global: "off" },
+    { global: 4 },
+    { global: 0.5 },
+    { global: -1 },
+    { project: false },
+    { project: "private" },
+  ])
+    expect(accepts({ ...data, ...extra })).toBe(false)
+})
+
 const readFields = {
   colorBlindMode: true,
   "tui.scrollbar": false,
