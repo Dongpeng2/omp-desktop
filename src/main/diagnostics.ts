@@ -29,7 +29,18 @@ foreach ($s in $samples) {
   } catch {}
 }`
 
-async function measure(owned: Map<number, Report["processes"][number]>) {
+type Processes = Map<number, Report["processes"][number]>
+
+function ownedProcesses(pids: number[], samples?: Processes) {
+  const owned: Processes = new Map()
+  for (const pid of pids) {
+    if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff)
+      owned.set(pid, samples?.get(pid) ?? { pid })
+  }
+  return owned
+}
+
+async function measure(owned: Processes) {
   const SystemRoot = process.env.SystemRoot
   if (!owned.size || process.platform !== "win32" || !SystemRoot || !/^[a-z]:\\/i.test(SystemRoot))
     return
@@ -112,14 +123,14 @@ export class Diagnostics {
 
   async report(
     appVersion: string,
-    runtime: { version?: string; protocol?: number; state: Report["state"] },
-    pids: number[],
+    read: () => {
+      runtime: { version?: string; protocol?: number; state: Report["state"] }
+      pids: number[]
+    },
   ): Promise<Report> {
-    const owned = new Map<number, Report["processes"][number]>()
-    for (const pid of pids) {
-      if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff) owned.set(pid, { pid })
-    }
-    await measure(owned)
+    const samples = ownedProcesses(read().pids)
+    await measure(samples)
+    const { runtime, pids } = read()
     const omp = reportSchema.shape.omp.safeParse(runtime.version).data
     const protocol = reportSchema.shape.protocol.safeParse(runtime.protocol).data
     const report = reportSchema.safeParse({
@@ -127,7 +138,7 @@ export class Diagnostics {
       ...(omp && { omp }),
       ...(protocol && { protocol }),
       state: runtime.state,
-      processes: Array.from(owned.values()),
+      processes: Array.from(ownedProcesses(pids, samples).values()),
       errors: this.errors,
     })
     if (!report.success) throw new DesktopError("invalid")

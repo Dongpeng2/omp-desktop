@@ -3,8 +3,13 @@ import { once } from "node:events"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { BrowserWindow } from "electron"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { Diagnostics } from "./diagnostics"
+import { bindReports } from "./report"
+import type { Runtime } from "./runtime"
+
+vi.mock("electron", () => ({ app: { getVersion: () => desktop } }))
 
 function userData() {
   const dir = mkdtempSync(join(tmpdir(), "desktop-diagnostics-"))
@@ -14,6 +19,44 @@ function userData() {
 
 const desktop = "1.0.0-beta.1"
 const runtime = { version: "19.6.0", protocol: 2, state: "ready" } as const
+
+function startPreview(ko: boolean) {
+  vi.stubEnv("SystemRoot", undefined)
+  onTestFinished(() => {
+    vi.unstubAllEnvs()
+  })
+  const source = { status: { state: "ready", current: runtime }, pids: [101] } as unknown as Runtime
+  const handle = vi.fn()
+  bindReports(handle, {} as BrowserWindow, new Diagnostics(userData()), source, () => ko)
+  const preview = handle.mock.calls[0]?.[1]
+  expect(preview).toBeTypeOf("function")
+  const pending: Promise<{ report: string }> = preview({ action: "view" })
+  return { source, pending }
+}
+
+test("R15-AC4/5 측정 중 설치본이 무효가 되고 프로세스가 종료되면 이전 검증 결과를 지운다", async () => {
+  const { source, pending } = startPreview(true)
+  Object.assign(source, { status: { state: "failed" }, pids: [] })
+  const { report } = await pending
+  expect(report).toContain("OMP 확인 불가 · RPC-UI 확인 불가 · 연결 실패")
+  expect(report).toContain("실행 중인 프로세스 없음")
+  expect(report).not.toMatch(/19\.6\.0|연결 검증됨|PID 101/)
+})
+
+test("R15-AC4/5 측정 중 교체된 설치본의 관리 사유와 새 PID의 미측정 상태를 표시한다", async () => {
+  const { source, pending } = startPreview(false)
+  Object.assign(source, {
+    status: {
+      state: "management",
+      current: { version: "19.6.1", protocol: 3, management: "noModels" },
+    },
+    pids: [202],
+  })
+  const { report } = await pending
+  expect(report).toContain("PID 202 · CPU Unknown · RAM Unknown")
+  expect(report).toContain("OMP 19.6.1 · RPC-UI v3 · Management only. No models are available.")
+  expect(report).not.toMatch(/PID 101|No running processes|Connection verified/)
+})
 
 test.runIf(process.platform === "win32")(
   "R15-AC4 소유 프로세스의 CPU 비율과 메모리 바이트를 측정한다",
@@ -33,7 +76,7 @@ test.runIf(process.platform === "win32")(
     await once(child, "spawn")
     try {
       const pid = child.pid as number
-      const report = await new Diagnostics(dir).report(desktop, runtime, [pid])
+      const report = await new Diagnostics(dir).report(desktop, () => ({ runtime, pids: [pid] }))
       expect(report).toEqual({
         desktop,
         omp: "19.6.0",
@@ -64,14 +107,10 @@ test("R15-AC4/5 조회가 불가능하거나 위조된 버전·통계는 생략�
     message: "private",
     processes: [{ pid: 1, memoryBytes: 0 }],
   } as const
-  const report = await new Diagnostics(userData()).report(desktop, disconnected, [
-    process.pid,
-    process.pid,
-    0,
-    -1,
-    Number.NaN,
-    "private" as unknown as number,
-  ])
+  const report = await new Diagnostics(userData()).report(desktop, () => ({
+    runtime: disconnected,
+    pids: [process.pid, process.pid, 0, -1, Number.NaN, "private" as unknown as number],
+  }))
   expect(report).toEqual({
     desktop,
     state: "disconnected",
@@ -90,7 +129,7 @@ test("R15-AC3/5 재시작 뒤 최신 오류 20건의 영역·코드·시각만 �
   diagnostics.record("private" as never, "settings")
   diagnostics.record("io", "private" as never)
   const disk = JSON.parse(readFileSync(join(dir, "diagnostics.json"), "utf8"))
-  const { errors } = await new Diagnostics(dir).report(desktop, runtime, [])
+  const { errors } = await new Diagnostics(dir).report(desktop, () => ({ runtime, pids: [] }))
   expect(errors).toEqual([
     { area: "chat", code: "disconnected", at: expect.any(Number) },
     ...Array(19).fill({ area: "project", code: "denied", at: expect.any(Number) }),
@@ -111,7 +150,7 @@ test.each([
   writeFileSync(file, original)
   const diagnostics = new Diagnostics(dir)
   diagnostics.record("disconnected", "chat")
-  const { errors } = await diagnostics.report(desktop, runtime, [])
+  const { errors } = await diagnostics.report(desktop, () => ({ runtime, pids: [] }))
   expect(errors).toEqual([
     { at: expect.any(Number), code: "disconnected", area: "chat" },
     { at: expect.any(Number), code: "io", area: "storage" },
@@ -126,7 +165,7 @@ test("R15-AC5 사용 중 바뀐 파일은 덮어쓰지 않고 기록 실패도 �
   diagnostics.record("timeout", "runtime")
   writeFileSync(file, "private")
   diagnostics.record("denied", "project")
-  const { errors } = await diagnostics.report(desktop, runtime, [])
+  const { errors } = await diagnostics.report(desktop, () => ({ runtime, pids: [] }))
   expect(errors).toEqual([
     { at: expect.any(Number), code: "io", area: "storage" },
     { at: expect.any(Number), code: "denied", area: "project" },
