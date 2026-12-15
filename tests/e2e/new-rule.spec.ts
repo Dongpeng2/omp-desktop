@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process"
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { hash } from "node:crypto"
+import { lstat, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import type { ElectronApplication } from "playwright"
 import { button, chooseFolder } from "../omp/actions"
 import { answer, field, prompt } from "./consent"
@@ -147,6 +149,181 @@ test("R12-AC9 새 규칙 문서 하나를 별도로 승인하고 다른 파일�
     await rm(folder, { recursive: true, force: true, maxRetries: 5 })
   }
 })
+
+function creationJournal(home: string, folder: string) {
+  using db = new DatabaseSync(join(home, "desktop.sqlite"), { readOnly: true })
+  const workspace = db.prepare("SELECT id FROM workspaces WHERE displayPath=?").get(folder)
+  expect(workspace).toBeDefined()
+  const rows = db.prepare("SELECT * FROM mutations").all()
+  expect(rows.length).toBeLessThanOrEqual(1)
+  const row = rows[0]
+  if (row) {
+    expect(row).toMatchObject({
+      id: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      kind: "editor-save",
+      sessionId: null,
+      workspaceId: workspace?.id,
+      relativePath: "AGENTS.md",
+    })
+  }
+  return row
+}
+
+// 창을 닫은 직후에는 기록 전일 수도 있다. 게시 중간에 종료했다고 가정하지 않는다.
+for (const approve of [false, true]) {
+  const when = approve ? "승인 직후" : "확인창 표시 중"
+  test(`R1 R12-AC9·10 ${when} 앱 강제 종료 후 실제 생성 상태를 확인한다`, async ({
+    launch,
+    home,
+  }, info) => {
+    const folder = await mkdtemp(join(home, "..", "규칙 중단-"))
+    try {
+      git(home, folder, "init", "-q", "--initial-branch=main")
+      const app = await launch()
+      const page = await trust(app, folder)
+      await page.keyboard.press("Control+Comma")
+      await button(page, "프로젝트 규칙").click()
+      await button(page, "문서 확인").click()
+      await page.getByRole("checkbox", { name: "TDD" }).check()
+      await button(page, "변경 내용 비교").click()
+      const proposal = page.getByRole("region", { name: "변경 내용" }).locator("pre")
+      await expect(proposal).toContainText("테스트 우선 개발")
+      const text = await proposal.textContent()
+      if (!text) throw Error("Missing proposal")
+      const bytes = Buffer.from(text)
+      const sha256 = hash("sha256", bytes)
+      await button(page, "AGENTS.md 만들기…").click()
+      const panel = await prompt(app, "새 규칙 문서를 만들까요?")
+      await expect(button(panel, "취소")).toBeFocused()
+      await expect(field(panel, "파일")).toHaveText(join(folder, "AGENTS.md"))
+      expect(await field(panel, "새 파일 내용").textContent()).toBe(
+        text.replaceAll("\n", "⟦U+000A⟧\n"),
+      )
+      await expect(panel.getByRole("alertdialog")).toContainText("원본이 없습니다")
+      expect(await readdir(folder)).toEqual([".git"])
+      expect(creationJournal(home, folder)).toBeUndefined()
+      if (approve) {
+        await panel.locator("main").focus()
+        await panel.keyboard.press("End")
+        await expect(button(panel, "만들기")).toBeEnabled()
+      }
+      await panel.screenshot({
+        path: info.outputPath("r1-consent.png"),
+        mask: [field(panel, "파일")],
+      })
+      const pid = await app.evaluate(() => process.pid)
+      const closed = app.waitForEvent("close")
+      if (approve) await answer(panel, "만들기")
+      expect(process.kill(pid, "SIGKILL")).toBe(true)
+      await closed
+
+      const names = (await readdir(folder)).sort()
+      const created = names.includes("AGENTS.md")
+      if (created) expect(await readFile(join(folder, "AGENTS.md"))).toEqual(bytes)
+      const restarted = await launch()
+      const owner = await restarted.firstWindow()
+      await expect(button(owner, "신뢰 철회")).toBeVisible()
+      const tools = button(owner, "오른쪽 패널")
+      if ((await tools.getAttribute("aria-pressed")) === "false") await tools.click()
+      await owner.getByRole("tab", { name: "변경 사항" }).click()
+      const recovery = owner.getByRole("tabpanel", { name: "변경 사항" })
+      const row = creationJournal(home, folder)
+      if (!approve) expect(row).toBeUndefined()
+      const stage = `.omp-desktop-${row?.id}.stage`
+      const staged = names.includes(stage)
+      const target = created ? "AGENTS.md" : staged ? stage : null
+      expect(names).toEqual(target ? [".git", target] : [".git"])
+      expect((await readdir(folder)).sort()).toEqual(names)
+      const phase = row?.state ?? "unrecorded"
+      const pending = row && phase !== "completed"
+      let conflict = false
+      let observedRef = row?.preRef
+      if (!row) expect(target).toBeNull()
+      else {
+        expect(JSON.parse(String(row.intent))).toMatchObject({ kind: "rule-create", sha256 })
+        expect(row.preRef).toBe(hash("sha256", JSON.stringify({ exists: false })))
+        expect(row.expectedRef).toBe(
+          hash("sha256", JSON.stringify({ exists: true, sha256, size: bytes.length })),
+        )
+        expect(await readFile(join(home, "checkpoint-objects", sha256))).toEqual(bytes)
+        if (created) expect(["detached", "published", "completed"]).toContain(phase)
+        else if (staged) expect(["pending", "ready", "prepared", "detached"]).toContain(phase)
+        else expect(phase).toBe("pending")
+        if (phase === "pending") expect(row.stagedIdentity).toBeNull()
+        if (pending) expect(row.observedRef).toBeNull()
+        if (target) {
+          const path = join(folder, target)
+          const stat = await lstat(path, { bigint: true })
+          expect(stat.isFile()).toBe(true)
+          const identity = `${stat.dev}:${stat.ino}`
+          if (phase !== "pending") expect(row.stagedIdentity).toBe(identity)
+          if (created) {
+            const actual = {
+              exists: true,
+              identity,
+              sha256,
+              mode: Number(stat.mode),
+              size: bytes.length,
+            }
+            observedRef = hash("sha256", JSON.stringify(actual))
+            if (!pending) expect(row.observedRef).toBe(observedRef)
+          }
+          // DATA 전의 빈 준비 파일은 결과가 아니며 소유를 확인할 수 없다.
+          conflict = staged && stat.size === 0n && (phase === "pending" || phase === "ready")
+          if (!conflict) expect(await readFile(path)).toEqual(bytes)
+        }
+      }
+
+      const item = recovery.getByRole("article")
+      if (pending) {
+        await expect(item).toHaveCount(1)
+        await expect(item).toContainText("AGENTS.md")
+        await expect(item).toContainText(conflict ? "충돌" : created ? "적용됨" : "미적용")
+        const review = item.getByRole("button", { name: "현재 상태 검토: AGENTS.md" })
+        await recovery.screenshot({ path: info.outputPath(`r1-${phase}-interrupted.png`) })
+        if (conflict) {
+          await expect(review).toHaveCount(0)
+          await expect(item).toContainText("소유자를 확인할 수 없는 파일")
+          expect(creationJournal(home, folder)).toEqual(row)
+          expect((await readdir(folder)).sort()).toEqual(names)
+          expect(await readFile(join(folder, stage))).toEqual(Buffer.alloc(0))
+          return
+        }
+        await review.click()
+        const keep = await prompt(restarted, "현재 파일 상태를 유지할까요?")
+        await expect(field(keep, "작업 위치")).toHaveText(folder)
+        await expect(field(keep, "대상")).toHaveText("AGENTS.md")
+        await expect(field(keep, "작업 전 SHA-256")).toHaveText("파일 없음")
+        await expect(field(keep, "현재 SHA-256")).toHaveText(created ? sha256 : "파일 없음")
+        await expect(field(keep, "예정 SHA-256")).toHaveText(sha256)
+        await keep.screenshot({
+          path: info.outputPath("r1-keep.png"),
+          mask: [field(keep, "작업 위치")],
+        })
+        expect(creationJournal(home, folder)).toEqual(row)
+        expect((await readdir(folder)).sort()).toEqual(names)
+        await answer(keep, "현재 상태 유지")
+        await expect(recovery).toContainText("현재 상태를 유지했습니다.")
+      }
+      await expect(recovery).toContainText("확인할 작업이 없습니다.")
+      await expect(item).toHaveCount(0)
+      expect(restarted.windows()).toHaveLength(1)
+      expect((await readdir(folder)).sort()).toEqual(created ? [".git", "AGENTS.md"] : [".git"])
+      if (created) expect(await readFile(join(folder, "AGENTS.md"))).toEqual(bytes)
+      const final = creationJournal(home, folder)
+      if (row) {
+        expect(final).toEqual({
+          ...row,
+          state: created ? "completed" : "cancelled",
+          observedRef,
+        })
+      } else expect(final).toBeUndefined()
+      await recovery.screenshot({ path: info.outputPath(`r1-${phase}-restart.png`) })
+    } finally {
+      await rm(folder, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
+}
 
 for (const lang of ["ko", "en"]) {
   for (const scale of [1, 1.5]) {
