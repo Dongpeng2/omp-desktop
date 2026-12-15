@@ -50,17 +50,24 @@ const change = z.discriminatedUnion("kind", [
     suggestion: text,
   }),
 ])
-const comparison = z.strictObject({ files: z.array(change).min(1).max(4).refine(ordered) })
+const comparison = z.strictObject({
+  readOnly: z.enum(["conflict", "unsupported"]).optional(),
+  planId: id,
+  files: z.array(change).min(1).max(4).refine(ordered),
+})
+const application = z.strictObject({ status: z.enum(["applied", "unchanged", "uncertain"]) })
 
 export type RuleDocument = z.infer<typeof name>
 export type RuleKey = z.infer<typeof key>
 export type RuleInspection = z.infer<typeof inspection>
 export type RuleChange = z.infer<typeof change>
 export type RuleComparison = z.infer<typeof comparison>
+export type RuleApplication = z.infer<typeof application>
 
 export const rulesApi = {
   inspect: operation("rules:inspect", target, inspection),
   read: operation("rules:read", inspected.extend({ document: name }), z.strictObject({ text })),
   compare: operation("rules:compare", inspected.extend({ keys }), comparison),
-  close: operation("rules:close", review, z.null()),
+  apply: operation("rules:apply", inspected.extend({ planId: id, document: name }), application),
+  close: operation("rules:close", review.extend({ planId: id.optional() }), z.null()),
 }
