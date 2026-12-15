@@ -3,7 +3,7 @@ const assert = require("node:assert/strict")
 const { execFile } = require("node:child_process")
 const { promisify } = require("node:util")
 const { once } = require("node:events")
-const { app } = require("electron")
+const { app, nativeImage, nativeTheme, Tray } = require("electron")
 const { writeFile } = require("node:fs/promises")
 const { writeFileSync } = require("node:fs")
 const step = (stage) => writeFileSync(process.env.TRAY_STEP, stage)
@@ -39,6 +39,43 @@ async function observe() {
   }
   await shot(process.env.LIVE)
   step("capture-live")
+  // 실제 알림 영역과 창에 전달된 그림을 관찰한다. 두 Windows API는 원래대로 호출한다.
+  if (process.platform === "win32") {
+    const theme = nativeTheme.themeSource
+    const windowIcon = win.setIcon
+    const trayIcon = Tray.prototype.setImage
+    let frame
+    let tray
+    win.setIcon = function (image) {
+      frame = image
+      return windowIcon.call(this, image)
+    }
+    Tray.prototype.setImage = function (image) {
+      tray = image
+      return trayIcon.call(this, image)
+    }
+    try {
+      const initial = nativeTheme.shouldUseDarkColors
+      for (const dark of [!initial, initial]) {
+        const changed = once(nativeTheme, "updated")
+        nativeTheme.themeSource = dark ? "dark" : "light"
+        await changed
+        const expected = nativeImage.createFromPath(
+          require("node:path").resolve(
+            __dirname,
+            dark ? "../../src/main/mark-dark.png" : "../../src/main/mark.png",
+          ),
+        )
+        assert.ok(!expected.isEmpty() && frame && tray, "Missing application mark")
+        assert.ok(expected.toBitmap().equals(frame.toBitmap()), "Unexpected window mark")
+        assert.ok(expected.toBitmap().equals(tray.toBitmap()), "Unexpected tray mark")
+      }
+    } finally {
+      win.setIcon = windowIcon
+      Tray.prototype.setImage = trayIcon
+      nativeTheme.themeSource = theme
+    }
+  }
   const hidden = once(win, "hide")
   win.close()
   await hidden
