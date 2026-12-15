@@ -450,8 +450,8 @@ export function Composer({
         {running && (
           <span>
             {ko
-              ? "추가 지시는 현재 작업에, 후속 요청은 작업 뒤에 전달합니다. 종료와 겹치면 즉시 다음 턴으로 전송됩니다."
-              : "Steer the current task or queue a follow-up. If the turn ends now, either may start the next turn immediately."}
+              ? "OMP는 충돌 시 현재 작업의 추가 지시를 우선하라고 모델에 알립니다. 후속 요청은 작업 뒤에 보냅니다. 종료와 겹치면 둘 중 어느 요청이든 즉시 시작될 수 있습니다."
+              : "OMP tells the model to prioritize steering over conflicting instructions. Follow-ups wait until the task ends. If it ends now, either may start immediately."}
           </span>
         )}
       </div>

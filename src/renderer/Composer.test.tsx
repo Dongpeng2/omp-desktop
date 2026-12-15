@@ -237,6 +237,35 @@ test("R04-AC6 미확인 입력은 이력과 대조하고 빈 초안에만 가져
   expect(p.onSend).toHaveBeenCalledWith("prompt")
 })
 
+test.each([
+  {
+    ko: true,
+    steer: "추가 지시",
+    follow: "후속 요청",
+    priority: /OMP.*충돌.*추가 지시.*우선.*모델/,
+  },
+  {
+    ko: false,
+    steer: "Steer",
+    follow: "Follow-up",
+    priority: /OMP.*model.*prioritize steering.*conflicting instructions/,
+  },
+])(
+  "R04-AC7 등록 전에만 입력과 두 전송 방식에 우선순위를 알린다: $steer",
+  ({ ko, steer, follow, priority }) => {
+    const p = { ...props(), ko, body: "next" }
+    const view = render(<Composer {...p} />)
+    expect(screen.queryByText(priority)).toBeNull()
+    view.rerender(<Composer {...p} chat={running} />)
+    expect(screen.getByRole("textbox", { description: priority })).toHaveProperty("value", p.body)
+    for (const name of [steer, follow])
+      expect(screen.getByRole("button", { name, description: priority })).toHaveProperty(
+        "disabled",
+        false,
+      )
+  },
+)
+
 test("R04-AC7 실행 중 Enter는 후속 요청이며 지시와 등록순을 구별하고 대기 중인 한 건만 제거한다", async () => {
   const user = userEvent.setup()
   const p = { ...props(), body: "새 내용" }
