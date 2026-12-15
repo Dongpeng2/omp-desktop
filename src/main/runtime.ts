@@ -34,6 +34,7 @@ import {
 } from "./omp/install"
 import { readProfile } from "./omp/profile"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
+import { settingsSource } from "./omp/settings-catalog"
 import { inspectRoot } from "./paths"
 import type { Sessions } from "./sessions"
 import { matchesTools, type ToolMode } from "./tools/registry"
@@ -243,6 +244,20 @@ export class Runtime {
   bind(handle: ReturnType<typeof bindWindow>, sessions?: Sessions) {
     this.sessions = sessions
     handle(catalogApi, () => this.exclusive(() => this.observe(readCatalog)))
+    handle(runtimeApi.settingsSource, ({ candidateId }) =>
+      this.exclusive(async () => ({ version: this.settingsVersion(candidateId) })),
+    )
+    handle(runtimeApi.recordedSettings, ({ candidateId, projectId, workspaceId }) =>
+      this.exclusive(async () => {
+        this.settingsVersion(candidateId)
+        const selected = this.selected
+        if (!sessions) throw new DesktopError("disconnected")
+        const result = sessions.recordedSettings({ projectId, workspaceId })
+        if (this.selected !== selected) throw new DesktopError("stale")
+        this.settingsVersion(candidateId)
+        return result
+      }),
+    )
     handle(agentDefinitionsApi, () => this.definitions.list())
     handle(closeAgentDefinitionsApi, () => {
       this.definitions.close()
@@ -313,6 +328,17 @@ export class Runtime {
       }),
     )
     handle(runtimeApi.install, ({ releaseId }) => this.exclusive(() => this.apply(releaseId)))
+  }
+
+  settingsVersion(candidateId: string) {
+    if (!this.selected || (this.state !== "ready" && this.state !== "management"))
+      throw new DesktopError("disconnected")
+    if (this.selected.candidateId !== candidateId) throw new DesktopError("stale")
+    const { exe } = this.selected
+    this.checkPath(exe)
+    const source = settingsSource(exe)
+    if (!source) throw new DesktopError("unsupported")
+    return source.version
   }
 
   async exclusive<T>(run: () => Promise<T>) {

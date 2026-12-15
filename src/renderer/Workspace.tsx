@@ -41,6 +41,7 @@ import { type Meter, UsageDialog, UsageStatus } from "./Usage"
 import { useSessions } from "./useSessions"
 
 const TerminalDeck = lazy(() => import("./TerminalDeck"))
+const OmpSettings = lazy(() => import("./OmpSettings"))
 const FileEditor = lazy(() =>
   import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })),
 )
@@ -173,7 +174,7 @@ export function Workspace({
         ? undefined
         : null
   const newTask = ko ? "새 작업" : "New task"
-  const { runtime: setup, catalog, diagnostics } = categoryNames(ko)
+  const { runtime: setup, ompSettings, catalog, diagnostics } = categoryNames(ko)
   const sessionGroups = Map.groupBy(sessions.items, (item) => item.projectId)
   const known = new Map(selection.projects.map((project) => [project.projectId, project.name]))
   const detached = sessions.items.filter((item) => !known.has(item.projectId))
@@ -714,6 +715,7 @@ export function Workspace({
               run: () => projectState.select(p.projectId),
             })),
             { title: setup, run: () => setModal("runtime") },
+            { title: ompSettings, run: () => setModal("ompSettings") },
             { title: catalog, run: () => setModal("catalog") },
             ...(!selection.storageReadOnly
               ? [{ title: ko ? "알림함" : "Notifications", run: openInbox }]
@@ -765,6 +767,23 @@ export function Workspace({
               </p>
             ) : (
               <p role="status">{ko ? "업데이트 상태 확인 중…" : "Reading update status…"}</p>
+            ))}
+          {modal === "ompSettings" &&
+            (storageWarning || (
+              <Suspense
+                fallback={<p role="status">{ko ? "설정 목록 여는 중…" : "Opening settings…"}</p>}
+              >
+                <OmpSettings
+                  key={[runtime.state, current?.revision, view?.generation].join(":")}
+                  target={sessions.pending || projectState.pending ? undefined : target}
+                  ko={ko}
+                  candidateId={
+                    runtime.state === "ready" || runtime.state === "management"
+                      ? runtime.current?.candidateId
+                      : undefined
+                  }
+                />
+              </Suspense>
             ))}
           {modal === "catalog" && (storageWarning || <Catalog ko={ko} session={connected} />)}
           {modal === "rules" &&

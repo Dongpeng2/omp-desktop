@@ -1,7 +1,7 @@
 import { createHash, type Hash } from "node:crypto"
 import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import { join, normalize, parse, relative, sep } from "node:path"
-import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit } from "yaml"
+import { type Document, isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit } from "yaml"
 import { DesktopError } from "../ipc"
 
 const windows = process.platform === "win32"
@@ -229,10 +229,25 @@ function safeProvider(name: unknown, provider: unknown) {
   })
 }
 
+export type RecordedFile = { doc: Document; text: string }
+type Recorded = Partial<Record<"global" | "project", RecordedFile>>
+
+export function readRecordedProfile<T>(
+  cwd: string,
+  expectedFingerprint: string,
+  env: NodeJS.ProcessEnv,
+  project: (file: RecordedFile | undefined) => T,
+) {
+  const recorded: Recorded = {}
+  const profile = readProfile(cwd, env, recorded)
+  if (profile.fingerprint !== expectedFingerprint) throw new DesktopError("conflict")
+  return { global: project(recorded.global), project: project(recorded.project) }
+}
+
 export function readProfile(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
-  recorded?: { global?: unknown; project?: unknown },
+  recorded?: Recorded,
 ): {
   agent: string
   fingerprint: string
@@ -317,7 +332,8 @@ export function readProfile(
     function load(path: string, source: "global" | "project" | "models") {
       const bytes = readFile(path, hash)
       if (!bytes) return false
-      const { doc } = parseConfig(bytes, path, names, !!recorded && source !== "models")
+      const file = parseConfig(bytes, path, names, !!recorded && source !== "models")
+      const { doc } = file
       if (source === "models") {
         if (doc.contents && !fields(doc.contents, (key) => key === "providers")) chatSafe = false
         const providers = doc.get("providers")
@@ -333,8 +349,8 @@ export function readProfile(
         if (doc.hasIn(["auth", "broker", "url"]) || doc.hasIn(["auth.broker.url"]))
           throw new DesktopError("unsupported")
         if (doc.contents && !safeSettings(doc.contents)) chatSafe = false
-        // 지문을 계산한 바이트에서 파싱한 노드만 전달하고 프로필에는 보관하지 않는다.
-        if (recorded) recorded[source] = doc.get("modelRoles")
+        // 지문에 반영한 원본과 파싱 결과만 투영에 쓰고 프로필에는 보관하지 않는다.
+        if (recorded) recorded[source] = file
         const role = doc.getIn(["modelRoles", "default"])
         if (role !== undefined)
           defaultModel = typeof role === "string" && role.trim() ? role.trim() : undefined

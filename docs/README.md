@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [작업 추적표](development/task-tracker.md)의 기능별 병합 지점은 [기존 규칙 승인 #17](work-log/2026-12-15.md#t12-기존-문서의-검토와-한-번의-승인), [하버 블루·P5 #18](https://github.com/Dongpeng2/omp-desktop/pull/18), [CLI 공유 기준 #19](work-log/2026-12-15.md#t11-cli와-공유하는-설정과-인증), [변경 보기 #20](https://github.com/Dongpeng2/omp-desktop/pull/20), [에이전트 정의 비교 #21](work-log/2026-12-15.md#t06-정의-비교-병합과-todo-인계), [오른쪽 TODO #22](https://github.com/Dongpeng2/omp-desktop/pull/22), [인덱스 미리보기 #24](https://github.com/Dongpeng2/omp-desktop/pull/24)까지다. 전체 제품 인수는 아니다.
+**현재 상태**: [작업 추적표](development/task-tracker.md)의 기능별 병합 지점은 [기존 규칙 승인 #17](work-log/2026-12-15.md#t12-기존-문서의-검토와-한-번의-승인), [하버 블루·P5 #18](https://github.com/Dongpeng2/omp-desktop/pull/18), [CLI 공유 기준 #19](work-log/2026-12-15.md#t11-cli와-공유하는-설정과-인증), [변경 보기 #20](https://github.com/Dongpeng2/omp-desktop/pull/20), [에이전트 정의 비교 #21](work-log/2026-12-15.md#t06-정의-비교-병합과-todo-인계), [오른쪽 TODO #22](https://github.com/Dongpeng2/omp-desktop/pull/22), [인덱스 미리보기 #24](https://github.com/Dongpeng2/omp-desktop/pull/24), [Windows 시험 복구 #26](https://github.com/Dongpeng2/omp-desktop/pull/26), [복구 시험 정리 #27](https://github.com/Dongpeng2/omp-desktop/pull/27)까지다. 전체 제품 인수는 아니다.
 
-**다음 행동**: [Windows 시험의 준비와 정리 #26](work-log/2026-12-15.md#windows-시험의-준비-신호와-관찰자-정리)를 검증하고 [CLI 설정 #25](https://github.com/Dongpeng2/omp-desktop/pull/25)와 프로젝트 Skill을 통합한다. [새 규칙 문서 #23](https://github.com/Dongpeng2/omp-desktop/pull/23)은 세 차례 CI 실패 후 사용자 결정 전 재실행·병합 금지. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
+**다음 행동**: [CLI 설정 탐색과 파일 기록 #25](work-log/2026-12-15.md#t11-설정-탐색과-파일-기록)의 통합 검증을 먼저 확인한다. 한 항목의 저장 기록과 작업 위치의 Skill 조회는 그 뒤에 합친다. 목록과 저장 기록은 실제 적용이나 쓰기 승인이 아니다. [새 규칙 문서 #23](https://github.com/Dongpeng2/omp-desktop/pull/23)은 세 차례 CI 실패 후 사용자 결정 전 재실행·병합 금지. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 

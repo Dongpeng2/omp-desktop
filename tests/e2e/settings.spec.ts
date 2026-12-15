@@ -194,3 +194,24 @@ test("R01-AC2 / R15-AC2 손상된 설정은 자동 저장·창 종료 시에도 
   await expect((await next.firstWindow()).getByRole("alert")).toBeVisible()
   expect(await readFile(file, "utf8")).toBe(original)
 })
+
+test("R11-AC6 연결 전 설정 검색은 빈 결과가 아니라 OMP 연결 위치로 안내한다", async ({
+  launch,
+}, info) => {
+  const app = await launch("ko")
+  const page = await app.firstWindow()
+  await page.getByRole("button", { name: "설정", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "설정", exact: true })
+  const find = dialog.getByRole("searchbox", { name: "설정 검색" })
+  await find.fill("CLI")
+  await expect(dialog.getByRole("button", { name: "OMP 설정", exact: true })).toBeVisible({
+    timeout: 3000,
+  })
+  await find.press("Enter")
+  await expect(dialog.getByRole("heading", { name: "OMP 설정", exact: true })).toBeVisible()
+  await expect(dialog).toContainText("OMP 준비에서 설치본을 연결하세요.")
+  await expect(dialog.getByRole("searchbox", { name: "OMP 설정 검색" })).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath("cli-not-connected.png") })
+  await dialog.getByRole("button", { name: "OMP 준비", exact: true }).click()
+  await expect(dialog.getByRole("heading", { name: "OMP 준비", exact: true })).toBeVisible()
+})
