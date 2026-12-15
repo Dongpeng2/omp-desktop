@@ -1,0 +1,222 @@
+name: OMP offline settings metadata
+on:
+  push:
+    branches: [test/t11-signed-config-read]
+    paths: [.github/workflows/config-metadata-once.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Compare two signed schemas in disposable networkless containers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Require([bool]$ok) { if (!$ok) { throw 'isolated runner precondition failed' } }
+          $hostBuild = [Environment]::OSVersion.Version.Build
+          Write-Host "runner $env:ImageOS $env:ImageVersion build=$hostBuild"
+          Require ((Get-Service docker).Status -eq 'Running')
+          Require ((docker info --format '{{.OSType}}') -ceq 'windows')
+          $work = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($work)
+          $env:DOCKER_CONFIG = Join-Path $work 'docker'
+          [void][IO.Directory]::CreateDirectory($env:DOCKER_CONFIG)
+          $image = 'mcr.microsoft.com/windows/servercore:ltsc2025'
+          docker pull -q $image | Out-Null
+          $img = @(docker image inspect $image | ConvertFrom-Json)[0]
+          $digest = @($img.RepoDigests)[0]
+          Require ($digest -cmatch '^mcr\.microsoft\.com/windows/servercore@sha256:[0-9a-f]{64}$' -and $img.Os -ceq 'windows')
+          Require (([version]$img.OsVersion).Build -eq $hostBuild)
+          Write-Host "servercore $digest build=$($img.OsVersion)"
+          $source = 'https://github.com/can1357/oh-my-pi'
+          $license = '09a0c6c926a81c9d56dc3326cff1e5358c63c6d6'
+          $builds = @{
+            '691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3' = @('19.6.0','f8e5b80af1229795be26731e0904864a0090f3de','53527f12b000fd1ed53f2ea589f872b60e978d31fd5865af00412f59854f9f41')
+            '1404178962e67a778da5cbb4d83a4cae92e1e5cd56214caac8cd853fc1435107' = @('19.6.1','5ab17fa19e9128932c8cf8a923704e82870fd913','2ed4c8f4b718c178c1c12aa0f0ee379dc862cc7a78e9a85b59a3b5dd176f01d3')
+          }
+          $env:GIT_TERMINAL_PROMPT = '0'
+          $env:GIT_CONFIG_GLOBAL = 'NUL'
+          $env:GIT_CONFIG_NOSYSTEM = '1'
+          foreach ($pin in $builds.Keys) {
+            $v,$commit,$expected = $builds[$pin]
+            $ref = 'refs/tags/v' + $v
+            $refs = @(git -c credential.helper= ls-remote --tags $source $ref ($ref+'^{}'))
+            Require ($refs.Count -in @(1,2))
+            $tagCommit = if ($refs.Count -eq 1) { $refs[0] } else { @($refs | Where-Object { $_.EndsWith('^{}') })[0] }
+            Require (($tagCommit -split '\s+')[0] -ceq $commit)
+            $lic = Join-Path $work "license-$v"
+            Invoke-WebRequest "https://raw.githubusercontent.com/can1357/oh-my-pi/$commit/LICENSE" -OutFile $lic
+            Require ((git hash-object --no-filters $lic) -ceq $license)
+            Write-Host "source $v $commit license=$license"
+          }
+          $inspect = @'
+          param([string]$Version,[string]$Pin,[string]$Expected)
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $utf = [Text.UTF8Encoding]::new($false,$true)
+          $mode = 'setup'
+          $stage = 'start'
+          $result = 'GUARD_FAIL'
+          function Require([bool]$ok) { if (!$ok) { throw 'guard' } }
+          function Hash-Types([string[]]$keys) {
+            [array]::Sort($keys,[StringComparer]::Ordinal)
+            $bytes = $utf.GetBytes(($keys -join [char]10) + [char]10)
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
+            finally { $sha.Dispose() }
+          }
+          function Invoke-Isolated($exe,$argsLine) {
+            $pi = [Diagnostics.ProcessStartInfo]::new($exe,$argsLine)
+            $pi.WorkingDirectory = $project
+            $pi.UseShellExecute = $false
+            $pi.RedirectStandardInput = $true
+            $pi.RedirectStandardOutput = $true
+            $pi.RedirectStandardError = $true
+            $pi.EnvironmentVariables.Clear()
+            foreach ($k in $trusted.Keys) { $pi.EnvironmentVariables[$k] = $trusted[$k] }
+            $stdout = [IO.File]::Create($out)
+            $stderr = [IO.File]::Create($err)
+            try {
+              $p = [Diagnostics.Process]::Start($pi)
+              $p.StandardInput.Close()
+              $a = $p.StandardOutput.BaseStream.CopyToAsync($stdout)
+              $b = $p.StandardError.BaseStream.CopyToAsync($stderr)
+              if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'timeout' }
+              Require ($a.Wait(3000) -and $b.Wait(3000))
+              Require ($p.ExitCode -eq 0)
+            } finally { $stdout.Dispose(); $stderr.Dispose(); if ($p) { $p.Dispose() } }
+          }
+          function Assert-Unchanged {
+            Require ((Get-FileHash -LiteralPath $globalFile).Hash -eq $globalHash)
+            Require ((Get-FileHash -LiteralPath $projectFile).Hash -eq $projectHash)
+            $tree = @(Get-ChildItem $project -Force -Recurse)
+            Require ($tree.Count -eq 2 -and $tree.FullName -contains $projectFile)
+            Require (!(Test-Path "$env:USERPROFILE\.omp"))
+          }
+          try {
+            $stage = 'network'
+            $nic = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
+            Require (@($nic | Where-Object { $_.NetworkInterfaceType -ne 'Loopback' -and $_.OperationalStatus -eq 'Up' }).Count -eq 0)
+            $stage = 'pin'
+            $bin = 'C:\omp.exe'
+            Require ((Get-FileHash -LiteralPath $bin).Hash -eq $Pin)
+            $stage = 'vector'
+            $hash = Hash-Types @(('z' + [char]9 + 'enum'),('alpha' + [char]9 + 'string'),('Alpha' + [char]9 + 'boolean'))
+            Require ($hash -ceq '80906d251a2fa0bfe36ae7a8664b63fe86732e481c74c603a60e6e217a5f90df')
+            $rejected = $false
+            try { Require ((Hash-Types @('Alpha string')) -ceq $hash) } catch { $rejected = $true }
+            Require $rejected
+            $stage = 'profile'
+            foreach ($base in @('C:\',$env:USERPROFILE)) {
+              foreach ($sub in @('.omp','.claude','.pi','.codex','.cursor','.config','.agents','.github')) { Require (!(Test-Path (Join-Path $base $sub))) }
+            }
+            $root = 'C:\trial-' + [guid]::NewGuid().ToString('N')
+            $user = "$root\user"
+            $agent = "$user\.omp\agent"
+            $project = "$root\project"
+            $scratch = "$root\tmp"
+            $out = "$root\out"
+            $err = "$root\err"
+            $globalFile = "$agent\config.yml"
+            $projectFile = "$project\.omp\config.yml"
+            foreach ($dir in @($agent,"$project\.omp",$scratch,"$user\local","$user\roaming")) { [void][IO.Directory]::CreateDirectory($dir) }
+            [IO.File]::WriteAllLines($globalFile,[string[]]@('git:','  enabled: true','autoResume: false'),$utf)
+            [IO.File]::WriteAllLines($projectFile,[string[]]@('git:','  enabled: false','autoResume: true'),$utf)
+            $globalHash = (Get-FileHash $globalFile).Hash
+            $projectHash = (Get-FileHash $projectFile).Hash
+            $trusted = @{
+              SYSTEMROOT='C:\Windows'; WINDIR='C:\Windows'; PATH='C:\Windows\System32;C:\Windows'
+              TEMP=$scratch; TMP=$scratch; HOME=$user; USERPROFILE=$user; HOMEDRIVE='C:'; HOMEPATH=$user.Substring(2)
+              LOCALAPPDATA="$user\local"; APPDATA="$user\roaming"
+            }
+            $stage = 'environment'
+            Invoke-Isolated 'C:\Windows\System32\cmd.exe' '/d /c set'
+            # cmd.exe supplies these fixed defaults itself. None are forwarded to OMP.
+            $builtins = @('PROMPT=$P$G','COMSPEC=C:\Windows\System32\cmd.exe','PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC')
+            $actual = @([IO.File]::ReadAllLines($out) | Where-Object { $_ -cnotin $builtins } | ForEach-Object { ($_ -split '=',2)[0] })
+            Require ($actual.Count -eq $trusted.Count -and !(Compare-Object $actual @($trusted.Keys)))
+            $stage = 'serializer'
+            Add-Type -AssemblyName System.Web.Extensions
+            $json = [Web.Script.Serialization.JavaScriptSerializer]::new()
+            $failed = $false
+            foreach ($mode in @('effective','global','project')) {
+              $stage = 'before'
+              $result = 'GUARD_FAIL'
+              Assert-Unchanged
+              Require ((Get-FileHash $bin).Hash -eq $Pin)
+              $command = 'config list --json'
+              if ($mode -ne 'effective') { $command += ' --scope ' + $mode }
+              $stage = 'execute'
+              $result = 'EXEC_FAIL'
+              Invoke-Isolated $bin $command
+              $result = 'GUARD_FAIL'
+              $stage = 'after'
+              Assert-Unchanged
+              $lines = [IO.File]::ReadAllLines($err).Length
+              $stage = 'json'
+              $result = 'PARSE_FAIL'
+              $entries = $json.DeserializeObject([IO.File]::ReadAllText($out,$utf))
+              $names = @($entries.Keys)
+              $types = @(foreach ($name in $names) {
+                Require ($name -cmatch '^[a-zA-Z0-9_.-]+$' -and $entries[$name]['type'] -cmatch '^[a-zA-Z0-9_.-]+$')
+                $name + [char]9 + $entries[$name]['type']
+              })
+              $stage = 'compare'
+              $result = 'MISMATCH'
+              $typesHash = Hash-Types $types
+              $g = $entries['git.enabled']['value']
+              $a = $entries['autoResume']['value']
+              $opposite = $mode -eq 'global'
+              $scopeMatch = $g -is [bool] -and $a -is [bool] -and $g -eq $opposite -and $a -ne $opposite
+              $metaMatch = if ($mode -eq 'effective') { $names.Count -eq 698 -and $typesHash -ceq $Expected } else {
+                $names.Count -eq 2 -and $entries['git.enabled']['type'] -ceq 'boolean' -and $entries['autoResume']['type'] -ceq 'boolean'
+              }
+              if ($scopeMatch -and $metaMatch) { $result = 'MATCH' } else { $failed = $true }
+              $added = @(Get-ChildItem -LiteralPath $agent -Force | Where-Object Name -ne 'config.yml')
+              $db = @($added | Where-Object Name -in @('agent.db','agent.db-wal','agent.db-shm','models.db','models.db-shm','models.db-wal'))
+              Write-Output ("check $Version $mode $result count={0} layer=$scopeMatch fingerprint=$metaMatch stderrLines=$lines dbFiles={1} otherFiles={2}" -f $names.Count,$db.Count,($added.Count-$db.Count))
+            }
+            if ($failed) { exit 2 }
+          } catch { Write-Output "check $Version $mode $result stage=$stage"; exit 1 }
+          exit 0
+          '@
+          $script = Join-Path $work 'verify.ps1'
+          [IO.File]::WriteAllText($script,$inspect,[Text.Encoding]::ASCII)
+          $failures = 0
+          foreach ($pin in $builds.Keys) {
+            $v,$commit,$expected = $builds[$pin]
+            $exe = Join-Path $work "omp-$v.exe"
+            Invoke-WebRequest "$source/releases/download/v$v/omp-windows-x64.exe" -OutFile $exe
+            Require ((Get-FileHash -LiteralPath $exe).Hash -eq $pin -and (Get-AuthenticodeSignature -LiteralPath $exe).Status -eq 'Valid')
+            Write-Host "verified $v $pin"
+            $name = 'read-' + [guid]::NewGuid().ToString('N')
+            $id = docker create --name $name --label "owner=$name" --isolation process --network none $digest powershell.exe -NoProfile -NonInteractive -File C:\verify.ps1 $v $pin $expected
+            Require ($id -cmatch '^[0-9a-f]{64}$')
+            try {
+              $box = @(docker inspect $id | ConvertFrom-Json)[0]
+              $h = $box.HostConfig
+              Require ($box.Config.Labels.owner -ceq $name -and $box.Id -ceq $id -and $box.Platform -ceq 'windows')
+              Require ($box.Config.Image -ceq $digest -and $box.Image -ceq $img.Id -and $h.Isolation -ceq 'process' -and $h.NetworkMode -ceq 'none')
+              Require (!$box.Mounts -and !$h.Binds -and !$h.Privileged -and (!$h.PortBindings -or !$h.PortBindings.psobject.Properties.Name))
+              Require (($box.Config.Env | ConvertTo-Json -Compress) -ceq ($img.Config.Env | ConvertTo-Json -Compress))
+              docker cp $script ($id + ':C:\verify.ps1')
+              docker cp $exe ($id + ':C:\omp.exe')
+              docker start $id | Out-Null
+              $wait = Start-Process docker.exe -ArgumentList @('wait',$id) -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $work "status-$v")
+              if (!$wait.WaitForExit(130000)) { docker kill $id | Out-Null; throw 'isolated job deadline' }
+              Require ($wait.ExitCode -eq 0)
+              $status = @(docker inspect $id | ConvertFrom-Json)[0].State
+              Require ($status.Status -ceq 'exited')
+              $checks = @(docker logs $id 2>&1 | Where-Object { $_ -cmatch '^check 19\.6\.[01] (setup|global|project|effective) (GUARD_FAIL|PARSE_FAIL|EXEC_FAIL|MISMATCH|MATCH) (stage=[a-z]+|count=\d+ layer=(True|False) fingerprint=(True|False) stderrLines=\d+ dbFiles=\d+ otherFiles=\d+)$' })
+              $checks | ForEach-Object { Write-Host $_ }
+              if ($status.ExitCode -ne 0 -or $checks.Count -ne 3 -or @($checks | Where-Object { $_ -notmatch ' MATCH ' }).Count) {
+                $failures++
+                Write-Host "check $v failed exit=$($status.ExitCode)"
+              }
+            } finally { docker rm -f $id | Out-Null }
+          }
+          Require ($failures -eq 0)
