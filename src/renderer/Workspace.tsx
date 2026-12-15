@@ -496,16 +496,15 @@ export function Workspace({
                   title: names[id],
                   shortcut: shortcuts[id],
                   run: actions[id],
+                  fixed: true,
                 })),
-              { title: open, run: projectState.open },
-              { title: newTask, run: start },
-              ...(sessions.paletteItems ?? [])
-                .filter((item) => !sessionList.pending && item.folder === "active")
-                .map((item) => ({
-                  key: `session:${item.sessionId}`,
-                  title: `${sessionTitle(item, ko)} · ${known.get(item.projectId) ?? "—"} · ${item.kind === "local" ? "Local" : "Worktree"} · ${item.sessionId.slice(0, 8)}`,
-                  run: () => sessions.open(item),
-                })),
+              { title: open, run: projectState.open, fixed: true },
+              { title: newTask, run: start, fixed: true },
+              ...(sessionList.pending ? [] : (sessions.paletteItems ?? [])).map((item) => ({
+                key: `session:${item.sessionId}`,
+                title: `${sessionTitle(item, ko)} · ${known.get(item.projectId) ?? "—"} · ${item.kind === "local" ? "Local" : "Worktree"} · ${item.sessionId.slice(0, 8)}`,
+                run: () => sessions.open(item),
+              })),
               ...selection.projects.map((p) => ({
                 title: `${p.name} · ${p.displayPath}`,
                 run: () => projectState.select(p.projectId),

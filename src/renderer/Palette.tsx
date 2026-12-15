@@ -55,7 +55,7 @@ export function Close({ ko, onClose }: { ko: boolean; onClose: () => void }) {
   )
 }
 
-type Command = { key?: string; title: string; shortcut?: string; run?: () => void }
+type Command = { key?: string; title: string; shortcut?: string; run?: () => void; fixed?: boolean }
 
 type ModelPicker = {
   options: Options
@@ -126,7 +126,9 @@ export function Palette({
   }
   if (next) results.push(more)
   // 세션 전환이나 응답 도착으로 목록이 바뀌어도 같은 순번의 다른 명령은 실행하지 않는다.
-  const first = sessionStatus ? undefined : (results[0]?.key ?? results[0]?.title)
+  // 세션보다 앞에 있는 고정 명령은 조회가 끝나도 다른 결과로 바뀌지 않는다.
+  const first =
+    sessionStatus && !results[0]?.fixed ? undefined : (results[0]?.key ?? results[0]?.title)
   useLayoutEffect(() => {
     if (selected === undefined && first) setSelected(first)
   }, [selected, first])

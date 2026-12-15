@@ -267,11 +267,21 @@ export function useSessions(
       e.action === "rename" ? "rename" : undefined,
     )
   }
+  let paletteItems = !canList ? [] : complete ? items : catalog
+  if (paletteOpen && paletteItems?.length) {
+    const trusted = new Set(
+      selection.projects.filter((project) => project.trusted).map((project) => project.projectId),
+    )
+    paletteItems = paletteItems.filter(
+      (item) => item.folder === "active" && trusted.has(item.projectId),
+    )
+  }
+
   const code = problem ?? (active && lost === active.generation ? "disconnected" : undefined)
   return {
     ...filter,
     items,
-    paletteItems: !canList ? [] : complete ? items : catalog,
+    paletteItems,
     setQuery: (query: string) => setFilter({ ...filter, query }),
     changeFolder: (folder: Folder) => {
       setProblem(undefined)
