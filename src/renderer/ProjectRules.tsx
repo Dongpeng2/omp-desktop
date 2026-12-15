@@ -363,6 +363,17 @@ export function ProjectRules({
               ref={reveal}
               tabIndex={-1}
             >
+              {preview.readOnly && (
+                <p role="status" className="pb-2 text-(--warning)">
+                  {preview.readOnly === "conflict"
+                    ? ko
+                      ? "Git 작업 중이라 읽기만 가능합니다. 작업이 끝나면 다시 비교하세요."
+                      : "Git is busy. Read only until you compare again after it finishes."
+                    : ko
+                      ? "이 Git 구성에서는 제안만 확인할 수 있습니다."
+                      : "You can preview changes, but this Git setup does not support applying them."}
+                </p>
+              )}
               {preview.files.map((file) => (
                 <div key={file.name} className="border-t border-(--line) py-3">
                   <div className="actions justify-between">
@@ -378,7 +389,7 @@ export function ProjectRules({
                         {changesTitle(file, ko)}
                       </p>
                     </div>
-                    {file.kind === "append" && (
+                    {file.kind === "append" && !preview.readOnly && (
                       <button
                         type="button"
                         className="secondary"

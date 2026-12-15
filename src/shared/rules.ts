@@ -51,6 +51,7 @@ const change = z.discriminatedUnion("kind", [
   }),
 ])
 const comparison = z.strictObject({
+  readOnly: z.enum(["conflict", "unsupported"]).optional(),
   planId: id,
   files: z.array(change).min(1).max(4).refine(ordered),
 })
