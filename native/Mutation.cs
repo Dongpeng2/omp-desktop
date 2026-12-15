@@ -199,6 +199,18 @@ static partial class Mutation
 
     static void Run(string[] request)
     {
+#if INDEX_PROBE
+        if (request[0] == "O1")
+        {
+            ProbeLooseObject(request);
+            return;
+        }
+        if (request[0] == "I1" || request[0] == "I1O" || request[0] == "O1F" || request[0] == "I1F")
+        {
+            PublishIndex(request);
+            return;
+        }
+#endif
         if (request[0] == "P1")
         {
             for (;;)

@@ -1,0 +1,45 @@
+import { z } from "zod"
+import { operation } from "./ipc"
+import { disconnected, scopeSchema } from "./session"
+
+const link = z.union([disconnected, scopeSchema.omit({ sessionId: true })])
+export type GitLink = z.infer<typeof link>
+const id = z.uuid()
+const delta = z.enum(["added", "deleted", "modified"])
+const entry = z.strictObject({
+  id,
+  path: z.string().min(1).max(32767),
+  staged: z.enum([...delta.options, "mode"]).optional(),
+  unstaged: delta.optional(),
+  untracked: z.literal(true).optional(),
+  blocked: z.enum(["unsupported", "conflict"]).optional(),
+})
+export type GitEntry = z.infer<typeof entry>
+const listing = z.union([
+  z.strictObject({ local: z.literal(true) }),
+  z.strictObject({
+    revision: id,
+    branch: z.string().min(1).max(4096).nullable(),
+    files: z.array(entry).max(10000),
+  }),
+])
+export type GitListing = z.infer<typeof listing>
+const side = z.enum(["staged", "unstaged", "untracked"])
+export type GitSide = z.infer<typeof side>
+const selection = z.strictObject({ link, revision: id, id, side })
+export type GitSelection = z.infer<typeof selection>
+const version = z
+  .strictObject({ text: z.string().max(1024 * 1024), mode: z.enum(["100644", "100755"]) })
+  .nullable()
+const span = z.strictObject({ at: z.int().min(0).max(50_000), count: z.int().min(0).max(50_000) })
+const diff = z.strictObject({
+  comparisonId: id,
+  before: version,
+  after: version,
+  blocks: z.array(z.strictObject({ id, before: span, after: span })).max(50_000),
+})
+export type GitDiff = z.infer<typeof diff>
+export const changesApi = {
+  list: operation("changes:list", z.strictObject({ link }), listing),
+  diff: operation("changes:diff", selection, diff),
+}

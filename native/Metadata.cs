@@ -77,6 +77,11 @@ static partial class Mutation
 
     static string Check(SafeFileHandle handle, string expected, ulong volume, uint[] fileInfo = null)
     {
+        return Check(handle, expected, volume, fileInfo, false);
+    }
+
+    static string Check(SafeFileHandle handle, string expected, ulong volume, uint[] fileInfo, bool reuseLoose)
+    {
         bool directory = fileInfo == null;
         var info = fileInfo ?? new uint[13]; // BY_HANDLE_FILE_INFORMATION
         var id = new ulong[3]; // FILE_ID_INFO
@@ -86,7 +91,11 @@ static partial class Mutation
         if (directory) CheckDirectory(handle);
         else
         {
-            Require(info[10] == 1 && (info[0] & ~0x20a0u) == 0, "unsupported");
+            uint allowed = 0x20a0u;
+#if INDEX_PROBE
+            if (reuseLoose) allowed |= 1; // FILE_ATTRIBUTE_READONLY only for an existing O1 object.
+#endif
+            Require(info[10] == 1 && (info[0] & ~allowed) == 0, "unsupported");
             PlainData(handle);
         }
         var path = new StringBuilder(expected.Length + 1);
