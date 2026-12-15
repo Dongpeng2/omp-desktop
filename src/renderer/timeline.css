@@ -64,7 +64,7 @@
   margin-left: auto;
   padding: 16px 20px;
   border-radius: 18px;
-  background: var(--input);
+  background: var(--user-message);
 }
 .turns :is(.user, .tool) > div,
 .turns :is(p, li) {

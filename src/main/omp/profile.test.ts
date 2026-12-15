@@ -3,6 +3,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -12,6 +13,8 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, onTestFinished, test } from "vitest"
+import { DesktopError } from "../ipc"
+import { readRecordedRoles } from "./model-roles"
 import { readProfile } from "./profile"
 
 function isolated() {
@@ -22,6 +25,163 @@ function isolated() {
   const env = { HOME: home, USERPROFILE: home }
   return { home, cwd, env, agent: join(home, ".omp", "agent") }
 }
+
+const catalog = [
+  { provider: "local", id: "alpha", name: "비공개 표시명", reasoning: true },
+  { provider: "other", id: "alpha", name: "비공개 표시명", reasoning: false },
+]
+
+test("R11-AC5 기록된 두 층에서 확인한 후보만 표시하고 원본과 지문을 보존한다", () => {
+  const { agent, cwd, env } = isolated()
+  const project = join(cwd, ".omp")
+  mkdirSync(agent, { recursive: true })
+  mkdirSync(project)
+  const globalFile = join(agent, "config.yml")
+  const projectFile = join(project, "config.yml")
+  writeFileSync(
+    globalFile,
+    "\uFEFFmodelRoles:\r\n  default: local/alpha:low\r\n  custom: private/key\r\n",
+  )
+  writeFileSync(
+    projectFile,
+    "modelRoles: {default: other/alpha, smol: private/absent, plan: [private]}",
+  )
+  Object.defineProperty(env, "OPENAI_API_KEY", {
+    get() {
+      throw new Error("credential read")
+    },
+  })
+  const before = [readFileSync(globalFile), readFileSync(projectFile)]
+  const profile = readProfile(cwd, env)
+  expect(readRecordedRoles(cwd, profile.fingerprint, catalog, env)).toStrictEqual({
+    global: {
+      default: { provider: "local", id: "alpha", thinking: "low" },
+      smol: "unset",
+      slow: "unset",
+      plan: "unset",
+      advisor: "unset",
+    },
+    project: {
+      default: { provider: "other", id: "alpha" },
+      smol: "unavailable",
+      slow: "unset",
+      plan: "unknown",
+      advisor: "unset",
+    },
+  })
+  expect([readFileSync(globalFile), readFileSync(projectFile)]).toStrictEqual(before)
+  expect(readProfile(cwd, env)).toStrictEqual(profile)
+})
+
+test("R11-AC5 후보 목록이 비면 미지정까지 두 층 모두 확인 필요로 표시한다", () => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  writeFileSync(join(agent, "config.yml"), "modelRoles: {smol: local/alpha}")
+  const { fingerprint } = readProfile(cwd, env)
+  const unknown = {
+    default: "unknown",
+    smol: "unknown",
+    slow: "unknown",
+    plan: "unknown",
+    advisor: "unknown",
+  }
+  expect(readRecordedRoles(cwd, fingerprint, [], env)).toStrictEqual({
+    global: unknown,
+    project: unknown,
+  })
+  expect(existsSync(join(cwd, ".omp"))).toBe(false)
+})
+
+test("R11-AC5 역할을 가리는 환경과 별도 프로필은 값을 읽지 않고 거부한다", () => {
+  const { cwd, env } = isolated()
+  const { fingerprint } = readProfile(cwd, env)
+  for (const key of [
+    "PI_SMOL_MODEL",
+    "pi_slow_model",
+    "PI_PLAN_MODEL",
+    "PI_ADVISOR_MODEL",
+    "PI_DEFAULT_MODEL",
+    "OMP_MODEL",
+    "PI_CONFIG_FILES",
+    "OMP_PROFILE",
+    "OMP_AUTH_BROKER_TOKEN",
+  ]) {
+    const masked = Object.defineProperty({ ...env }, key, {
+      get() {
+        throw new Error("override read")
+      },
+    })
+    expect(() => readRecordedRoles(cwd, fingerprint, catalog, masked), key).toThrow(
+      new DesktopError("unsupported"),
+    )
+  }
+})
+
+test("R11-AC5 기본 경로만 허용하고 지문이 일치해도 재지정한 설정은 열지 않는다", () => {
+  const { home, agent, cwd, env } = isolated()
+  const defaults = {
+    ...env,
+    PI_CONFIG_DIR: ".omp",
+    PI_CODING_AGENT_DIR: agent,
+    XDG_CONFIG_HOME: join(home, ".config"),
+  }
+  const { fingerprint } = readProfile(cwd, env)
+  expect(readRecordedRoles(cwd, fingerprint, catalog, defaults).global.default).toBe("unset")
+  for (const override of [
+    { PI_CONFIG_DIR: ".other" },
+    { PI_CODING_AGENT_DIR: join(home, "other") },
+    { XDG_CONFIG_HOME: join(home, "xdg") },
+  ]) {
+    const redirected = { ...env, ...override }
+    const profile = readProfile(cwd, redirected)
+    expect(() => readRecordedRoles(cwd, profile.fingerprint, catalog, redirected)).toThrow(
+      new DesktopError("unsupported"),
+    )
+  }
+})
+
+test.each([
+  ["global", "config.yaml"],
+  ["global", "settings.json"],
+  ["project", "config.yaml"],
+  ["project", "settings.json"],
+])("R11-AC5 %s에 %s가 있으면 config.yml에 가려져도 거부한다", (scope, name) => {
+  const { agent, cwd, env } = isolated()
+  const dir = scope === "global" ? agent : join(cwd, ".omp")
+  mkdirSync(dir, { recursive: true })
+  const primary = join(dir, "config.yml")
+  const alternate = join(dir, name)
+  writeFileSync(primary, "modelRoles: {default: local/alpha}")
+  const { fingerprint } = readProfile(cwd, env)
+  const marker = Buffer.from('{"modelRoles":{"default":"private/alternate"}}')
+  writeFileSync(alternate, marker)
+  expect(() => readRecordedRoles(cwd, fingerprint, catalog, env)).toThrow(
+    new DesktopError("unsupported"),
+  )
+  expect(readFileSync(alternate)).toStrictEqual(marker)
+})
+
+test("R11-AC5 점 표기 역할이 함께 있으면 겹치는 원문의 일부만 채택하지 않는다", () => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  writeFileSync(
+    join(agent, "config.yml"),
+    "modelRoles: {default: local/alpha}\nmodelRoles.default: private/alternate",
+  )
+  const { fingerprint } = readProfile(cwd, env)
+  expect(() => readRecordedRoles(cwd, fingerprint, catalog, env)).toThrow(
+    new DesktopError("unsupported"),
+  )
+})
+
+test("R11-AC5 프로젝트 설정이 없어도 작업 위치가 사라지면 기록을 표시하지 않는다", () => {
+  const { cwd, env, home } = isolated()
+  const { fingerprint } = readProfile(cwd, env)
+  renameSync(cwd, join(home, "이동"))
+  expect(() => readRecordedRoles(cwd, fingerprint, catalog, env)).toThrow(
+    new DesktopError("conflict"),
+  )
+})
 
 test("R02-AC1 · R11-AC1 기본 모델이 없는 사용자 홈은 관리 조회에 허용하고 생성하지 않는다", () => {
   const { cwd, env, agent } = isolated()
@@ -75,6 +235,10 @@ test("R04-AC4 같은 내용의 설정 파일로 교체해도 전송에 사용한
   renameSync(file, join(agent, "previous.yml"))
   writeFileSync(file, text)
   expect(readProfile(cwd, env).fingerprint).not.toBe(before.fingerprint)
+  expect(() => readRecordedRoles(cwd, before.fingerprint, [], env)).toThrow(
+    new DesktopError("conflict"),
+  )
+  expect(readFileSync(file)).toStrictEqual(Buffer.from(text))
 })
 
 test("R04-AC4 설정을 덮는 환경은 값 조회 없이 전송만 막고 관리용 조회는 유지한다", () => {

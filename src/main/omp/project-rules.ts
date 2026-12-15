@@ -27,7 +27,7 @@ type Guard = (ctx: WorkspaceContext, document: RuleDocument) => void
 type PlannedChange = RuleChange & { output?: { after: Buffer; sha256: string } }
 type Plan = {
   keys: readonly RuleKey[]
-  index: object
+  index?: object
   changes: Map<RuleDocument, PlannedChange>
 }
 type Review = {
@@ -175,10 +175,7 @@ export class RulePreview {
     const keys = [...request.keys]
     const documents = await this.verified(slot)
     if (slot.planId !== planId) throw new DesktopError("stale")
-    const { root, repository, objects } = this.check(slot)
-    const index = await inspectIndex(root, repository, objects)
-    this.check(slot)
-    if (slot.planId !== planId) throw new DesktopError("stale")
+
     const changes = new Map<RuleDocument, PlannedChange>()
     const files: RuleChange[] = []
     function add(file: RuleChange, after?: Buffer) {
@@ -214,6 +211,24 @@ export class RulePreview {
           kind === "append" || name === "AGENTS.md" ? result.bytes : undefined,
         )
     }
+    let index: object | undefined
+    if (files.some((file) => file.kind === "append")) {
+      const { root, repository, objects } = this.check(slot)
+      let readOnly: RuleComparison["readOnly"]
+      try {
+        index = await inspectIndex(root, repository, objects)
+      } catch (error) {
+        if (
+          !(error instanceof DesktopError) ||
+          (error.code !== "conflict" && error.code !== "unsupported")
+        )
+          throw error
+        readOnly = error.code
+      }
+      this.check(slot)
+      if (slot.planId !== planId) throw new DesktopError("stale")
+      if (readOnly) return { planId, files, readOnly }
+    }
     slot.plan = { keys, index, changes }
     return { planId, files }
   }
@@ -240,12 +255,7 @@ export class RulePreview {
     slot.plan = undefined
     try {
       const change = plan.changes.get(document)
-      if (
-        change?.kind !== kind ||
-        !change.output ||
-        (kind === "create" &&
-          (document !== "AGENTS.md" || plan.keys.some((key) => key !== "tdd" && key !== "sdd")))
-      )
+      if (change?.kind !== "append" || !change.output || !plan.index)
         throw new DesktopError("unsupported")
       const { suggestion } = change
       const { after, sha256 } = change.output

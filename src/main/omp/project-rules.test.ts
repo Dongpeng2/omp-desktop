@@ -715,6 +715,54 @@ test("R12-AC10 열린 편집기와 확인 중 생긴 해당 문서의 미저장�
   expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
 })
 
+test.each(["잠금", "분리 색인"])(
+  "R12-AC9 Git %s에서도 내용을 비교하되 해당 계획으로 쓰지 않는다",
+  async (reason) => {
+    const { cwd, target, db, preview, git } = setup()
+    const path = join(cwd, "AGENTS.md")
+    git("init", "--quiet")
+    const lock = join(cwd, ".git", "index.lock")
+    if (reason === "잠금") writeFileSync(lock, "")
+    else git("config", "core.splitIndex", "true")
+    const { reviewId } = await preview.inspect(target)
+    const input = { ...target, reviewId, keys: ["tdd" as const] }
+    const missing = await preview.compare(input)
+    expect(missing.files[0]?.kind).toBe("create")
+    expect(missing.readOnly).toBeUndefined()
+    writeFileSync(path, "원본")
+    const review = await preview.inspect(target)
+    const current = { ...input, reviewId: review.reviewId }
+    const view = await preview.compare(current)
+    expect(view.readOnly).toBe(reason === "잠금" ? "conflict" : "unsupported")
+    expect(view.files).toEqual([
+      {
+        name: "AGENTS.md",
+        kind: "append",
+        suggestion: expect.stringContaining("테스트 우선 개발"),
+      },
+    ])
+    const reply = { requestId: randomUUID(), ok: true, data: view }
+    expect(rulesApi.compare.response.parse(reply)).toEqual(reply)
+    if (reason === "잠금") rmSync(lock)
+    else git("config", "--unset", "core.splitIndex")
+    const request = {
+      ...target,
+      reviewId: review.reviewId,
+      planId: view.planId,
+      document: "AGENTS.md" as const,
+    }
+    await expect(preview.apply(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+    expect(readFileSync(path, "utf8")).toBe("원본")
+    expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+    const fresh = await preview.compare(current)
+    expect(fresh.readOnly).toBeUndefined()
+    await expect(
+      preview.apply({ ...request, planId: fresh.planId }, async () => {}, guard),
+    ).resolves.toEqual({ status: "applied" })
+    expect(readFileSync(path, "utf8")).toContain("테스트 우선 개발")
+  },
+)
+
 test.each(["전", "중"])("R12-AC10 확인 %s 인덱스만 바뀌어도 충돌이다", async (when) => {
   const { cwd, db, preview, compare, git, objects } = setup()
   const path = join(cwd, "AGENTS.md")
@@ -869,7 +917,11 @@ test("R12-AC8·9 응답은 네 문서 순서와 해당 정보만 허용한다", 
   }
   const file = { name: "AGENTS.md", kind: "append", suggestion: "a" }
   const planId = randomUUID()
-  for (const data of [{ files: [file] }, { files: [file], planId: "invalid" }]) {
+  for (const data of [
+    { files: [file] },
+    { files: [file], planId: "invalid" },
+    { files: [file], planId, readOnly: "forged" },
+  ]) {
     expect(rulesApi.compare.response.safeParse({ ...reply, data }).success).toBe(false)
   }
   for (const files of [

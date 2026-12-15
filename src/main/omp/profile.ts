@@ -73,7 +73,7 @@ function staticValue(node: unknown, names: Set<string>) {
   return value
 }
 
-function parseConfig(bytes: Buffer, name: string, names: Set<string>) {
+export function parseConfig(bytes: Buffer, name: string, names: Set<string>, roleLayer = false) {
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
     if (/^%/m.test(text)) throw new DesktopError("unsupported")
@@ -99,6 +99,8 @@ function parseConfig(bytes: Buffer, name: string, names: Set<string>) {
         if (!isScalar(pair.key) || typeof pair.key.value !== "string")
           throw new DesktopError("unsupported")
         const field = pair.key.value
+        if (roleLayer && node === doc.contents && field.startsWith("modelRoles."))
+          throw new DesktopError("unsupported")
         if (seen.has(field) || /^(?:<<|__proto__|constructor|prototype)$/.test(field))
           throw new DesktopError("unsupported")
         seen.add(field)
@@ -113,7 +115,7 @@ function parseConfig(bytes: Buffer, name: string, names: Set<string>) {
         }
       }
     })
-    return doc
+    return { doc, text }
   } catch (error) {
     if (error instanceof DesktopError) throw error
     throw new DesktopError("unsupported")
@@ -230,6 +232,7 @@ function safeProvider(name: unknown, provider: unknown) {
 export function readProfile(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
+  recorded?: { global?: unknown; project?: unknown },
 ): {
   agent: string
   fingerprint: string
@@ -244,6 +247,7 @@ export function readProfile(
     const name = raw.toUpperCase()
     if (/^(?:OMP_AUTH_BROKER_.*|OMP_PROFILE|PI_CONFIG_FILES)$/.test(name))
       throw new DesktopError("unsupported")
+    if (recorded && /^(?:PI|OMP)_(?:.*_)?MODEL$/.test(name)) throw new DesktopError("unsupported")
     if (
       /^(?:USERPROFILE|HOME|HOMEDRIVE|HOMEPATH|PI_CODING_AGENT_DIR|PI_CONFIG_DIR|XDG_CONFIG_HOME)$/.test(
         name,
@@ -281,6 +285,11 @@ export function readProfile(
   const agent = local(env.PI_CODING_AGENT_DIR ?? join(root, "agent"))
   const project = join(local(cwd), ".omp")
   const xdg = local(env.XDG_CONFIG_HOME ?? join(home, ".config"))
+  if (
+    recorded &&
+    (config !== ".omp" || agent !== join(root, "agent") || xdg !== join(home, ".config"))
+  )
+    throw new DesktopError("unsupported")
   const hash = createHash("sha256").update(`${agent}\0${cwd}\0${root}\0${xdg}`)
   const watched = [root, agent, project, xdg]
   function watch(dir: string, name: string) {
@@ -290,6 +299,12 @@ export function readProfile(
   }
   try {
     checkDirectories(watched)
+    if (recorded) {
+      for (const dir of [home, cwd]) {
+        if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
+          throw new DesktopError("conflict")
+      }
+    }
     // 19.6.0은 CLI 설정을 병합하기 전에 dotenv로 프로필과 overlay를 바꿀 수 있다.
     // 비밀을 포함할 수 있으므로 본문은 읽지 않는다.
     for (const dir of [home, root, agent, cwd]) {
@@ -299,11 +314,11 @@ export function readProfile(
     if (lstatSync(watch(xdg, "omp"), { throwIfNoEntry: false }))
       throw new DesktopError("unsupported")
     let defaultModel: string | undefined
-    function load(path: string, models = false) {
+    function load(path: string, source: "global" | "project" | "models") {
       const bytes = readFile(path, hash)
       if (!bytes) return false
-      const doc = parseConfig(bytes, path, names)
-      if (models) {
+      const { doc } = parseConfig(bytes, path, names, !!recorded && source !== "models")
+      if (source === "models") {
         if (doc.contents && !fields(doc.contents, (key) => key === "providers")) chatSafe = false
         const providers = doc.get("providers")
         if (providers !== undefined) {
@@ -318,6 +333,8 @@ export function readProfile(
         if (doc.hasIn(["auth", "broker", "url"]) || doc.hasIn(["auth.broker.url"]))
           throw new DesktopError("unsupported")
         if (doc.contents && !safeSettings(doc.contents)) chatSafe = false
+        // 지문을 계산한 바이트에서 파싱한 노드만 전달하고 프로필에는 보관하지 않는다.
+        if (recorded) recorded[source] = doc.get("modelRoles")
         const role = doc.getIn(["modelRoles", "default"])
         if (role !== undefined)
           defaultModel = typeof role === "string" && role.trim() ? role.trim() : undefined
@@ -328,13 +345,24 @@ export function readProfile(
       const yml = watch(agent, `${name}.yml`)
       const yaml = watch(agent, `${name}.yaml`)
       const json = watch(agent, legacy)
-      if (load(yml, name === "models") || load(yaml, name === "models")) return true
+      const source = name === "models" ? "models" : "global"
+      if (load(yml, source) || load(yaml, source)) return true
       if (lstatSync(json, { throwIfNoEntry: false })) throw new DesktopError("unsupported")
       return false
     }
-    loadGlobal("config", "settings.json")
-    load(watch(project, "settings.json"))
-    load(watch(project, "config.yml"))
+    if (recorded) {
+      for (const dir of [agent, project]) {
+        for (const name of ["config.yaml", "settings.json"]) {
+          if (lstatSync(watch(dir, name), { throwIfNoEntry: false }))
+            throw new DesktopError("unsupported")
+        }
+      }
+      load(watch(agent, "config.yml"), "global")
+    } else {
+      loadGlobal("config", "settings.json")
+      load(watch(project, "settings.json"), "project")
+    }
+    load(watch(project, "config.yml"), "project")
     const models = loadGlobal("models", "models.json")
     return {
       agent,

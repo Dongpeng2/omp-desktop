@@ -202,15 +202,43 @@ for (const ko of [true, false]) {
       await expect(settings).toBeVisible()
       await settings.getByRole("searchbox").fill("AGENTS.md")
       await settings.getByRole("searchbox").press("Enter")
+      if (!ko) {
+        const admin = join(folder, ".git", "worktrees")
+        const names = await readdir(admin)
+        if (names.length !== 1 || !names[0]) throw Error("expected-one-worktree")
+        const lock = join(admin, names[0], "index.lock")
+        await writeFile(lock, "test", { flag: "wx" })
+        try {
+          await inspect.click()
+          await tdd.check()
+          await compare.click()
+          await expect(preview.or(settings.getByRole("alert"))).toBeVisible()
+          await page.screenshot({ path: info.outputPath("rules-locked.png") })
+          await expect(preview).toContainText("Git is busy")
+          await expect(preview).toContainText("테스트 우선 개발")
+          await expect(button(page, "Append to AGENTS.md…")).toHaveCount(0)
+          expect(await readFile(file, "utf8")).toBe(original)
+          expect(await readFile(lock, "utf8")).toBe("test")
+        } finally {
+          await rm(lock)
+        }
+      }
       const selectAppend = async () => {
         await inspect.click()
         await tdd.check()
         await compare.click()
         await expect(preview).toContainText("테스트 우선 개발")
       }
-      await selectAppend()
-      await page.screenshot({ path: info.outputPath("rules-append.png") })
       const append = button(page, ko ? "AGENTS.md에 추가…" : "Append to AGENTS.md…")
+      if (ko) await selectAppend()
+      else {
+        await expect(tdd).toBeChecked()
+        await compare.click()
+        await expect(append).toBeVisible()
+        await expect(preview).not.toContainText("Git is busy")
+        await expect(preview).toContainText("테스트 우선 개발")
+      }
+      await page.screenshot({ path: info.outputPath("rules-append.png") })
       await expect(append).toBeInViewport({ ratio: 1 })
       const title = ko ? "이 문서에 구역을 추가할까요?" : "Append sections to this file?"
       const action = ko ? "추가" : "Append"
