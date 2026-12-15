@@ -20,7 +20,7 @@
   padding-inline: 8px;
   border-radius: var(--radius);
   background: var(--selected);
-  color: var(--accent);
+  color: var(--selected-fg);
   font-size: var(--meta);
   font-weight: 600;
 }

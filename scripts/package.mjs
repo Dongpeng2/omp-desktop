@@ -293,6 +293,7 @@ export async function wrapper({ ...options }) {
         "/optimize+",
         "/platform:x64",
         "/target:winexe",
+        `/win32icon:${join(native, "../mark.ico")}`,
         "/codepage:65001",
         "/r:System.IO.Compression.dll",
         "/r:System.IO.Compression.FileSystem.dll",

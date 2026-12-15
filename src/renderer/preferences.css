@@ -59,7 +59,7 @@
 }
 .settings-side nav button[aria-current="page"] {
   background: var(--selected);
-  color: var(--accent);
+  color: var(--selected-fg);
   font-weight: 600;
 }
 .settings-side nav button[aria-current="page"]::before {
