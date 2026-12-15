@@ -49,6 +49,10 @@ jobs:
       - run: pnpm test:e2e
 
   omp:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -72,4 +76,4 @@ jobs:
           if ((Get-FileHash -LiteralPath $exe).Hash -ne "691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3") { throw "OMP digest mismatch" }
           if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne "Valid") { throw "Invalid OMP signature" }
           "OMP_TEST_EXE=$exe" >> $env:GITHUB_ENV
-      - run: pnpm test:omp
+      - run: pnpm test:omp --shard=${{ matrix.shard }}/${{ strategy.job-total }}

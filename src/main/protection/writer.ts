@@ -436,9 +436,15 @@ export async function publish(ctx: OwnerContext, writes: readonly Write[]): Prom
     const ids = new Set<string>(batch.map(({ row }) => row.id))
     const open = db.prepare(`SELECT id,relativePath,restoreId FROM mutations
       WHERE (workspaceId=? OR rootIdentity=?) AND state NOT IN ('completed','cancelled')`)
+    const edits =
+      owner.kind !== "editor-save" &&
+      db.prepare(`SELECT 1 WHERE
+      EXISTS (SELECT 1 FROM editorDrafts WHERE rootIdentity=$root AND pathKey=$path) OR
+      EXISTS (SELECT 1 FROM openEditor WHERE rootIdentity=$root AND pathKey=$path)`)
     function guard() {
       assertOwner(ctx)
       binding?.verify()
+      if (edits) for (const path of paths) check(!edits.get({ root: ctx.root.identity, path }))
       for (const pending of open.all(ctx.workspaceId, ctx.root.identity)) {
         if (typeof pending.id === "string" && ids.has(pending.id)) continue
         // 중단된 복원의 이미 적용된 파일만 별도 승인을 거쳐 되돌릴 수 있다.

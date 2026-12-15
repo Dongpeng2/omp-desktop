@@ -24,17 +24,17 @@ import { afterAll, beforeAll, expect, test } from "vitest"
 
 let base: string
 let helper: string
-let indexProbe: string
+let interrupted: string
 beforeAll(() => {
   base = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-native-"))
   const output = join(base, "bin")
   execFileSync(process.execPath, ["scripts/build-mutation.mjs", output], { windowsHide: true })
   helper = join(output, "mutation.exe")
-  const probe = join(base, "probe")
-  execFileSync(process.execPath, ["scripts/build-mutation.mjs", probe, "--index-probe"], {
+  const fault = join(base, "after-rename")
+  execFileSync(process.execPath, ["scripts/build-mutation.mjs", fault, "--fault-rename"], {
     windowsHide: true,
   })
-  indexProbe = join(probe, "mutation.exe")
+  interrupted = join(fault, "mutation.exe")
 })
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
@@ -98,7 +98,7 @@ async function run(
     stop: () => void,
   ) => Promise<void>,
   exit: 0 | 1 | "parent" | "helper" = 0,
-  build: "product" | "probe" = "product",
+  binary = helper,
 ) {
   const executable = build === "probe" ? indexProbe : helper
   const options = {
@@ -109,11 +109,11 @@ async function run(
   }
   const proc =
     exit === "parent"
-      ? spawn(process.execPath, ["-e", grandparent, owner, executable], {
+      ? spawn(process.execPath, ["-e", grandparent, owner, binary], {
           ...options,
           stdio: ["pipe", "pipe", "pipe", "ipc"],
         })
-      : spawn(executable, [], options)
+      : spawn(binary, [], options)
   const closed = once(proc, "close")
   const { stdin, stdout, stderr } = proc
   if (!stdin || !stdout || !stderr) throw new Error("테스트 파이프 연결 실패")
@@ -790,7 +790,7 @@ async function returned(parent: string, file: string) {
 test.each(["parent", "helper", "hardlink"] as const)(
   "복귀 이름 변경 직후 %s 중단·경합 시 원본을 되돌려 놓고 준비본을 보존한다",
   async (source) => {
-    // 이름 변경 알림을 받아 복귀 후 해시를 재검사하는 동안 경합을 일으킨다.
+    // 이름 변경을 직접 관찰하고, 도우미가 검증을 끝내기 전에 해당 지점에서 중단한다.
     const { command, parent, file, path, held, stage } = detached(
       Buffer.alloc(16 * 1024 * 1024, bytes),
     )
@@ -803,11 +803,14 @@ test.each(["parent", "helper", "hardlink"] as const)(
         const renamed = returned(parent, file)
         send("GO\n")
         await renamed
+        expect(await read()).toBe("RENAMED")
         if (source !== "hardlink") return stop()
         linkSync(path, alias)
+        send("GO\n")
         expect(await read()).toBe("ERROR unsupported")
       },
       source === "hardlink" ? 1 : source,
+      interrupted,
     )
     expect(existsSync(held)).toBe(false)
     expect(identity(path)).toBe(command[7])

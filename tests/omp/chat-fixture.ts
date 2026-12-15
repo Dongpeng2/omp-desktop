@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { writeFile } from "node:fs/promises"
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { createServer, type ServerResponse } from "node:http"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test as desktop } from "./environment"
 
@@ -58,7 +59,7 @@ function provider() {
     if (!res || !call || res.destroyed || res.writableEnded) throw new Error("inactive request")
     return { res, call }
   }
-  function chunk(n: number, text: string, stop = false, usage?: CompletionUsage) {
+  function chunk(n: number, text: string, stop = false, tools?: object[], usage?: CompletionUsage) {
     const { res, call } = active(n)
     const first = !res.headersSent
     if (first)
@@ -66,23 +67,49 @@ function provider() {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache",
       })
-    const delta = { ...(first && { role: "assistant" }), ...(text && { content: text }) }
+    const delta = {
+      ...(first && { role: "assistant" }),
+      ...(text && { content: text }),
+      ...(tools?.length && { tool_calls: tools }),
+    }
     const data = {
       id: `turn-${n}`,
       object: "chat.completion.chunk",
       created: Math.floor(Date.now() / 1000),
       model: call.model,
       usage,
-      choices: [{ index: 0, delta, finish_reason: stop ? "stop" : null }],
+      choices: [{ index: 0, delta, finish_reason: stop ? (tools ? "tool_calls" : "stop") : null }],
     }
     res.write(`data: ${JSON.stringify(data)}\n\n`)
   }
   return {
     calls,
     chunk,
+    tool(
+      n: number,
+      name: string,
+      args: Record<string, unknown>,
+      second?: { name: string; args: Record<string, unknown> },
+    ) {
+      const { res } = active(n)
+      const calls = [{ name, args }, ...(second ? [second] : [])]
+      chunk(
+        n,
+        "",
+        false,
+        calls.map(({ name, args }, index) => ({
+          index,
+          id: `tool-${n}-${index}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        })),
+      )
+      chunk(n, "", true, [])
+      res.end("data: [DONE]\n\n")
+    },
     finish(n: number, text?: string, usage?: CompletionUsage) {
       if (text) chunk(n, text)
-      chunk(n, "", true, usage)
+      chunk(n, "", true, undefined, usage)
       active(n).res.end("data: [DONE]\n\n")
     },
     reject(n: number, status: number) {
@@ -137,4 +164,19 @@ export const test = desktop.extend<{ chat: ReturnType<typeof provider> }>({
       await chat.close()
     }
   },
+})
+
+// 파일·도구 시험의 프로젝트는 앱 데이터 보호 영역과 겹치면 안 된다.
+export const toolTest = test.extend<{ toolRoot: string }>({
+  toolRoot: [
+    async ({ browserName }, use) => {
+      const dir = await mkdtemp(join(await realpath(tmpdir()), `omp-tools-${browserName}-`))
+      try {
+        await use(dir)
+      } finally {
+        await rm(dir, { recursive: true, force: true, maxRetries: 5 })
+      }
+    },
+    { auto: true },
+  ],
 })

@@ -12,16 +12,20 @@ R01–R03, R07–R10, R14–R15, R17의 저장 기준이다. 앱 데이터는 Wi
 | `workspaces` | `id, projectId, kind(local/worktree), rootKey, repoKey?, identity, retiredAt?` — 활성 행에만 `rootKey`가 유일하고 활성 Local은 프로젝트당 하나다. 제거·경로 교체 시 이전 행과 필요시 이전 프로젝트를 비활성화한 뒤 새 행을 만든다. 옛 세션·복구 자료는 연결 끊김으로 보존한다. |
 | `worktreeIntents` | `id, projectId, displayPath UNIQUE, branch, oid, repoKey, createdAt` — 승인·재검사 후 Git 명령보다 먼저 커밋한다. 생성 확인 후 실제 작업 위치 등록과 같은 트랜잭션으로 지운다. |
 | `terminalShortcuts` | `id, workspaceId, title, command, revision` — 사용자가 명시적으로 등록한 명령만 보관하며 실행 전 실제 작업 위치와 내용을 확인한다. 설정 내보내기·진단에서 제외한다. |
+| `terminalLeases` | `workspaceId, terminalId, generation, jobKey, shellId, state` — 열기 전 세대별 256비트 무작위 Job 이름과 `opening`을 기록한다. 동일 사용자의 전용 임시 증거(PID·FILETIME 생성 시각·exe 정체)는 소멸 확인에만 쓴다. 실행 권한·명령·출력은 보존하지 않는다. 종료와 소멸 확인 후 해당 증거만 삭제한다. 설정 내보내기·진단에서 제외한다. |
 | `sessions` / `sessionIndex` | `id, workspaceId` / `sessionId UNIQUE, storeKey, ompSessionId, title, pinned, sortOrder, archivedAt?, deletedAt?, lastOpenedAt` — OMP 저장 위치와 ID 조합 `(storeKey, ompSessionId)`은 유일하다. 프로젝트·보관 상태·최근순으로 목록을 찾고 제목과 프로젝트명으로 검색한다. |
 | `githubBindings` | `projectId, host, accountKey, login, remoteName, repositoryKey` — `(projectId, remoteName)`당 하나. 표시 이름이 아닌 인증 주체와 원격을 함께 고정한다. |
 | `runs` | `id, sessionId, state, startedAt, endedAt?, stopReason?` — 실행 의도부터 전체 종료까지 추적한다. 복구용 상태이지 실행 명령이나 승인 내역이 아니다. |
 | `requests` | `id, sessionId, runId, kind, revision, body, anchor, reason?` — 전송 직전 같은 세션·실행에 편집 버전별로 입력을 한 번만 묶는다. 명시적 거절 뒤에는 기존 거절 기록을 유지하고 새 요청 ID로만 다시 보낼 수 있다. 새 초안과 분리해 원본 저장을 검증할 때까지만 보전하며, 회수·거절·미확정 입력은 사용자가 복구하거나 폐기를 승인하기 전에는 없애지 않는다. |
-| `recovery` | `sessionId, kind(composer/editor), itemKey, revision, baseHash?, body, updatedAt` — `(sessionId, kind, itemKey)`별 최신 초안. 편집기는 작업 루트 기준 상대 경로와 열었을 때의 파일 해시를 쓴다. |
+| `recovery` | `sessionId, kind(composer), itemKey, revision, body, updatedAt` — 세션별 입력 초안. 예전 편집기 복구 행은 임의 변환·삭제하지 않는다. |
+| `editorDrafts` | `draftId, workspaceId, rootIdentity, relativePath, version, revision, ciphertext, updatedAt` — 실제 작업 폴더·파일별 한 미저장본. Windows 사용자 암호화 안에 원본·편집본과 소유 정보(위치·버전·세대)를 함께 대조한다. 새 보관본은 해당 Windows 사용자가 풀 수 있는 보호 키와 본문을 같은 행에 기록한다. 이전 보관본은 읽을 수 있을 때만 다음 편집에서 새 형식으로 바꾼다. 키가 없거나 다른 PC에서 가져온 Portable 자료는 평문으로 대체하지 않는다. 설정·진단·모델 전송에서 제외한다. |
+| `mutations` 편집 기록 | 저장 시 사용자 승인과 실제 디스크 대조를 마친 기존 파일에 한해 편집기 소유 변경 기록(대화 ID 없음)을 만든다. 나머지 변경은 대화 ID가 필수다. 원본·기대값은 로컬 사용자용 복구 영역에 평문으로 남으며 자동 폐기하지 않는다. 준비·분리·게시·종료 각 단계의 트랜잭션 안에서 편집 버전과 충돌을 재검사하고 성공한 그 버전만 저장 완료 처리한다. 미해결 변경의 소유자는 그대로 두고, 같은 폴더를 막는 다른 대화·보관·휴지통·편집기 기록까지 실제 작업 폴더 기준으로 복구 화면에서 확인한다. |
 | `checkpoints` / `changes` | `id, runId, state, createdAt, sourceRef?` / `checkpointId, relativePath, beforeRef, afterRef?, indexBefore, indexAfter?, attribution` — 한 지점에서 경로별 하나. 참조는 복원 가능한 원본과 해시·종류·모드를 식별한다. 파일 부재와 빈 파일을 구별한다. |
 | `restores` / `restoreItems` | `id, checkpointId, state` / `restoreId, relativePath, preRef, preHash, expectedHash, state` — 쓰기 전에 복원 직전 원본 및 기대 결과를 기록한다. 중단 후 현재본이 양쪽 어디에도 맞지 않으면 충돌이다. |
 | `usage` | 세션·원본 종류·행 ID로 중복을 막는다. 검증한 행 해시, 발생·조회 시각, 당시 Provider·모델·API, 종료 상태, 입력·출력·캐시 토큰과 OMP가 제공한 비용·단위만 담는다. 같은 세션의 마지막 완결 행 위치와 접두부 해시를 측정값과 원자적으로 갱신한다. 이전 행은 추정해서 대응시키지 않는다. |
 | `mutations` | 작업·편집·복원·복원 취소별 파일 변경 원장. 의도 ID, 작업 위치·세션·실행·세대·도구 호출과 출처, 순서, 부모 정체·원래 경로·인덱스·직전/예상/관찰 원본, 고유 준비·분리 이름, 새 파일 정체와 상태를 기록한다. 편집기 저장만 세션이 없고 작업 위치와 편집 세대·초안 ID·버전에 귀속된다. 그 외 기록은 원래 세션이 필수다. |
-| `notifications` | `id, sessionId, runId?, kind, targetKey?, createdAt, readAt?` — 내용을 복제하지 않고 상태와 이동 대상을 보관한다. 만료된 승인 요청은 실행할 수 없다. |
+| `notifications` | `id, sessionId, runId, kind, targetKey?, createdAt, readAt?` — 질문·승인은 사용자 요청의 앱 발급 UUID만, 완료·오류는 빈 대상만 허용한다. 실행/세션 소유 관계와 사건별 중복을 검사하며 읽음 시각만 한 번 정한다. 원문·경로·외부 ID를 저장하지 않고 부적합한 이전 행은 마이그레이션 전체를 취소해 보존한다. |
+| `notificationResult` | 완료 알림별로 실행 시작·종료의 원본 행 경계와 해당 범위까지의 제목 제외 지문만 기록한다. 실행 종료·완료 기록과 함께 확정하며 다시 쓸 수 없다. 동일한 세션 원본을 확인하지 못하면 다른 결과로 대체하지 않는다. |
 | `appState` | 단일 행 `cleanExit, selectedSessionId?, openItems` — 열어 둔 탭·파일 식별자만 저장한다. PID나 활성 권한을 복원하지 않는다. |
 
 Windows 저장 세부 사항: `projects`, `sessionIndex`는 각각 변경 검사용 `revision`을 가진다. `workspaces.displayPath`는 해당 작업 위치의 실제 경로다. `appState`는 `id=1`인 단일 행이며 프로젝트만 선택한 경우를 위한 `selectedProjectId?`와 마지막으로 연결을 확인한 `runtimePath?`, `runtimeIdentity?`를 포함한다. 설치본 식별 정보는 재검증 대조용이지 실행 권한이 아니다. 설정 백업·진단으로 내보내지 않는다.

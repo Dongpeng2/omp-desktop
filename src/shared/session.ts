@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { operation } from "./ipc"
+import { toolMode } from "./tools"
 
 const id = z.uuid()
 const path = z.string().min(1).max(32767)
@@ -53,7 +54,7 @@ export const draft = z.strictObject({
   body: z.string().max(1024 * 1024),
   revision: z.int().nonnegative(),
 })
-const snapshot = z.strictObject({
+export const snapshot = z.strictObject({
   session: sessionSchema,
   workspace,
   generation: id,
@@ -93,6 +94,7 @@ export const sessionApi = {
   ),
   create: operation("session:create", location, snapshot),
   open: operation("session:open", scopeSchema, snapshot),
+  tools: operation("session:tools", disconnected.extend({ mode: toolMode.nullable() }), snapshot),
   edit: operation(
     "session:edit",
     edit,

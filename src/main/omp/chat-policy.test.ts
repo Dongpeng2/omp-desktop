@@ -43,6 +43,7 @@ test("R04-AC4 모델·역할·권한은 덮지 않고 명령·자동 대체와 �
     providers: { anthropic: { serverSideFallback: false } },
     mcp: { shared: false, enableProjectConfig: false },
     tools: { commands: false },
+    ask: { timeout: 0, notify: "off" },
     advisor: { enabled: false },
     plan: { defaultOnStartup: false },
     skills: { enableSkillCommands: false },

@@ -5,6 +5,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -19,7 +20,7 @@ import { expect, onTestFinished, test } from "vitest"
 import { gitCommand } from "../git/command"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
-import { captureIndex, verifyCandidate } from "./git-index"
+import { captureIndex, inspectIndex } from "./git-index"
 import { objectHelper } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { indexRef } from "./types"
@@ -297,6 +298,34 @@ function setup() {
   mkdirSync(data)
   return { dir, cwd, root: inspectRoot(cwd), objects: new Objects(data, objectHelper) }
 }
+
+test("R08-AC3 승인 전에는 파일과 인덱스의 복구 사본 없이 같은 인덱스 기준만 읽는다", async () => {
+  const { root, cwd, objects } = setup()
+  await expect(inspectIndex(root, undefined, objects)).resolves.toEqual({ git: false })
+  git(cwd, "init", "-q")
+  await expect(inspectIndex(root, undefined, objects)).rejects.toThrow("denied")
+  expect(await inspectIndex(root, root, objects)).toMatchObject({
+    git: true,
+    index: { exists: false },
+  })
+  writeFileSync(join(cwd, "f"), "staged")
+  git(cwd, "add", ".")
+  const path = join(cwd, ".git", "index")
+  const bytes = readFileSync(path)
+  const version = await inspectIndex(root, root, objects)
+  expect(readdirSync(objects.directory)).toEqual([])
+  expect(readFileSync(path)).toEqual(bytes)
+  const ref = await captureIndex(root, root, objects)
+  if (!ref.git) throw new Error("missing index")
+  expect(version).toEqual({
+    git: true,
+    commonIdentity: ref.commonIdentity,
+    adminIdentity: ref.adminIdentity,
+    index: ref.index,
+  })
+  writeFileSync(path, Buffer.concat([bytes, Buffer.alloc(1)]))
+  await expect(inspectIndex(root, root, objects)).rejects.toThrow("io")
+})
 
 test("R10-AC1 상위 저장소를 추론하지 않고 루트에 Git이 생기면 비Git 기준을 거절한다", async () => {
   const { dir, root, cwd, objects } = setup()

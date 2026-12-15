@@ -33,6 +33,7 @@ try {
       "/reference:System.dll",
       "/reference:System.Core.dll",
       "/reference:System.Numerics.dll",
+      "/reference:System.Security.dll",
       "/out:" + binary,
       ...files,
     ],

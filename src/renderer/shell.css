@@ -98,7 +98,7 @@ kbd {
 }
 .sidebar,
 .tools,
-.terminal,
+.term-deck,
 .conversation {
   min-height: 0;
   height: 100%;
@@ -131,10 +131,9 @@ kbd {
   padding: 8px 10px;
   overflow-wrap: anywhere;
 }
-.sidebar-settings {
+.project-tree + button {
   margin-top: 8px;
 }
-.terminal p,
 .tools p {
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -243,7 +242,7 @@ kbd {
   }
 }
 .tools,
-.terminal {
+.term-deck {
   background: var(--tool);
 }
 .tools {
@@ -267,12 +266,6 @@ kbd {
   gap: 8px;
   padding: 20px;
   color: var(--muted);
-}
-.terminal {
-  padding: 4px 12px 12px 20px;
-}
-.terminal p {
-  margin-top: 12px;
 }
 .statusbar {
   gap: 16px;

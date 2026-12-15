@@ -197,7 +197,7 @@ test("R10-AC2·3·4 Git Local의 한 블록만 복원하고 부분 스테이징�
     await panel.getByRole("checkbox", { name: "파일 전체: notes.txt" }).check()
     await panel.getByRole("button", { name: "복원 취소 검토" }).click()
     await answer(await prompt(app, "이 복원을 취소할까요?"), "복원 취소")
-    await expect(panel.getByRole("status")).toContainText("적용", { timeout: 16000 })
+    await expect(panel.getByRole("status")).toHaveText([/^적용\s*notes\.txt$/], { timeout: 16000 })
     expect(await readFile(file, "utf8")).toBe(after)
     expect(await readFile(index)).toEqual(original)
   } finally {

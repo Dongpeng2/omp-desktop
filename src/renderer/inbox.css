@@ -1,0 +1,76 @@
+.inbox-bell {
+  position: relative;
+  display: flex;
+}
+.inbox-bell[data-unread]::after,
+.inbox-rows button[data-unread]::before {
+  position: absolute;
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.inbox-bell[data-unread]::after {
+  top: -1px;
+  right: -1px;
+}
+.inbox-count {
+  margin-left: auto;
+  padding-inline: 8px;
+  border-radius: var(--radius);
+  background: var(--selected);
+  color: var(--accent);
+  font-size: var(--meta);
+  font-weight: 600;
+}
+.inbox[open] {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+}
+.inbox > header {
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.inbox h2 {
+  margin-right: auto;
+}
+.inbox .timeline {
+  height: min(420px, 64dvh);
+}
+.inbox p:is([role], .hint) {
+  padding: 20px 16px;
+  overflow-wrap: anywhere;
+}
+.inbox-rows {
+  padding: 4px;
+  overflow: auto;
+}
+.inbox-rows button[data-unread]::before {
+  left: 9px;
+  top: 15px;
+}
+.inbox-rows strong {
+  font-weight: 600;
+}
+.inbox-rows button[data-unread] strong {
+  color: var(--accent);
+}
+.inbox-rows > button {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px 8px 24px;
+  gap: 2px 8px;
+}
+.inbox-rows time,
+.inbox-rows button > span:last-child {
+  font-size: 12px;
+  color: var(--muted);
+}
+.inbox-rows button > span:last-child {
+  grid-column: 1 / -1;
+}

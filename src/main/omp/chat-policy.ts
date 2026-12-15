@@ -29,6 +29,7 @@ const config = Buffer.from(
     providers: { anthropic: { serverSideFallback: false } },
     mcp: { shared: false, enableProjectConfig: false },
     tools: { commands: false },
+    ask: { timeout: 0, notify: "off" },
     advisor: { enabled: false },
     plan: { defaultOnStartup: false },
     skills: { enableSkillCommands: false },
