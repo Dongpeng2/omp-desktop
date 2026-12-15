@@ -27,6 +27,7 @@ import { Close, Palette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
 import { ProjectList, ProjectPermission, useProjects } from "./ProjectControls"
+import { ProjectRules } from "./ProjectRules"
 import { Report } from "./Report"
 import { RuntimeSetup } from "./RuntimeSetup"
 import { SessionList, sessionTitle } from "./SessionList"
@@ -729,6 +730,21 @@ export function Workspace({
               <p role="status">{ko ? "업데이트 상태 확인 중…" : "Reading update status…"}</p>
             ))}
           {modal === "catalog" && (storageWarning || <Catalog ko={ko} />)}
+          {modal === "rules" &&
+            (storageWarning || (
+              <ProjectRules
+                key={[
+                  target?.projectId,
+                  target?.workspaceId,
+                  current?.revision,
+                  view?.generation,
+                ].join(":")}
+                ko={ko}
+                project={current?.name}
+                target={target}
+                worktree={view?.workspace.kind === "worktree"}
+              />
+            ))}
           {modal === "diagnostics" && <Report ko={ko} />}
           {modal === "settings" && (
             <>
