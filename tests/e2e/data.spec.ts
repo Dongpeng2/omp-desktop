@@ -225,3 +225,34 @@ test("R15-AC4·5 원본이 손상돼도 정제한 진단 미리보기와 복사�
   await app.close()
   expect(await readFile(db, "utf8")).toBe(invalid)
 })
+
+test("R15-AC2 TODO 선택을 내보내고 다른 탭에서 확인 후 복원한다", async ({
+  launch,
+  home,
+}, info) => {
+  const app = await launch("en")
+  const page = await app.firstWindow()
+  const file = join(home, "tabs.json")
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, file)
+  await page.getByRole("button", { name: "Right panel", exact: true }).click()
+  const todo = page.getByRole("tab", { name: "TODO" })
+  await todo.click()
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("button", { name: "Export settings" }).click()
+  await expect(page.getByRole("status")).toContainText("exported")
+  expect(JSON.parse(await readFile(file, "utf8")).layout.tab).toBe("todo")
+  await page.keyboard.press("Escape")
+  await page.getByRole("tab", { name: "Agents" }).click()
+  await page.keyboard.press("Control+Comma")
+  await page.getByRole("button", { name: "Import settings" }).click()
+  const consent = await prompt(app, "Apply Desktop settings to all projects?")
+  await expect(field(consent, "Right panel tab")).toHaveText("Agents → TODO")
+  await consent.screenshot({ path: info.outputPath("todo-import.png") })
+  await answer(consent, "Import")
+  await expect(page.getByRole("status")).toHaveText("Settings applied.")
+  await page.keyboard.press("Escape")
+  await expect(todo).toHaveAttribute("aria-selected", "true")
+})

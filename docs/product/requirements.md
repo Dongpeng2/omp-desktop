@@ -8,7 +8,7 @@
 | R02 | Q5, Q9–11, Q42 | 기존 또는 관리형 OMP 설치·호환성 확인·승인 업데이트, 기존 설정 연동, 최초 프로젝트 신뢰 및 프로젝트별 OMP 권한 모드, 신규 기본 always-ask | [시작](../specs/workspace.md) |
 | R03 | Q7–9, Q17, Q23 | 폴더·Git 자동 인식, Local/Worktree 선택과 충돌 안내, 프로젝트별 다중 세션 실행·검색·이름 변경·고정·보관·삭제·복원 | [프로젝트](../specs/workspace.md) |
 | R04 | Q21–22 | 한글 입력, Enter/Shift+Enter, 이미지 붙여넣기·파일 드롭·@경로·/명령·Skill·모델·추론·권한 선택, Markdown 스트리밍, 중단·추가 지시·대기열 | [채팅](../specs/conversation.md) |
-| R05 | Q11, Q21, Q36 | 도구별 요약 및 입력·결과·시간·오류·변경 상세, 승인·거절·질문 폼, Plan 전환·수정·승인·Todo 진행률 | [작업](../specs/conversation.md) |
+| R05 | Q11, Q21, Q36 | 도구별 요약 및 입력·결과·시간·오류·변경 상세, 승인·거절·질문 폼, Plan 전환·수정·승인·Todo 진행률과 오른쪽 단계별 전체 목록 | [작업](../specs/conversation.md) |
 | R06 | Q24, Q32 | 현재 세션 Agents 탭의 관계 트리·실시간 상태·작업·실행 시간·기록·결과·오류, 개별 지시·중단, 사용자 정의 에이전트 설정 | [에이전트](../specs/conversation.md) |
 | R07 | Q25, Q26 | 상태줄과 사용량 대시보드, 세션·프로젝트·Provider별 비용, ChatGPT·Claude OAuth 계정의 구간별 잔여량과 초기화 카운트다운, 앱 알림함·Windows 알림·선택적 소리 및 세션 이동 | [상태](../specs/conversation.md) |
 | R08 | Q12, Q13 | 파일 탐색·검색·편집·저장·선택 영역 피드백·외부 IDE, 프로젝트/Worktree별 다중 터미널·셸 선택·명령 단축 실행·출력 공유 제어 | [개발 도구](../specs/developer-tools.md) |

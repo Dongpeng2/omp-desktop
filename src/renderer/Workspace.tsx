@@ -4,6 +4,7 @@ import {
   FolderOpen,
   GitBranch,
   GitCompare,
+  ListChecks,
   PanelLeft,
   PanelRight,
   Search,
@@ -40,6 +41,7 @@ import { type Meter, UsageDialog, UsageStatus } from "./Usage"
 import { useSessions } from "./useSessions"
 
 const TerminalDeck = lazy(() => import("./TerminalDeck"))
+const OmpSettings = lazy(() => import("./OmpSettings"))
 const FileEditor = lazy(() =>
   import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })),
 )
@@ -113,6 +115,7 @@ export function Workspace({
   const { current, selection } = projectState
   const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
+  const [todoTarget, setTodoTarget] = useState<HTMLDivElement | null>(null)
   const [editingFile, setDocument] = useState<{ target: FileTarget; entry: FileEntry }>()
   const [epoch, setEpoch] = useState(0)
   const target = current?.trusted
@@ -171,7 +174,7 @@ export function Workspace({
         ? undefined
         : null
   const newTask = ko ? "새 작업" : "New task"
-  const { runtime: setup, catalog, diagnostics } = categoryNames(ko)
+  const { runtime: setup, ompSettings, catalog, diagnostics } = categoryNames(ko)
   const sessionGroups = Map.groupBy(sessions.items, (item) => item.projectId)
   const known = new Map(selection.projects.map((project) => [project.projectId, project.name]))
   const detached = sessions.items.filter((item) => !known.has(item.projectId))
@@ -300,6 +303,19 @@ export function Workspace({
       icon: Bot,
       hint: ko ? "에이전트 목록을 아직 불러오지 않았습니다." : "Agents haven’t been loaded.",
     },
+    {
+      id: "todo",
+      name: "TODO",
+      icon: ListChecks,
+      hint:
+        sessions.pending || projectState.pending
+          ? ko
+            ? "세션 확인 중…"
+            : "Checking session…"
+          : ko
+            ? "세션을 열어 할 일을 확인하세요."
+            : "Open a session to see its tasks.",
+    },
   ] as const
   const active = tabs.find((tab) => tab.id === layout.tab) ?? tabs[0]
   const toggle = (
@@ -410,7 +426,9 @@ export function Workspace({
         <Close ko={ko} onClose={actions.tools} />
       </div>
       <div role="tabpanel" id="tool-content" aria-labelledby={active.id} className="tool-content">
-        {active.id === "files" && target ? (
+        {active.id === "todo" && view && !sessions.pending && !projectState.pending ? (
+          <div className="todo-panel" ref={setTodoTarget} />
+        ) : active.id === "files" && target ? (
           <FileBrowser
             key={target.workspaceId}
             ko={ko}
@@ -530,6 +548,7 @@ export function Workspace({
               inboxOpen={modal === "inbox"}
               clearNotice={() => setDisplay(undefined)}
               onMeter={setMeter}
+              todoTarget={todoTarget}
               mode={current?.mode ?? "always-ask"}
               onPermission={projectState.permission}
               onTools={sessions.tools}
@@ -696,6 +715,7 @@ export function Workspace({
               run: () => projectState.select(p.projectId),
             })),
             { title: setup, run: () => setModal("runtime") },
+            { title: ompSettings, run: () => setModal("ompSettings") },
             { title: catalog, run: () => setModal("catalog") },
             ...(!selection.storageReadOnly
               ? [{ title: ko ? "알림함" : "Notifications", run: openInbox }]
@@ -747,6 +767,21 @@ export function Workspace({
               </p>
             ) : (
               <p role="status">{ko ? "업데이트 상태 확인 중…" : "Reading update status…"}</p>
+            ))}
+          {modal === "ompSettings" &&
+            (storageWarning || (
+              <Suspense
+                fallback={<p role="status">{ko ? "설정 목록 여는 중…" : "Opening settings…"}</p>}
+              >
+                <OmpSettings
+                  ko={ko}
+                  candidateId={
+                    runtime.state === "ready" || runtime.state === "management"
+                      ? runtime.current?.candidateId
+                      : undefined
+                  }
+                />
+              </Suspense>
             ))}
           {modal === "catalog" && (storageWarning || <Catalog ko={ko} session={connected} />)}
           {modal === "rules" &&

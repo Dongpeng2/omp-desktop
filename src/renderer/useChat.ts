@@ -317,5 +317,5 @@ export function useChat(
       })
     },
   }
-  return { controls, draft, problem, toolActions }
+  return { controls, draft, problem, toolActions, syncing }
 }

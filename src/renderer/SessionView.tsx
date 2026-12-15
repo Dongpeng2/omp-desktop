@@ -21,6 +21,7 @@ import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
 import { Composer } from "./Composer"
 import { sessionTitle } from "./SessionList"
+import { TodoPanel } from "./ToolActivity"
 import { ToolBar } from "./ToolBar"
 import { type Meter, useMeter } from "./Usage"
 import { useChat } from "./useChat"
@@ -236,6 +237,7 @@ export function SessionView({
   onPermission,
   connected,
   onMeter,
+  todoTarget,
   flush,
   focusNotice,
   clearNotice,
@@ -248,6 +250,7 @@ export function SessionView({
   onTools?: SessionControls["tools"]
   connected: boolean
   onMeter?: (meter: Meter | undefined) => void
+  todoTarget?: HTMLElement | null
   focusNotice?: NoticeDisplay
   clearNotice?: () => void
   inboxOpen?: boolean
@@ -255,8 +258,11 @@ export function SessionView({
 }) {
   const { session, workspace, history, generation } = active
   const [messages, setMessages] = useState(history.messages)
-  const { controls, draft, problem, toolActions } = useChat(active, mode, connected, (rows) =>
-    setMessages((previous) => previous.concat(rows)),
+  const { controls, draft, problem, toolActions, syncing } = useChat(
+    active,
+    mode,
+    connected,
+    (rows) => setMessages((previous) => previous.concat(rows)),
   )
   const issue = draft.error ? { action: "draft" as const, code: draft.error } : problem
   const stage =
@@ -347,6 +353,14 @@ export function SessionView({
   const modelId = model && `${model.provider}/${model.id}`
   return (
     <>
+      <TodoPanel
+        target={todoTarget}
+        ko={ko}
+        connected={connected}
+        syncing={syncing}
+        warning={chat.warning}
+        phases={chat.tools?.todos}
+      />
       <div className="session-heading">
         <h1 className="truncate select-text" title={title}>
           {title}

@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from "react"
 import type { Catalog as CatalogData, Model, Provider, RecordedRoles } from "../shared/catalog"
 import type { SessionKey } from "../shared/chat"
 import type { ErrorCode } from "../shared/ipc"
+import { restoreFocus } from "./SettingsDialog"
 import "./catalog.css"
 
 function groupByProvider(data: CatalogData) {
@@ -334,11 +335,6 @@ function failure(code: ErrorCode, ko: boolean) {
         ? "목록을 가져오지 못했습니다. OMP 설정을 확인한 뒤 다시 시도하세요."
         : "Could not load the catalog. Check OMP settings and retry."
   }
-}
-
-function restoreFocus(button: HTMLButtonElement | null) {
-  // 조회 중 비활성화로 잃은 포커스만 돌려주고 다른 조작으로 이동한 사용자는 방해하지 않는다.
-  if (document.activeElement === document.body) button?.focus()
 }
 
 const roles = ["default", "smol", "slow", "plan", "advisor"] as const

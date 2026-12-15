@@ -1,13 +1,3 @@
-.tools:has(.file-browser) {
-  display: grid;
-  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
-}
-.tools .tool-content:has(> .file-browser) {
-  display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  align-items: stretch;
-  padding: 0;
-}
 .file-browser {
   display: flex;
   flex-direction: column;
