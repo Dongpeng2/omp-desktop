@@ -160,13 +160,9 @@ export function startTab(opts: {
         timer = setTimeout(exit.resolve, 5000)
         await exit.promise
         clearTimeout(timer)
-        if (!exited) {
-          if (process.env.OMP_TERMINAL_OBSERVATION === "1") console.log("LEASE exit-timeout")
-          return result
-        }
+        if (!exited) return result
       }
-      const sample = process.env.OMP_TERMINAL_OBSERVATION === "1" ? [!!cleared] : []
-      if (!(await released(helper, lease.jobKey, job?.proof, ...sample))) return result
+      if (!(await released(helper, lease.jobKey, job?.proof))) return result
       leases.clear(lease)
       result.released = true
       if (clean) {

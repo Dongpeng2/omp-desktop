@@ -23,7 +23,6 @@ try {
       "/platform:x64",
       "/optimize+",
       "/warnaserror+",
-      ...(process.env.OMP_TERMINAL_OBSERVATION === "1" ? ["/define:TERMINAL_OBSERVATION"] : []),
       `/reference:${join(framework, "mscorlib.dll")}`,
       `/out:${binary}`,
       source,

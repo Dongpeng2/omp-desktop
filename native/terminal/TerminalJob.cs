@@ -265,21 +265,7 @@ internal static class TerminalJob
                     string name = "Local\\OMPDesktop-Terminal-" + key;
                     if (parts.Length == 6 && parts[0] == "OBSERVE")
                     {
-#if TERMINAL_OBSERVATION
-                        bool empty;
-                        using (var found = OpenJobObjectW(4, false, name))
-                        {
-                            int error = Marshal.GetLastWin32Error();
-                            bool utilityGone = Gone(parts[2], parts[3]);
-                            bool helperGone = Gone(parts[4], parts[5]);
-                            empty = found.IsInvalid && error == 2 && utilityGone && helperGone;
-                            if (!empty) Console.Error.WriteLine("LEASE " + (found.IsInvalid ? error : 0) + " " +
-                                (found.IsInvalid ? "-" : Active(found).ToString()) + " " +
-                                (utilityGone ? 1 : 0) + " " + (helperGone ? 1 : 0));
-                        }
-#else
                         bool empty = JobMissing(name) && Gone(parts[2], parts[3]) && Gone(parts[4], parts[5]);
-#endif
                         Reply(empty ? "EMPTY" : "HELD");
                     }
                     else

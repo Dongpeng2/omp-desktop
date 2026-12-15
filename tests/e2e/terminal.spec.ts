@@ -207,7 +207,10 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
     .poll(() => readFile(join(root, "compose.txt"), "utf8").catch(() => undefined))
     .toBe("한글\r\n")
   await expect(cmd).toContainText("compose.txt")
+  // The file appears before CMD paints its next prompt. Paste needs the acknowledged frame.
+  await expect(cmd).toHaveText(/compose\.txt\s*[^>]*terminal-work>\s*$/)
   await expect(live).toHaveAttribute("aria-busy", "false")
+  await expect(live.locator("textarea")).toBeFocused()
   const lines = "echo FIRST>first.txt\necho SECOND>second.txt\n"
   await page.keyboard.insertText(lines)
   const check = await prompt(app, "터미널에 붙여넣을까요?")
@@ -376,18 +379,7 @@ test("R08-AC4·5 Git Bash와 CMD는 선택한 폴더에서만 입력을 받고 �
   await expect(field(close, "CMD · 1")).toHaveText(root)
   await expect(close.locator("main")).not.toContainText(next)
   await answer(close, "터미널 닫기")
-  try {
-    await expect(nav).toContainText("신뢰 필요")
-  } catch (error) {
-    console.log("Trust close", {
-      tabs: await tabs.count(),
-      pending: await panel.locator(".term-pending").count(),
-      alert: await page.getByRole("alert").count(),
-      busy: await page.getByText(/사용 중|종료 여부/).count(),
-      closing: await panel.locator("button:disabled").count(),
-    })
-    throw error
-  }
+  await expect(nav).toContainText("신뢰 필요")
   await expect(tabs).toHaveCount(0)
   await expect(panel).not.toContainText("ONLY_FIRST")
   await nav.getByRole("button", { name: /terminal-work/ }).click()
