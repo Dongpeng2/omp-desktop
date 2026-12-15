@@ -1,6 +1,17 @@
-import { expect, it } from "vitest"
+import { createHash, randomUUID } from "node:crypto"
+import type { BigIntStats } from "node:fs"
+import { expect, it, vi } from "vitest"
+import type { GitSide } from "../../shared/changes"
 import { DesktopError } from "../ipc"
+import { candidate } from "./candidate"
+import { capture } from "./capture"
+import { compare } from "./compare"
 import { Comparison, type Version } from "./comparison"
+import { decodeIndex } from "./flags"
+import { Review } from "./review"
+
+vi.mock("./capture", () => ({ capture: vi.fn() }))
+vi.mock("./compare", () => ({ compare: vi.fn() }))
 
 function file(text: string, mode: "100644" | "100755" = "100644"): NonNullable<Version> {
   return { mode, bytes: Buffer.from(text) }
@@ -16,6 +27,158 @@ const changes = Buffer.from(
   "diff --git a/a b/b\nindex 85baf9b..f594e91 100644\n--- a/a\n+++ b/b\n" +
     "@@ -1,3 +1,3 @@\n-a\r\n+A\r\n b\r\n-c\n\\ No newline at end of file\n+C\n\\ No newline at end of file\n",
 )
+
+// 디스크 조사와 Git 출력만 합성한다. 비교·선택·인덱스 후보는 실제 메모리 경로를 거친다.
+async function openReview(side: GitSide, before: Version, after: Version, patch = changes) {
+  const path = "src/한글.txt"
+  const index = side === "staged" ? after : before
+  const work = side === "staged" ? file("별도 편집") : after
+  const { bytes } = candidate({
+    format: "sha1",
+    original: undefined,
+    path: index ? path : "other",
+    desired: index ?? file(""),
+  })
+  const stat = { dev: 1n, ino: 2n, mtimeNs: 100n } as BigIntStats
+  const delta = !before ? "added" : !after ? "deleted" : "modified"
+  const entry = {
+    head: side === "staged" ? before : index,
+    index,
+    work,
+    workStat: work ? stat : undefined,
+    flags: index ? (decodeIndex(bytes, "sha1")[0] ?? null) : null,
+    changes: side === "untracked" ? { untracked: true as const } : { [side]: delta },
+  }
+  const root = { displayPath: "root", identity: "1:1", rootKey: "root" }
+  const source = {
+    workspace: root,
+    repository: root,
+    folder: "private",
+    revision: 1,
+    check: vi.fn(),
+  }
+  vi.mocked(capture).mockImplementation(async (_, desired) => ({
+    format: "sha1" as const,
+    ref: undefined,
+    oid: undefined,
+    proof: "proof",
+    rootIdentity: root.identity,
+    location: {
+      common: "private",
+      commonIdentity: "1:3",
+      admin: "private",
+      adminIdentity: "1:3",
+      database: "1:4",
+      config: "config",
+      head: "head",
+      index: "index",
+      noRefs: false,
+    },
+    original: { stat, bytes, stamp: "original" },
+    entries: new Map([[path, entry]]),
+    originals: source.check,
+    target: desired
+      ? {
+          oid: createHash("sha1")
+            .update(`blob ${desired.bytes.length}\0`)
+            .update(desired.bytes)
+            .digest("hex"),
+          path: "internal",
+          fanIdentity: null,
+          packs: null,
+          stat: undefined,
+        }
+      : undefined,
+  }))
+  vi.mocked(compare).mockImplementation(async (_, a, b) => new Comparison(a, b, patch))
+  const review = new Review()
+  const link = { projectId: randomUUID(), workspaceId: randomUUID() }
+  const { files, revision } = await review.list(source, link)
+  const id = files[0]?.id
+  if (!id) throw new Error("Missing file")
+  const request = { link, revision, id, side }
+  const { comparisonId, blocks } = await review.diff(source, request)
+  return { review, source, request: { ...request, comparisonId }, blocks }
+}
+
+it("R09-AC1 부분 Unstage는 나머지 변경을 보존하고 비교를 한 번만 사용한다", async () => {
+  const { review, source, request, blocks } = await openReview(
+    "staged",
+    file("a\r\nb\r\nc", "100755"),
+    file("A\r\nb\r\nC", "100755"),
+  )
+  const first = block(blocks, 0).id
+  const input = { ...request, action: "unstage" as const, selection: [first] }
+  const pending = review.preview(source, input)
+  input.selection[0] = block(blocks, 1).id
+  await expect(review.preview(source, input)).rejects.toThrow("stale")
+  await expect(pending).resolves.toStrictEqual({
+    path: "src/한글.txt",
+    action: "unstage",
+    selection: [first],
+    result: { mode: "100755", text: "a\r\nb\r\nC" },
+  })
+})
+
+it("R09-AC1 부분 Stage는 선택한 블록과 원래 인덱스의 나머지 줄을 합친다", async () => {
+  const { review, source, request, blocks } = await openReview(
+    "unstaged",
+    file("a\r\nb\r\nc"),
+    file("A\r\nb\r\nC"),
+  )
+  const selection = [block(blocks, 0).id]
+  const pending = review.preview(source, { ...request, action: "stage", selection })
+  await expect(pending).resolves.toEqual({
+    path: "src/한글.txt",
+    action: "stage",
+    selection,
+    result: { mode: "100644", text: "A\r\nb\r\nc" },
+  })
+})
+
+it("R09-AC1 전체 Stage 결과에서 빈 파일 추가와 삭제를 구별한다", async () => {
+  const empty = file("")
+  const patch = Buffer.alloc(0)
+  const add = await openReview("untracked", null, empty, patch)
+  const stage = { action: "stage", selection: "all" } as const
+  await expect(add.review.preview(add.source, { ...add.request, ...stage })).resolves.toEqual({
+    path: "src/한글.txt",
+    ...stage,
+    result: { mode: "100644", text: "" },
+  })
+  const remove = await openReview("unstaged", empty, null, patch)
+  await expect(
+    remove.review.preview(remove.source, { ...remove.request, ...stage }),
+  ).resolves.toEqual({ path: "src/한글.txt", ...stage, result: null })
+})
+
+it("R09-AC1 미리보기를 다시 대조하는 동안 목록 세대가 바뀌면 결과를 폐기한다", async () => {
+  const { review, source, request } = await openReview(
+    "unstaged",
+    file("a\r\nb\r\nc"),
+    file("A\r\nb\r\nC"),
+  )
+  const preview = review.preview(source, { ...request, action: "stage", selection: "all" })
+  await Promise.all([expect(preview).rejects.toThrow("stale"), review.list(source, request.link)])
+})
+
+it("R09-AC1 잘못된 방향·다른 비교의 블록·부분 모드 변경은 거부 후 새 비교가 필요하다", async () => {
+  for (const reason of ["direction", "foreign", "mode"]) {
+    const { review, source, request, blocks } = await openReview(
+      "unstaged",
+      file("a\r\nb\r\nc"),
+      file("A\r\nb\r\nC", reason === "mode" ? "100755" : "100644"),
+    )
+    const action = reason === "direction" ? "unstage" : "stage"
+    const selection = [reason === "foreign" ? randomUUID() : block(blocks, 0).id]
+    await expect(review.preview(source, { ...request, action, selection })).rejects.toThrow(
+      reason === "mode" ? "unsupported" : "invalid",
+    )
+    await expect(
+      review.preview(source, { ...request, action: "stage", selection: "all" }),
+    ).rejects.toThrow("stale")
+  }
+})
 
 it("unstages only the displayed blocks without recomputing their boundaries", () => {
   const head = file("a\r\nb\r\nc"),

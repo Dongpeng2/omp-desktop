@@ -1,7 +1,14 @@
 import { hash, randomUUID } from "node:crypto"
 import { dirname } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import type { GitDiff, GitEntry, GitLink, GitSelection } from "../../shared/changes"
+import type {
+  GitDiff,
+  GitEntry,
+  GitLink,
+  GitPreview,
+  GitPreviewRequest,
+  GitSelection,
+} from "../../shared/changes"
 import { DesktopError } from "../ipc"
 import type { OwnerContext } from "../protection/records"
 import { capture } from "./capture"
@@ -11,11 +18,7 @@ import type { Comparison, Version } from "./comparison"
 import { planIndex } from "./plan"
 
 export type Source = Parameters<typeof capture>[0] & { revision: number }
-type Request = GitSelection & {
-  comparisonId: string
-  action: "stage" | "unstage"
-  selection: "all" | readonly string[]
-}
+type Request = Omit<GitPreviewRequest, "selection"> & { selection: "all" | readonly string[] }
 
 export function source(
   {
@@ -130,6 +133,12 @@ export class Review {
     }
   }
 
+  async preview(source: Source, request: GitPreviewRequest): Promise<GitPreview> {
+    const { path, action, selection, desired, check } = await this.plan(source, request)
+    check()
+    return { path, action, selection, result: display(desired) }
+  }
+
   async plan(source: Source, request: Request) {
     const { comparisonId, id, side, action, selection } = request
     const opened = this.opened
@@ -144,7 +153,8 @@ export class Review {
     const blocks = opened.comparison.blocks
     if (selection !== "all" && (!Array.isArray(selection) || selection.length > blocks.length))
       throw new DesktopError("invalid")
-    const picked = selection === "all" ? selection : [...selection]
+    const picked: GitPreview["selection"] = selection === "all" ? selection : [...selection]
+    if (picked !== "all") Object.freeze(picked)
     const desired = opened.comparison.consume(comparisonId, picked, action)
     const selected = { id, side, link: { ...request.link }, revision: request.revision }
     const derive = async (refresh: boolean) => {
@@ -239,6 +249,13 @@ export class Review {
       if (result.proof !== plan.proof) throw new DesktopError("stale")
       check()
     }
-    return Object.freeze({ ...plan, folder: source.folder, refresh, check, recheck })
+    return Object.freeze({
+      ...plan,
+      selection: picked,
+      folder: source.folder,
+      refresh,
+      check,
+      recheck,
+    })
   }
 }

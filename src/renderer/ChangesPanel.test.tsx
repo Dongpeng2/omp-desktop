@@ -26,6 +26,7 @@ function setup(data: GitListing) {
   const changes = {
     list: vi.fn<Api["list"]>().mockResolvedValue(ok(data)),
     diff: vi.fn<Api["diff"]>(),
+    preview: vi.fn<Api["preview"]>(),
   }
   const checkpoint = { list: vi.fn().mockResolvedValue(ok({ items: [], interruptions: [] })) }
   vi.stubGlobal("desktop", { changes, checkpoint })
@@ -256,3 +257,87 @@ test("R09-AC1 중간 줄바꿈만 바뀐 블록과 떨어진 두 번째 블록�
   expect(screen.getByText("end")).toBeTruthy()
   expect(screen.getByText("last")).toBeTruthy()
 })
+
+test("R09-AC1 선택한 변경만 되돌린 인덱스 결과에서 나머지 스테이징과 파일 목록 포커스를 보존한다", async () => {
+  const api = setup({ ...clean, files: [mixed] })
+  const first = crypto.randomUUID()
+  const last = crypto.randomUUID()
+  api.diff.mockResolvedValue(
+    ok<GitDiff>({
+      ...diff,
+      before: { text: "old\ncommon\nstart\n", mode: "100644" },
+      after: { text: "new\ncommon\nfinish\n", mode: "100644" },
+      blocks: [
+        { id: first, before: { at: 0, count: 1 }, after: { at: 0, count: 1 } },
+        { id: last, before: { at: 2, count: 1 }, after: { at: 2, count: 1 } },
+      ],
+    }),
+  )
+  api.preview.mockResolvedValue(
+    ok({
+      path: mixed.path,
+      action: "unstage" as const,
+      selection: [first],
+      result: { text: "old\ncommon\nfinish\n", mode: "100644" as const },
+    }),
+  )
+  const user = userEvent.setup()
+  render(<ChangesPanel ko={false} link={link} />)
+  await user.click(button("Git changes"))
+  const entry = button("Staged: src/view.ts")
+  await user.click(entry)
+  const box = screen.getByRole("checkbox", { name: /-1,1 .*1,1/ })
+  box.focus()
+  await user.keyboard(" ")
+  await user.click(button("Preview Unstage · 1 of 2"))
+  expect(api.preview).toHaveBeenCalledExactlyOnceWith({
+    link,
+    revision: clean.revision,
+    id: mixed.id,
+    side: "staged",
+    comparisonId: diff.comparisonId,
+    action: "unstage",
+    selection: [first],
+  })
+  expect(screen.getByRole("heading", { name: "Index after Unstage" })).toBe(document.activeElement)
+  expect(screen.getByText("finish")).toBeTruthy()
+  expect(screen.getByText("old")).toBeTruthy()
+  expect(screen.queryByText("new")).toBeNull()
+  expect(screen.queryByText("start")).toBeNull()
+  expect(screen.getByText(/Unselected changes stay staged/)).toBeTruthy()
+  expect(screen.queryByRole("checkbox")).toBeNull()
+  await user.keyboard("{Escape}")
+  expect(document.activeElement).toBe(entry)
+})
+
+test.each([true, false])(
+  "R09-AC1 비어 있는 결과와 인덱스 삭제를 구별한다 (삭제: %s)",
+  async (deleted) => {
+    const file = {
+      id: mixed.id,
+      path: mixed.path,
+      unstaged: deleted ? ("deleted" as const) : ("modified" as const),
+    }
+    const api = setup({ ...clean, files: [file] })
+    const result = deleted ? null : { text: "", mode: "100644" as const }
+    api.diff.mockResolvedValue(
+      ok({
+        ...diff,
+        after: result,
+        blocks: [
+          { id: crypto.randomUUID(), before: { at: 0, count: 2 }, after: { at: 0, count: 0 } },
+        ],
+      }),
+    )
+    api.preview.mockResolvedValue(
+      ok({ path: mixed.path, result, action: "stage" as const, selection: "all" as const }),
+    )
+    const user = userEvent.setup()
+    render(<ChangesPanel ko link={link} />)
+    await user.click(button("Git 변경"))
+    await user.click(button("미스테이징: src/view.ts"))
+    await user.click(button("스테이징 미리보기 · 파일 전체"))
+    expect(screen.getByText(deleted ? "인덱스에서 삭제" : "빈 파일")).toBeTruthy()
+    expect(screen.queryByText(deleted ? "빈 파일" : "인덱스에서 삭제")).toBeNull()
+  },
+)

@@ -121,6 +121,25 @@
   color: var(--muted);
   padding: 4px 12px;
 }
+.changes-preview,
+.changes-result-title {
+  padding: 6px 12px;
+}
+.changes-preview button {
+  color: var(--accent);
+  font-weight: 600;
+}
+.changes-result-title {
+  font-size: inherit;
+  scroll-margin-block: 12px;
+}
+.changes-hunk label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  cursor: pointer;
+}
 .changes-line {
   display: grid;
   grid-template-columns: 5ch 1ch minmax(0, 1fr) auto;
