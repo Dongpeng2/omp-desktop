@@ -36,6 +36,8 @@ const session: Session = {
 }
 
 test("R01-AC5 닫은 검색의 늦은 응답과 조회 실패는 다음 팔레트의 결과가 되지 않는다", async () => {
+  const revoked = crypto.randomUUID()
+  const disconnected = crypto.randomUUID()
   const result = (data: Session[]) => ({ ok: true, data })
   const first = Promise.withResolvers<ReturnType<typeof result>>()
   const next = Promise.withResolvers<ReturnType<typeof result>>()
@@ -44,7 +46,13 @@ test("R01-AC5 닫은 검색의 늦은 응답과 조회 실패는 다음 팔레�
     project: {
       list: async () => ({
         ok: true,
-        data: { projects: [{ projectId: entry.projectId }], storageReadOnly: false },
+        data: {
+          projects: [
+            { projectId: entry.projectId, trusted: true },
+            { projectId: revoked, trusted: false },
+          ],
+          storageReadOnly: false,
+        },
       }),
     },
     session: { list, onDisconnect: vi.fn() },
@@ -71,7 +79,15 @@ test("R01-AC5 닫은 검색의 늦은 응답과 조회 실패는 다음 팔레�
   view.rerender(true)
   await act(async () => first.resolve(result([{ ...session, title: "이전 창" }])))
   expect(view.result.current.paletteItems).toBeUndefined()
-  await act(async () => next.resolve(result([session])))
+  await act(async () =>
+    next.resolve(
+      result([
+        session,
+        { ...session, sessionId: crypto.randomUUID(), projectId: revoked },
+        { ...session, sessionId: crypto.randomUUID(), projectId: disconnected },
+      ]),
+    ),
+  )
   expect(view.result.current.paletteItems).toEqual([session])
   expect(view.result.current.items).toEqual([])
   expect(view.result.current.query).toBe("필터")

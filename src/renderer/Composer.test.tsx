@@ -273,7 +273,7 @@ test("R04-AC7 실행 중 Enter는 후속 요청이며 지시와 등록순을 구
   expect(p.onSend).toHaveBeenCalledTimes(3)
 })
 
-test("R01-AC5 같은 이름의 모델은 제공자로 구별하고 실행·연결 변경 뒤에는 다른 명령을 고르지 않는다", async () => {
+function setupPalette() {
   const dialog = HTMLDialogElement.prototype
   const original = Object.getOwnPropertyDescriptors(dialog)
   const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView")
@@ -296,6 +296,37 @@ test("R01-AC5 같은 이름의 모델은 제공자로 구별하고 실행·연�
     if (scroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", scroll)
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView")
   })
+}
+
+test.each(["loading", "failed"] as const)(
+  "R01-AC5 세션 %s 중 앞선 패널 명령은 실행하고 대체 프로젝트는 선택하지 않는다",
+  async (sessionStatus) => {
+    setupPalette()
+    const panel = vi.fn()
+    const project = vi.fn()
+    render(
+      <Palette
+        ko
+        commands={[
+          { title: "오른쪽 패널", run: panel, fixed: true },
+          { title: "나래", run: project },
+        ]}
+        sessionStatus={sessionStatus}
+        onClose={vi.fn()}
+      />,
+    )
+    const user = userEvent.setup()
+    const search = screen.getByRole("searchbox")
+    await user.type(search, "나래{Enter}")
+    expect(project).not.toHaveBeenCalled()
+    await user.clear(search)
+    await user.type(search, "오른쪽 패널{Enter}")
+    expect(panel).toHaveBeenCalledOnce()
+  },
+)
+
+test("R01-AC5 같은 이름의 모델은 제공자로 구별하고 실행·연결 변경 뒤에는 다른 명령을 고르지 않는다", async () => {
+  setupPalette()
   const p = props()
   const named = {
     ...p.options,
