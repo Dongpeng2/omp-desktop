@@ -1,105 +1,148 @@
-import { mkdir } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { _electron as electron } from "playwright"
 import type { SessionKey } from "../../src/shared/chat"
 import { answer, field, prompt } from "../e2e/consent"
+import { desktopOptions } from "../e2e/desktop"
 import { button, chooseFolder, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
 import { expectedVersion } from "./environment"
 
-test("R07-AC2 동명 프로젝트의 서로 다른 사용량과 재집계 결과를 구분한다", async ({
-  home,
-  ompEnv,
-  chat,
-  launch,
-}, info) => {
-  test.setTimeout(130000)
-  const exe = process.env.OMP_TEST_EXE
-  if (!exe || join(ompEnv.PATH?.split(";")[0] ?? "", "omp.exe") !== exe)
-    throw Error("전용 설치본이 필요합니다.")
-  const app = await launch("ko", ompEnv)
-  const child = app.process()
-  try {
-    const page = await app.firstWindow()
-    await button(page, "OMP 준비").click()
-    await button(page, "연결 확인").click()
-    const confirmation = await prompt(app, "이 설치본으로 OMP에 연결할까요?")
-    expect((await field(confirmation, "대상 경로").textContent()) === exe).toBe(true)
-    await expect(field(confirmation, "대상 버전")).toHaveText(expectedVersion)
-    await expect(field(confirmation, "출처")).toHaveText("서명된 로컬 실행 파일")
-    await answer(confirmation, "연결")
-    await expect(page.getByRole("dialog")).toContainText("RPC-UI v2")
-    await page.keyboard.press("Escape")
-    for (const [index, parent, input, output] of [
-      [0, "alpha", 101, 12],
-      [1, "beta", 201, 23],
-    ] as const) {
-      const folder = join(home, parent, "공유")
-      await mkdir(folder, { recursive: true })
-      await chooseFolder(app, folder)
-      await button(page, index ? "폴더 추가" : "폴더 열기").click()
-      const trust = await prompt(app, "이 폴더를 신뢰할까요?")
-      expect((await field(trust, "프로젝트 경로").textContent()) === folder).toBe(true)
-      await answer(trust, "폴더 신뢰")
-      await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toHaveValue("always-ask")
-      await button(page, "Local 세션 시작").click()
-      const box = page.getByRole("textbox", { name: "메시지", exact: true })
-      await box.fill("기록 확인")
-      await expect(button(page, "전송")).toBeEnabled()
-      await box.press("Enter")
-      await expect.poll(() => chat.calls.length).toBe(index + 1)
-      chat.finish(index, "확인 완료", {
-        prompt_tokens: input,
-        completion_tokens: output,
-        total_tokens: input + output,
-      })
-      await expect(page.getByText("확인 완료", { exact: true })).toBeVisible()
-      await expect(button(page, "사용량")).toContainText(String(input))
-    }
-    for (const ko of [true, false]) {
-      if (!ko) {
-        await page.keyboard.press("Control+Comma")
-        await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
-        await page.getByRole("combobox", { name: "언어" }).selectOption("en")
-        await page.keyboard.press("Escape")
-        await app.evaluate(({ BrowserWindow }) =>
-          BrowserWindow.getAllWindows()[0]?.setSize(640, 440),
-        )
-      }
-      const name = ko ? "사용량" : "Usage"
-      const open = button(page, name)
-      await open.focus()
-      await open.press("Enter")
-      const dialog = page.getByRole("dialog", { name })
-      await dialog
-        .getByRole("button", { name: ko ? "프로젝트" : "Project", exact: true })
-        .press("Enter")
-      const total = dialog.getByRole("row", { name: ko ? /^전체 / : /^Total / })
-      const rows = dialog.getByRole("row", { name: /^공유/ })
-      for (const refresh of [false, true]) {
-        if (refresh) {
-          const again = dialog.getByRole("button", { name: ko ? "새로 고침" : "Refresh" })
-          await again.press("Enter")
-          await expect(again).toBeEnabled()
-        }
-        await expect(total).toContainText("337")
-        await expect(rows).toHaveCount(2)
-        await expect(rows.filter({ hasText: "113" })).toHaveCount(1)
-        await expect(rows.filter({ hasText: "224" })).toHaveCount(1)
-      }
-      await expect(dialog.getByRole("button", { name: ko ? "닫기" : "Close" })).toBeInViewport({
-        ratio: 1,
-      })
-      expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-      await dialog.screenshot({ path: info.outputPath(ko ? "projects-ko.png" : "projects-en.png") })
-      await page.keyboard.press("Escape")
-      await expect(open).toBeFocused()
-    }
-    expect(chat.calls.length).toBe(2)
-  } finally {
-    await app.close()
-    expect(child.exitCode).toBe(0)
-  }
+// 종료 실패 시에는 프로필을 지우지 않고 소유권 확인을 기다린다.
+const measured = test.extend({
+  home: async ({ browserName }, use, info) => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), `usage-${browserName}-`))
+    await use(dir)
+    if (info.status === "passed") await rm(dir, { recursive: true, force: true, maxRetries: 5 })
+  },
 })
+
+measured(
+  "R07-AC2 동명 프로젝트의 서로 다른 사용량과 재집계 결과를 구분한다",
+  async ({ home, ompEnv, chat }, info) => {
+    measured.setTimeout(130000)
+    const exe = process.env.OMP_TEST_EXE
+    if (!exe || join(ompEnv.PATH?.split(";")[0] ?? "", "omp.exe") !== exe)
+      throw Error("전용 설치본이 필요합니다.")
+    const natives = join(home, "natives")
+    await mkdir(natives)
+    const app = await electron.launch(
+      desktopOptions(home, "ko", { ...ompEnv, PI_NATIVES_DIR: natives }),
+    )
+    const child = app.process()
+    try {
+      const page = await app.firstWindow()
+      await page.waitForLoadState("domcontentloaded")
+      await page.emulateMedia({ colorScheme: null })
+      await button(page, "OMP 준비").click()
+      await button(page, "연결 확인").click()
+      const confirmation = await prompt(app, "이 설치본으로 OMP에 연결할까요?")
+      expect((await field(confirmation, "대상 경로").textContent()) === exe).toBe(true)
+      await expect(field(confirmation, "대상 버전")).toHaveText(expectedVersion)
+      await expect(field(confirmation, "출처")).toHaveText("서명된 로컬 실행 파일")
+      await answer(confirmation, "연결")
+      await expect(page.getByRole("dialog")).toContainText("RPC-UI v2")
+      await page.keyboard.press("Escape")
+      for (const [index, parent, input, output] of [
+        [0, "alpha", 101, 12],
+        [1, "beta", 201, 23],
+      ] as const) {
+        const folder = join(home, parent, "공유")
+        await mkdir(folder, { recursive: true })
+        await chooseFolder(app, folder)
+        await button(page, index ? "폴더 추가" : "폴더 열기").click()
+        const trust = await prompt(app, "이 폴더를 신뢰할까요?")
+        expect((await field(trust, "프로젝트 경로").textContent()) === folder).toBe(true)
+        await answer(trust, "폴더 신뢰")
+        await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toHaveValue(
+          "always-ask",
+        )
+        await button(page, "Local 세션 시작").click()
+        const box = page.getByRole("textbox", { name: "메시지", exact: true })
+        await box.fill("기록 확인")
+        await expect(button(page, "전송")).toBeEnabled()
+        await box.press("Enter")
+        await expect.poll(() => chat.calls.length).toBe(index + 1)
+        chat.finish(index, "확인 완료", {
+          prompt_tokens: input,
+          completion_tokens: output,
+          total_tokens: input + output,
+        })
+        await expect(page.getByText("확인 완료", { exact: true })).toBeVisible()
+        await expect(button(page, "사용량")).toContainText(String(input))
+      }
+      for (const ko of [true, false]) {
+        if (!ko) {
+          await page.keyboard.press("Control+Comma")
+          await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+          await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+          await page.keyboard.press("Escape")
+          await app.evaluate(({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows()[0]?.setSize(640, 440),
+          )
+        }
+        const name = ko ? "사용량" : "Usage"
+        const open = button(page, name)
+        await open.focus()
+        await open.press("Enter")
+        const dialog = page.getByRole("dialog", { name })
+        await dialog
+          .getByRole("button", { name: ko ? "프로젝트" : "Project", exact: true })
+          .press("Enter")
+        const total = dialog.getByRole("row", { name: ko ? /^전체 / : /^Total / })
+        const rows = dialog.getByRole("row", { name: /^공유/ })
+        for (const refresh of [false, true]) {
+          if (refresh) {
+            const again = dialog.getByRole("button", { name: ko ? "새로 고침" : "Refresh" })
+            await expect(again).toBeEnabled()
+            const observed = await again.evaluateHandle((button) => {
+              const state = { started: false, finished: false }
+              const observer = new MutationObserver((changes) => {
+                for (const change of changes) {
+                  if (change.oldValue === null) state.started = true
+                  else if (state.started) {
+                    state.finished = true
+                    observer.disconnect()
+                  }
+                }
+              })
+              observer.observe(button, {
+                attributes: true,
+                attributeFilter: ["disabled"],
+                attributeOldValue: true,
+              })
+              return state
+            })
+            await again.press("Enter")
+            await expect.poll(() => observed.evaluate((state) => state.finished)).toBe(true)
+            await observed.dispose()
+            await expect(again).toBeEnabled()
+          }
+          await expect(dialog.getByRole("alert")).toHaveCount(0)
+          await expect(dialog.locator("details")).toHaveCount(0)
+          await expect(total).toContainText("337")
+          await expect(rows).toHaveCount(2)
+          await expect(rows.filter({ hasText: "113" })).toHaveCount(1)
+          await expect(rows.filter({ hasText: "224" })).toHaveCount(1)
+        }
+        await expect(dialog.getByRole("button", { name: ko ? "닫기" : "Close" })).toBeInViewport({
+          ratio: 1,
+        })
+        expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+        await dialog.screenshot({
+          path: info.outputPath(ko ? "projects-ko.png" : "projects-en.png"),
+        })
+        await page.keyboard.press("Escape")
+        await expect(open).toBeFocused()
+      }
+      expect(chat.calls.length).toBe(2)
+    } finally {
+      await app.close()
+      expect(child.exitCode).toBe(0)
+    }
+  },
+)
 
 test("R07-AC1·2 현재 세션 통계와 누적 사용량을 구별하고 새로 고쳐도 다시 더하지 않는다", async ({
   launch,
