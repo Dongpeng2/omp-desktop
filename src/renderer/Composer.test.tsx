@@ -346,5 +346,18 @@ test("R01-AC5 같은 이름의 모델은 제공자로 구별하고 실행·연�
   await user.click(screen.getByRole("button", { name: "모델 더 보기" }))
   await user.click(screen.getByRole("button", { name: /next\/alias-33/ }))
   expect(p.onChoose).toHaveBeenLastCalledWith({ provider: "next", id: "alias-33" })
+  view.rerender(renderRow({ options: { ...options, confirmed: false } }))
+  await user.clear(search)
+  await user.type(search, "gamma{Enter}")
+  expect(p.onChoose).toHaveBeenLastCalledWith(options.model, "low")
+  await user.clear(search)
+  await user.type(search, "Change model Gamma")
+  expect(screen.getByRole("button", { name: /vllm\/gamma/ })).not.toBeNull()
+  const choices = p.onChoose.mock.calls.length
+  for (const value of [options, { ...options, confirmed: false, thinking: undefined }]) {
+    view.rerender(renderRow({ options: value }))
+    await user.keyboard("{Enter}")
+    expect(p.onChoose).toHaveBeenCalledTimes(choices)
+  }
   expect(p.onSend).not.toHaveBeenCalled()
 })

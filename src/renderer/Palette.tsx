@@ -55,28 +55,39 @@ export function Close({ ko, onClose }: { ko: boolean; onClose: () => void }) {
   )
 }
 
-type Command = { key?: string; title: string; shortcut?: string; run: () => void }
+type Command = { key?: string; title: string; shortcut?: string; run?: () => void }
 
-type ModelPicker = { options: Options; choose: (model: ModelChoice) => void }
+type ModelPicker = {
+  options: Options
+  choose: (model: ModelChoice) => void
+  confirmModel?: () => void
+}
 export type RenderPalette = (picker?: ModelPicker) => ReactNode
 
 const modelPage = 30
 
-function modelResults(ko: boolean, { options, choose }: ModelPicker, query: string, limit: number) {
+function modelResults(
+  ko: boolean,
+  { options, choose, confirmModel }: ModelPicker,
+  query: string,
+  limit: number,
+) {
   const matches: Command[] = []
   const command = ko ? "모델 변경" : "Change model"
-  const all = "모델 변경".includes(query) || "change model".includes(query)
+  const terms = query.split(/\s+/).filter((term) => !"모델 변경 · change model".includes(term))
   for (const { provider, id, name } of options.models) {
     const label = `${provider}/${id}`
-    if (!all && !label.toLowerCase().includes(query) && !name.toLowerCase().includes(query))
-      continue
+    if (terms.length) {
+      const text = `${label} ${name}`.toLowerCase()
+      if (!terms.every((term) => text.includes(term))) continue
+    }
     const current = provider === options.model.provider && id === options.model.id
     const status = current ? (ko ? " (현재)" : " (Current)") : ""
     const detail = name.toLowerCase() === id.toLowerCase() ? "" : ` · ${name}`
     matches.push({
       key: JSON.stringify([provider, id]),
       title: `${command} · ${label}${detail}${status}`,
-      run: () => choose({ provider, id }),
+      run: current ? confirmModel : () => choose({ provider, id }),
     })
     if (matches.length > limit) break
   }
@@ -120,6 +131,7 @@ export function Palette({
   const cursor =
     selected === undefined ? 0 : results.findIndex((cmd) => (cmd.key ?? cmd.title) === selected)
   const run = (command: Command) => {
+    if (!command.run) return
     if (command !== more) onClose()
     command.run()
   }
@@ -168,6 +180,7 @@ export function Palette({
               cursor === index ? (node) => node?.scrollIntoView({ block: "nearest" }) : undefined
             }
             aria-current={cursor === index}
+            disabled={!cmd.run}
             onClick={() => run(cmd)}
             title={cmd.title}
           >

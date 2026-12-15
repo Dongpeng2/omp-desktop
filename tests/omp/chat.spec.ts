@@ -273,6 +273,9 @@ test("R01-AC5·R04-AC4 현재 대화의 모델을 검색하고 명시적으로 �
   const search = dialog.getByRole("searchbox")
   const draft = "한글 초안을 그대로 보관"
   await button(page, "Local 세션 시작").click()
+  await page.keyboard.press("Control+k")
+  await search.fill("모델 변경")
+  await expect(dialog).not.toBeVisible({ timeout: 30000 })
   await expect(model).toHaveAttribute("title", "vllm/alpha")
   await expect(model).toBeEnabled()
   await input.fill(draft)

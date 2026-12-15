@@ -114,6 +114,11 @@ export function Workspace({
   const { current, selection } = projectState
   const sessions = useSessions(ko, projectState, flush)
   const view = sessions.active
+  const [paletteOwner, setPaletteOwner] = useState<string>()
+  const stalePalette = modal === "palette" && paletteOwner !== view?.generation
+  useEffect(() => {
+    if (stalePalette) setModal(null)
+  }, [stalePalette])
   const [todoTarget, setTodoTarget] = useState<HTMLDivElement | null>(null)
   const [editingFile, setDocument] = useState<{ target: FileTarget; entry: FileEntry }>()
   const [epoch, setEpoch] = useState(0)
@@ -250,7 +255,10 @@ export function Workspace({
   const names = actionNames(ko)
   const changeLayout = (patch: Partial<Layout>) => onChange({ layout: { ...layout, ...patch } })
   const actions: Record<Action, () => void> = {
-    palette: () => setModal("palette"),
+    palette: () => {
+      setPaletteOwner(view?.generation)
+      setModal("palette")
+    },
     settings: () => setModal("settings"),
     sidebar: () => changeLayout({ left: !layout.left }),
     tools: () => changeLayout({ right: !layout.right }),
@@ -467,7 +475,7 @@ export function Workspace({
     </section>
   )
   const palette: RenderPalette | undefined =
-    modal === "palette"
+    modal === "palette" && !stalePalette
       ? (picker) => (
           <Palette
             ko={ko}
