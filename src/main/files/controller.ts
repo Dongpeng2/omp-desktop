@@ -8,7 +8,7 @@ import {
   filesApi,
   type RetainedDraft,
 } from "../../shared/files"
-import { rulesApi } from "../../shared/rules"
+import { type RuleDocument, rulesApi } from "../../shared/rules"
 import { choose, confirm } from "../dialogs"
 import { type bindWindow, DesktopError } from "../ipc"
 import { RulePreview } from "../omp/project-rules"
@@ -220,11 +220,57 @@ export class Files {
     })
     return true as const
   }
+  private get preview() {
+    if (this.busy) throw new DesktopError("busy")
+    return this.rules
+  }
+
+  private confirmRule(ctx: WorkspaceContext, name: RuleDocument, suggestion: string) {
+    const ko = this.korean()
+    const selected = this.db
+      .prepare(`SELECT p.name, w.kind FROM projects p JOIN workspaces w ON w.projectId=p.id
+      WHERE p.id=? AND w.id=? AND p.retiredAt IS NULL AND w.retiredAt IS NULL`)
+      .get(ctx.projectId, ctx.workspaceId)
+    if (!selected || typeof selected.name !== "string") throw new DesktopError("stale")
+    const scope = selected.kind === "local" ? "Local" : "Worktree"
+    return confirm(this.win, ko, {
+      title: ko ? "이 문서에 구역을 추가할까요?" : "Append sections to this file?",
+      fields: [
+        { label: ko ? "프로젝트" : "Project", value: selected.name + " · " + scope },
+        { label: ko ? "파일" : "File", value: within(ctx.root.displayPath, name), code: true },
+        { label: ko ? "추가할 내용" : "Sections to add", value: suggestion, multiline: true },
+      ],
+      notice: ko
+        ? "기존 본문과 인코딩, 줄 끝을 유지합니다. 원본과 결과의 암호화되지 않은 사본이 앱 데이터에 남고 자동 삭제되지 않습니다. 이미 시작한 세션은 새 규칙을 읽지 않을 수 있습니다."
+        : "Keeps the original text, encoding and line endings. Unencrypted copies of both versions stay in app data and are not deleted automatically. Existing sessions may not read the new rules.",
+      action: ko ? "추가" : "Append",
+    })
+  }
+
   bind(handle: ReturnType<typeof bindWindow>) {
-    handle(rulesApi.inspect, (q) => this.rules.inspect(q))
-    handle(rulesApi.read, (q) => this.rules.read(q))
-    handle(rulesApi.compare, (q) => this.rules.compare(q))
-    handle(rulesApi.close, ({ reviewId }) => this.rules.close(reviewId))
+    handle(rulesApi.inspect, (q) => this.preview.inspect(q))
+    handle(rulesApi.read, (q) => this.preview.read(q))
+    handle(rulesApi.compare, (q) => this.preview.compare(q))
+    handle(rulesApi.close, ({ reviewId, planId }) => this.preview.close(reviewId, planId))
+    handle(rulesApi.apply, (request) =>
+      this.exclusive(async () => {
+        if (this.current) throw new DesktopError("busy")
+        return this.rules.apply(
+          request,
+          (ctx, name, text) => this.confirmRule(ctx, name, text),
+          (ctx, name) => {
+            if (this.win.isDestroyed() || this.generation !== ctx.generation)
+              throw new DesktopError("stale")
+            if (
+              this.current ||
+              this.db.prepare("SELECT 1 FROM openEditor LIMIT 1").get() ||
+              this.drafts.dirty(ctx.root.identity, name)
+            )
+              throw new DesktopError("conflict")
+          },
+        )
+      }),
+    )
     handle(filesApi.list, (q) => this.scan(q))
     handle(filesApi.search, (q) => this.scan(q))
     handle(filesApi.cancel, (q) => {

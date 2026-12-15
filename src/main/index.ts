@@ -4,6 +4,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeTheme, screen, session } from 
 import { chatApi } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import { appApi, type QuitBlocked } from "../shared/ipc"
+import { rulesApi } from "../shared/rules"
 import { runtimeApi } from "../shared/runtime-api"
 import { sessionApi } from "../shared/session"
 import { terminalApi } from "../shared/terminal"
@@ -176,7 +177,9 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       )
         throw new DesktopError("busy")
       if (
-        ((channel === filesApi.read.channel || channel === filesApi.review.channel) &&
+        ((channel === filesApi.read.channel ||
+          channel === filesApi.review.channel ||
+          channel === rulesApi.apply.channel) &&
           (runtime.active || closing || win.getChildWindows().length > 0)) ||
         (channel === runtimeApi.install.channel && terminals?.locked) ||
         (channel === terminalApi.open.channel && (runtime.active || closing))
