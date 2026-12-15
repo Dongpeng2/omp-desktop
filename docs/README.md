@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [작업 추적표](development/task-tracker.md)의 기능별 병합 지점은 [기존 규칙 승인 #17](work-log/2026-12-15.md#t12-기존-문서의-검토와-한-번의-승인), [하버 블루·P5 #18](https://github.com/Dongpeng2/omp-desktop/pull/18), [CLI 공유 기준 #19](work-log/2026-12-15.md#t11-cli와-공유하는-설정과-인증), [변경 보기 #20](https://github.com/Dongpeng2/omp-desktop/pull/20), [에이전트 정의 비교 #21](work-log/2026-12-15.md#t06-정의-비교-병합과-todo-인계)까지다. 전체 제품 인수는 아니다.
+**현재 상태**: [작업 추적표](development/task-tracker.md)의 기능별 병합 지점은 [기존 규칙 승인 #17](work-log/2026-12-15.md#t12-기존-문서의-검토와-한-번의-승인), [하버 블루·P5 #18](https://github.com/Dongpeng2/omp-desktop/pull/18), [CLI 공유 기준 #19](work-log/2026-12-15.md#t11-cli와-공유하는-설정과-인증), [변경 보기 #20](https://github.com/Dongpeng2/omp-desktop/pull/20), [에이전트 정의 비교 #21](work-log/2026-12-15.md#t06-정의-비교-병합과-todo-인계), [오른쪽 TODO #22](https://github.com/Dongpeng2/omp-desktop/pull/22)까지다. 전체 제품 인수는 아니다.
 
-**다음 행동**: [오른쪽 TODO 탭](work-log/2026-12-15.md#t05-세션의-todo-패널)의 [실제 화면과 회귀](work-log/2026-12-15.md#t05-오른쪽-todo의-실제-화면과-회귀)를 기준으로 독립 심사·CI와 병합 상태를 확인한다. 다음은 프로젝트 규칙 생성·표시 언어와 CLI 공유 설정을 통합한다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
+**다음 행동**: [CLI 설정 탐색과 파일 기록](work-log/2026-12-15.md#t11-설정-탐색과-파일-기록)의 최신 검증과 [프로젝트 규칙 생성 CI 보류](work-log/2026-12-15.md#t12-새-규칙-문서의-windows-검증-보류)를 확인한다. 검증한 설정 목록을 실제 적용값이나 쓰기 승인으로 간주하지 않는다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
