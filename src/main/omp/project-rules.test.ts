@@ -716,7 +716,7 @@ test("R12-AC10 열린 편집기와 확인 중 생긴 해당 문서의 미저장�
 })
 
 test.each(["잠금", "분리 색인"])(
-  "R12-AC9 Git %s에서도 내용을 비교하되 해당 계획으로 쓰지 않는다",
+  "R12-AC9 Git %s일 때 최초 생성은 다시 비교해야만 승인할 수 있다",
   async (reason) => {
     const { cwd, target, db, preview, git } = setup()
     const path = join(cwd, "AGENTS.md")
@@ -727,8 +727,46 @@ test.each(["잠금", "분리 색인"])(
     const { reviewId } = await preview.inspect(target)
     const input = { ...target, reviewId, keys: ["tdd" as const] }
     const missing = await preview.compare(input)
-    expect(missing.files[0]?.kind).toBe("create")
+    const file = missing.files[0]
+    if (file?.kind !== "create") throw new Error("새 규칙 누락")
+    expect(missing.readOnly).toBe(reason === "잠금" ? "conflict" : "unsupported")
+    const request = { ...target, reviewId, planId: missing.planId, document: "AGENTS.md" as const }
+    await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+    if (reason === "잠금") rmSync(lock)
+    else git("config", "--unset", "core.splitIndex")
+    await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+    expect(readdirSync(cwd)).not.toContain("AGENTS.md")
+    expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+    const fresh = await preview.compare(input)
+    expect(fresh.readOnly).toBeUndefined()
+    await expect(
+      preview.create({ ...request, planId: fresh.planId }, async () => {}, guard),
+    ).resolves.toEqual({ status: "applied" })
+    expect(readFileSync(path, "utf8")).toBe(file.suggestion)
+  },
+)
+
+test.each(["잠금", "분리 색인"])(
+  "R12-AC9 Git %s에서도 내용을 비교하되 해당 계획으로 쓰지 않는다",
+  async (reason) => {
+    const { cwd, target, db, preview, git } = setup()
+    const path = join(cwd, "AGENTS.md")
+    git("init", "--quiet")
+    const lock = join(cwd, ".git", "index.lock")
+    if (reason === "잠금") writeFileSync(lock, "")
+    else git("config", "core.splitIndex", "true")
+    const { reviewId } = await preview.inspect(target)
+    const input = { ...target, reviewId, keys: ["tdd" as const] }
+    const missing = await preview.compare({ ...input, keys: ["tdd", "log"] })
+    expect(missing.files).toMatchObject([
+      { name: "AGENTS.md", kind: "review" },
+      { name: "WORKLOG.md", kind: "create" },
+    ])
     expect(missing.readOnly).toBeUndefined()
+    const refused = { ...target, reviewId, planId: missing.planId, document: "AGENTS.md" as const }
+    await expect(preview.create(refused, unexpectedConsent, guard)).rejects.toThrow("unsupported")
+    await expect(preview.create(refused, unexpectedConsent, guard)).rejects.toThrow("stale")
+    expect(readdirSync(cwd)).not.toContain("AGENTS.md")
     writeFileSync(path, "원본")
     const review = await preview.inspect(target)
     const current = { ...input, reviewId: review.reviewId }

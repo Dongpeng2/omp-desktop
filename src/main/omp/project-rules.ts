@@ -24,10 +24,13 @@ type Request = FileTarget & { reviewId: string }
 type Application = Request & { planId: string; document: RuleDocument }
 type Confirm = (ctx: WorkspaceContext, document: RuleDocument, suggestion: string) => Promise<void>
 type Guard = (ctx: WorkspaceContext, document: RuleDocument) => void
-type PlannedChange = RuleChange & { output?: { after: Buffer; sha256: string } }
+type PlannedChange = Extract<RuleChange, { kind: "create" | "append" }> & {
+  after: Buffer
+  sha256: string
+}
 type Plan = {
   keys: readonly RuleKey[]
-  index?: object
+  index: object
   changes: Map<RuleDocument, PlannedChange>
 }
 type Review = {
@@ -37,7 +40,11 @@ type Review = {
   context: WorkspaceContext
   snapshot?: object
   planId?: string
-  plan?: Plan
+  plan?: Plan | "unsupported"
+}
+
+function canCreate(document: RuleDocument, keys: readonly RuleKey[]) {
+  return document === "AGENTS.md" && keys.every((key) => key === "tdd" || key === "sdd")
 }
 
 type CreationGrant = {
@@ -178,11 +185,6 @@ export class RulePreview {
 
     const changes = new Map<RuleDocument, PlannedChange>()
     const files: RuleChange[] = []
-    function add(file: RuleChange, after?: Buffer) {
-      const output = after && { after, sha256: hash("sha256", after) }
-      changes.set(file.name, { ...file, output })
-      files.push(file)
-    }
     for (const name of ruleNames) {
       if (
         name !== "AGENTS.md" &&
@@ -191,44 +193,43 @@ export class RulePreview {
         continue
       const source = documents[name]
       if (source.kind === "name" || source.kind === "unreadable") {
-        add({ name, kind: "blocked", reason: source.kind })
+        files.push({ name, kind: "blocked", reason: source.kind })
         continue
       }
       const result = previewProjectTemplates(name, source.document, keys, {})
       const { kind } = result
-      if (kind === "conflict") add({ name, kind: "blocked", reason: result.reason })
-      else if (kind === "unchanged") add({ name, kind })
+      if (kind === "conflict") files.push({ name, kind: "blocked", reason: result.reason })
+      else if (kind === "unchanged") files.push({ name, kind })
       else if (kind === "review")
-        add({
+        files.push({
           name: "AGENTS.md",
           kind,
           blocked: result.blocked,
           suggestion: result.suggestion,
         })
-      else
-        add(
-          { name, kind, suggestion: result.suggestion },
-          kind === "append" || name === "AGENTS.md" ? result.bytes : undefined,
-        )
-    }
-    let index: object | undefined
-    if (files.some((file) => file.kind === "append")) {
-      const { root, repository, objects } = this.check(slot)
-      let readOnly: RuleComparison["readOnly"]
-      try {
-        index = await inspectIndex(root, repository, objects)
-      } catch (error) {
-        if (
-          !(error instanceof DesktopError) ||
-          (error.code !== "conflict" && error.code !== "unsupported")
-        )
-          throw error
-        readOnly = error.code
+      else {
+        const file: RuleChange = { name, kind, suggestion: result.suggestion }
+        files.push(file)
+        if (kind === "append" || canCreate(name, keys))
+          changes.set(name, { ...file, after: result.bytes, sha256: hash("sha256", result.bytes) })
       }
-      this.check(slot)
-      if (slot.planId !== planId) throw new DesktopError("stale")
-      if (readOnly) return { planId, files, readOnly }
     }
+    if (!changes.size) {
+      slot.plan = "unsupported"
+      return { planId, files }
+    }
+    const { root, repository, objects } = this.check(slot)
+    const index = await inspectIndex(root, repository, objects).catch((error) => {
+      if (
+        error instanceof DesktopError &&
+        (error.code === "conflict" || error.code === "unsupported")
+      )
+        return error.code
+      throw error
+    })
+    this.check(slot)
+    if (slot.planId !== planId) throw new DesktopError("stale")
+    if (typeof index === "string") return { planId, files, readOnly: index }
     slot.plan = { keys, index, changes }
     return { planId, files }
   }
@@ -254,11 +255,11 @@ export class RulePreview {
     if (!plan || slot.planId !== planId) throw new DesktopError("stale")
     slot.plan = undefined
     try {
+      if (plan === "unsupported") throw new DesktopError("unsupported")
       const change = plan.changes.get(document)
-      if (change?.kind !== "append" || !change.output || !plan.index)
+      if (change?.kind !== kind || (kind === "create" && !canCreate(document, plan.keys)))
         throw new DesktopError("unsupported")
-      const { suggestion } = change
-      const { after, sha256 } = change.output
+      const { suggestion, after, sha256 } = change
       const { root, repository, objects, db } = ctx
       const editing =
         kind === "create" &&
