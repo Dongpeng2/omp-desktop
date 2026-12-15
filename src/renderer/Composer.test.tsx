@@ -3,9 +3,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { type ComponentProps, useState } from "react"
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { ChatState, Options } from "../shared/chat"
 import { Composer } from "./Composer"
+import { Palette, type RenderPalette } from "./Palette"
 
 afterEach(cleanup)
 
@@ -270,4 +271,80 @@ test("R04-AC7 실행 중 Enter는 후속 요청이며 지시와 등록순을 구
   await user.click(screen.getByRole("button", { name: "중단" }))
   expect(p.onStop).toHaveBeenCalledOnce()
   expect(p.onSend).toHaveBeenCalledTimes(3)
+})
+
+test("R01-AC5 같은 이름의 모델은 제공자로 구별하고 실행·연결 변경 뒤에는 다른 명령을 고르지 않는다", async () => {
+  const dialog = HTMLDialogElement.prototype
+  const original = Object.getOwnPropertyDescriptors(dialog)
+  const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView")
+  Object.assign(dialog, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false
+    },
+  })
+  HTMLElement.prototype.scrollIntoView = vi.fn()
+  onTestFinished(() => {
+    cleanup()
+    for (const key of ["showModal", "close"]) {
+      const prior = original[key as keyof typeof original]
+      if (prior) Object.defineProperty(dialog, key, prior)
+      else Reflect.deleteProperty(dialog, key)
+    }
+    if (scroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", scroll)
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView")
+  })
+  const p = props()
+  const named = {
+    ...p.options,
+    models: [
+      { provider: "one", id: "alias", name: "Night sky", reasoning: false },
+      { provider: "two", id: "alias", name: "Night sky", reasoning: false },
+    ],
+  }
+  const close = vi.fn()
+  const palette: RenderPalette = (picker) => (
+    <Palette ko picker={picker} commands={[]} onClose={close} />
+  )
+  const renderRow = (props: Partial<ComponentProps<typeof Composer>>) => (
+    <Composer {...p} palette={palette} options={named} {...props} />
+  )
+  const view = render(renderRow({}))
+  const search = screen.getByRole("searchbox")
+  const user = userEvent.setup()
+  await user.type(search, "Night sky")
+  expect(screen.getByRole("button", { name: /one\/alias/ })).not.toBeNull()
+  await user.keyboard("{ArrowDown}{Enter}")
+  expect(p.onChoose).toHaveBeenCalledExactlyOnceWith({ provider: "two", id: "alias" })
+  const other = {
+    ...named,
+    models: named.models.map((m) => (m.provider === "two" ? { ...m, provider: "three" } : m)),
+  }
+  view.rerender(renderRow({ options: other }))
+  await user.keyboard("{Enter}")
+  expect(p.onChoose).toHaveBeenCalledTimes(1)
+  for (const restricted of [
+    { connected: false },
+    { pending: true },
+    { locked: true },
+    { chat: { ...chat, phase: "running" as const } },
+    { chat: { ...chat, phase: "unknown" as const } },
+  ]) {
+    view.rerender(renderRow(restricted))
+    expect(screen.queryByRole("button", { name: /\/alias/ })).toBeNull()
+  }
+  const many = Array.from({ length: 34 }, (_, i) => ({
+    provider: "next",
+    id: "alias-" + i,
+    name: "Night sky",
+    reasoning: false,
+  }))
+  view.rerender(renderRow({ options: { ...named, models: many } }))
+  expect(screen.queryByRole("button", { name: /next\/alias-33/ })).toBeNull()
+  await user.click(screen.getByRole("button", { name: "모델 더 보기" }))
+  await user.click(screen.getByRole("button", { name: /next\/alias-33/ }))
+  expect(p.onChoose).toHaveBeenLastCalledWith({ provider: "next", id: "alias-33" })
+  expect(p.onSend).not.toHaveBeenCalled()
 })
