@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { hash, randomUUID } from "node:crypto"
 import {
   mkdirSync,
   mkdtempSync,
@@ -43,7 +43,7 @@ function setup() {
   let repository: WorkspaceContext["repository"]
   function git(...args: string[]) {
     repository = inspectRoot(cwd)
-    execFileSync("C:\\Program Files\\Git\\cmd\\git.exe", args, {
+    return execFileSync("C:\\Program Files\\Git\\cmd\\git.exe", args, {
       cwd,
       windowsHide: true,
       env: {
@@ -316,6 +316,191 @@ function guard(ctx: WorkspaceContext, name: RuleDocument) {
 async function unexpectedConsent() {
   expect.fail("동의를 요청할 수 없는 계획")
 }
+
+test("R12-AC9 최초 생성은 승인한 전체 문구만 루트 AGENTS.md에 한 번 게시한다", async () => {
+  const { cwd, db, preview, compare } = setup()
+  const { request, files } = await compare(["sdd", "tdd"])
+  const file = files[0]
+  if (file?.kind !== "create") throw new Error("새 규칙 누락")
+  const { suggestion } = file
+  expect(suggestion).toMatch(/^<!-- omp-desktop:tdd:v1 -->.*명세 우선 개발/s)
+  expect(suggestion).not.toMatch(/\r|\uFEFF|\]\(/)
+  file.suggestion = "다른 문구"
+  const confirm = async (ctx: WorkspaceContext, document: RuleDocument, text: string) => {
+    expect(ctx.root.displayPath).toBe(cwd)
+    expect(document).toBe("AGENTS.md")
+    expect(text).toBe(suggestion)
+    expect(readdirSync(cwd)).toEqual([])
+    expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+  }
+  await expect(preview.create(request, confirm, guard)).resolves.toEqual({ status: "applied" })
+  expect(readdirSync(cwd)).toEqual(["AGENTS.md"])
+  expect(readFileSync(join(cwd, "AGENTS.md"))).toEqual(Buffer.from(suggestion))
+  expect(
+    db.prepare("SELECT sessionId,kind,relativePath,intent,state FROM mutations").all(),
+  ).toEqual([
+    {
+      sessionId: null,
+      kind: "editor-save",
+      relativePath: "AGENTS.md",
+      intent: JSON.stringify({
+        kind: "rule-create",
+        reviewId: request.reviewId,
+        planId: request.planId,
+        sha256: hash("sha256", suggestion),
+      }),
+      state: "completed",
+    },
+  ])
+  await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+})
+
+test("R12-AC10 최초 생성은 기존 적용 경로나 취소한 승인으로 다시 시도할 수 없다", async () => {
+  const { preview, compare, cwd, db, objects } = setup()
+  const first = await compare()
+  await expect(preview.apply(first.request, unexpectedConsent, guard)).rejects.toThrow(
+    "unsupported",
+  )
+  await expect(preview.create(first.request, unexpectedConsent, guard)).rejects.toThrow("stale")
+  const { request } = await compare()
+  const cancel = async () => {
+    await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+    throw new DesktopError("cancelled")
+  }
+  await expect(preview.create(request, cancel, guard)).rejects.toThrow("cancelled")
+  await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+  expect(readdirSync(cwd)).toEqual([])
+  expect(readdirSync(objects.directory)).toEqual([])
+  expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+})
+
+test("R12-AC10 최초 생성으로 다른 문서·연결·기존 파일의 추가를 승인하지 않는다", async () => {
+  const { preview, compare, cwd, db } = setup()
+  for (const name of ["WORKLOG.md", "DOCUMENTATION.md", "HANDOFF.md", "AGENTS.md"] as const) {
+    const { request } = await compare(["tdd", "docs", "handoff", "log"], name)
+    await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("unsupported")
+  }
+  writeFileSync(join(cwd, "AGENTS.md"), "기존")
+  const { request } = await compare()
+  await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("unsupported")
+  expect(readdirSync(cwd)).toEqual(["AGENTS.md"])
+  expect(readFileSync(join(cwd, "AGENTS.md"), "utf8")).toBe("기존")
+  expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+})
+
+test("R12-AC10 최초 생성은 다른 대상·검토·계획이나 승인 중 바뀐 세대를 거부한다", async () => {
+  const { preview, compare, cwd, db, selection } = setup()
+  const { request } = await compare()
+  for (const key of ["workspaceId", "projectId", "reviewId", "planId"]) {
+    const other = { ...request, [key]: randomUUID() }
+    await expect(preview.create(other, unexpectedConsent, guard)).rejects.toThrow("stale")
+  }
+  const change = async () => {
+    selection.generation = "next"
+  }
+  await expect(preview.create(request, change, guard)).rejects.toThrow("stale")
+  expect(readdirSync(cwd)).toEqual([])
+  expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+})
+
+test.each(["AGENTS.md", "agents.md"])(
+  "R12-AC10 최초 생성 확인 중 생긴 %s는 충돌로 보존한다",
+  async (name) => {
+    const { cwd, db, compare, preview, objects } = setup()
+    const { request } = await compare()
+    const path = join(cwd, name)
+    await expect(
+      preview.create(request, async () => writeFileSync(path, "외부"), guard),
+    ).rejects.toThrow("conflict")
+    await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+    expect(readdirSync(cwd)).toEqual([name])
+    expect(readFileSync(path, "utf8")).toBe("외부")
+    expect(readdirSync(objects.directory)).toEqual([])
+    expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+  },
+)
+
+test("R12-AC10 최초 생성의 승인 뒤 게시가 경합하면 외부 파일을 보존하고 미결로 남긴다", async () => {
+  const { cwd, db, compare, preview } = setup()
+  const { request } = await compare()
+  const path = join(cwd, "agents.md")
+  let raced = false
+  const compete = () => {
+    if (raced || !db.prepare("SELECT 1 FROM mutations WHERE state='ready'").get()) return
+    writeFileSync(path, "외부", { flag: "wx" })
+    raced = true
+  }
+  await expect(preview.create(request, async () => {}, compete)).resolves.toEqual({
+    status: "uncertain",
+  })
+  expect(raced).toBe(true)
+  expect(readFileSync(path, "utf8")).toBe("외부")
+  expect(db.prepare("SELECT state FROM mutations").all()).toEqual([{ state: "prepared" }])
+  await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+})
+
+test("R12-AC10 최초 생성 기록을 시작하지 못했고 파일이 여전히 없으면 미반영이다", async () => {
+  const { cwd, db, compare, preview } = setup()
+  const { request } = await compare()
+  db.exec(`CREATE TEMP TRIGGER refuse BEFORE INSERT ON mutations
+    BEGIN SELECT RAISE(ABORT, '저장 불가'); END`)
+  await expect(preview.create(request, async () => {}, guard)).resolves.toEqual({
+    status: "unchanged",
+  })
+  expect(readdirSync(cwd)).toEqual([])
+  expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+  await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+})
+
+test("R12-AC10 최초 생성은 열린 편집기와 삭제 뒤 남은 미저장본이 있으면 승인하지 않는다", async () => {
+  const { preview, compare, cwd, db, objects, context, target } = setup()
+  const { root, generation } = context(target)
+  const first = await compare()
+  db.prepare("INSERT INTO openEditor VALUES (?,?)").run(root.identity, "OTHER")
+  await expect(preview.create(first.request, unexpectedConsent, guard)).rejects.toThrow("conflict")
+  db.exec("DELETE FROM openEditor")
+  const drafts = new EditorDrafts(db, {
+    isEncryptionAvailable: () => true,
+    encryptString: (text) => Buffer.from(text, "utf16le"),
+    decryptString: (bytes) => bytes.toString("utf16le"),
+  })
+  const { request } = await compare()
+  const confirm = async () => {
+    drafts.save(
+      {
+        draftId: randomUUID(),
+        workspaceId: target.workspaceId,
+        rootIdentity: root.identity,
+        relativePath: "agents.md",
+        version: "원본",
+        revision: 0,
+      },
+      { original: "원본", edited: "편집본", bom: false, generation },
+    )
+  }
+  await expect(preview.create(request, confirm, guard)).rejects.toThrow("conflict")
+  expect(drafts.dirty(root.identity, "AGENTS.md")).toBe(true)
+  expect(readdirSync(cwd)).toEqual([])
+  expect(readdirSync(objects.directory)).toEqual([])
+  expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+})
+
+test("R12-AC10 최초 생성은 인덱스 변경과 추적 중인 링크를 거부한다", async () => {
+  const { preview, compare, cwd, db, git } = setup()
+  writeFileSync(join(cwd, "other"), "문서")
+  git("init", "--quiet")
+  const first = await compare()
+  const stage = async () => {
+    git("add", "other")
+  }
+  await expect(preview.create(first.request, stage, guard)).rejects.toThrow("conflict")
+  const oid = git("hash-object", "other").toString().trim()
+  git("update-index", "--add", "--cacheinfo", `120000,${oid},AGENTS.md`)
+  const { request } = await compare()
+  await expect(preview.create(request, async () => {}, guard)).rejects.toThrow("conflict")
+  expect(readdirSync(cwd).sort()).toEqual([".git", "other"])
+  expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+})
 
 test("R12-AC9 동의한 한 문서에만 BOM·CRLF와 마지막 줄을 보존해 추가하고 검토를 닫는다", async () => {
   const { cwd, db, preview, compare, target } = setup()

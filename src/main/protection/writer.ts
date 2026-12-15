@@ -17,6 +17,7 @@ import {
   type OwnerContext,
   readRef,
   saveRef,
+  storedKind,
   type Write,
 } from "./records"
 import { fileRef, type IndexRef, indexRef } from "./types"
@@ -117,7 +118,7 @@ async function source(
   targets: Target[],
   index: IndexRef,
 ) {
-  if (owner.kind === "editor-save") return
+  if (owner.kind === "editor-save" || owner.kind === "rule-create") return
   if (ctx.sessionId === null) throw new DesktopError("denied")
   const { checkpointId } = owner
   const lookup = ctx.db.prepare(`SELECT c.sourceRef,c.state,c.runId,r.state AS runState,r.endedAt
@@ -242,7 +243,7 @@ async function preflight(ctx: OwnerContext, targets: Target[], indexRef: string)
       id,
       sessionId: ctx.sessionId,
       workspaceId: ctx.workspaceId,
-      kind: actor.kind,
+      kind: storedKind(actor),
       checkpointId: "checkpointId" in actor ? actor.checkpointId : null,
       runId: "runId" in actor ? actor.runId : null,
       generation: ctx.generation,
@@ -392,7 +393,20 @@ export async function publish(ctx: OwnerContext, writes: readonly Write[]): Prom
     assertOwner(ctx)
     const first = writes[0]
     if (!first) throw new DesktopError("invalid")
-    if (
+    if (first.actor.kind === "rule-create") {
+      const { consumeRuleCreation } = await import("../omp/project-rules")
+      if (
+        !consumeRuleCreation(ctx, first) ||
+        ctx.sessionId !== null ||
+        writes.length !== 1 ||
+        writes[0] !== first ||
+        first.relativePath !== "AGENTS.md" ||
+        first.parentIdentity !== ctx.root.identity ||
+        first.before.exists ||
+        first.after === null
+      )
+        throw new DesktopError("denied")
+    } else if (
       (first.actor.kind === "editor-save") !== (ctx.sessionId === null) ||
       (ctx.sessionId === null && (!first.before.exists || first.after === null))
     )

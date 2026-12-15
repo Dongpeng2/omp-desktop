@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
+import { RulePreview } from "../omp/project-rules"
 import { inspectRoot } from "../paths"
 import { gitCommand } from "../worktrees"
 import { compareBlocks, restoreBlocks } from "./blocks"
@@ -300,6 +301,45 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
       { id: remove, before: Buffer.alloc(0), after: null, owned: true },
     ])
     expect(steps("temporary")?.some((s) => s.owned)).toBe(false)
+  })
+
+  test("AI 삭제 뒤 별도로 생성한 규칙은 복원 이력에 남지만 대화에 귀속되지 않는다", async () => {
+    const { ctx, cwd, db, start } = setup()
+    const document = "AGENTS.md"
+    const path = join(cwd, document)
+    const before = Buffer.from("기존 규칙\n")
+    writeFileSync(path, before)
+    const { id, write, finish } = await start()
+    const removal = await write(document, null)
+    await finish()
+
+    const rules = new RulePreview(() => ({ ...ctx, sessionId: null }))
+    const { reviewId } = await rules.inspect(ctx)
+    const request = { projectId: ctx.projectId, workspaceId: ctx.workspaceId, reviewId }
+    const { planId } = await rules.compare({ ...request, keys: ["tdd"] })
+    const result = await rules.create(
+      { ...request, planId, document },
+      async () => {},
+      () => {},
+    )
+    expect(result.status).toBe("applied")
+    const creation = db.prepare("SELECT id FROM mutations WHERE sessionId IS NULL").get()?.id
+    const after = readFileSync(path)
+    const [file] = (await history(ctx, id)).files
+    expect(file?.steps).toEqual([
+      { id: removal, before, after: null, owned: true },
+      { id: creation, before: null, after, owned: false },
+    ])
+    for (const patch of [
+      "intent=json_set(intent,'$.sha256',indexRef)",
+      "intent=json_set(intent,'$.kind','editor-save')",
+      "intent=json_remove(intent,'$.reviewId')",
+      "preRef=(SELECT preRef FROM mutations WHERE kind='ai-write')",
+    ]) {
+      db.exec(`SAVEPOINT damage; UPDATE mutations SET ${patch} WHERE sessionId IS NULL`)
+      await expect(history(ctx, id), patch).rejects.toBeInstanceOf(DesktopError)
+      db.exec("ROLLBACK TO damage; RELEASE damage")
+    }
   })
 
   test("다른 편집이 같은 내용으로 돌아와도 작업 소유권을 복구하지 않는다", async () => {

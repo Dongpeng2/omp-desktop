@@ -55,6 +55,12 @@ export const actor = z.discriminatedUnion("kind", [
     argsHash: hash,
   }),
   z.strictObject({ kind: z.literal("editor-save"), draftId: id, revision: z.int().nonnegative() }),
+  z.strictObject({
+    kind: z.literal("rule-create"),
+    reviewId: z.uuid(),
+    planId: z.uuid(),
+    sha256: hash,
+  }),
   restore.extend({ kind: z.literal("restore") }),
   restore.extend({ kind: z.literal("restore-undo") }),
 ])
@@ -65,6 +71,11 @@ export type Write = {
   before: FileRef
   after: Buffer | null
   index: IndexRef
+}
+
+// 저장소에서는 대화가 없는 편집으로 분류하되, 구버전 판독기가 모르는 생성 의도는 그대로 남긴다.
+export function storedKind(intent: Write["actor"]) {
+  return intent.kind === "rule-create" ? "editor-save" : intent.kind
 }
 
 export function assertScope(ctx: Context) {
