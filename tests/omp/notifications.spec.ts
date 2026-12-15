@@ -1,27 +1,14 @@
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import type { ElectronApplication } from "playwright"
+
 import { answer, prompt } from "../e2e/consent"
 import { button, connect, create } from "./actions"
 import { expect, toolTest as test } from "./chat-fixture"
 
-test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에 각각 돌아간다", async ({
-  launch,
-  toolRoot: workspace,
-  ompEnv,
-  chat,
-}, info) => {
-  test.setTimeout(172000)
-  const file = join(workspace, "memo.txt")
-  const before = "알림과 별도의 원본"
-  await writeFile(file, before)
-  const app = await launch("ko", ompEnv)
-  const page = await connect(app, workspace)
-  const input = page.getByRole("textbox", { name: "메시지", exact: true })
-  const bell = page.getByRole("button", { name: /^알림함/ })
-  const inbox = page.getByRole("dialog", { name: "알림함", exact: true })
-  const question = page.getByRole("dialog", { name: "OMP 질문" })
+function observeTray(app: ElectronApplication) {
   // 실제 Tray가 받은 문구와 메뉴 명령만 관측한다. 시험 PC의 Windows 알림은 사용하지 않는다.
-  const tray = await app.evaluateHandle(({ Tray }) => {
+  return app.evaluateHandle(({ Tray }) => {
     const setter = Tray.prototype.setToolTip
     let target: Electron.Tray | undefined
     let tip = ""
@@ -53,6 +40,123 @@ test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에
       },
     }
   })
+}
+
+test("R07-AC4·R14-AC1 숨긴 창에서 알림함을 열면 동명 세션 중 원래 질문과 다른 초안을 구별한다", async ({
+  launch,
+  toolRoot: workspace,
+  ompEnv,
+  chat,
+}, info) => {
+  const app = await launch("ko", ompEnv)
+  expect(await app.evaluate(({ app }) => app.isPackaged)).toBe(false)
+  const page = await connect(app, workspace)
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  const bell = page.getByRole("button", { name: /^알림함/ })
+  const win = await app.browserWindow(page)
+  const tray = await observeTray(app)
+  try {
+    await page.keyboard.press("Control+Comma")
+    const desktop = page.getByRole("checkbox", { name: "데스크톱 알림" })
+    await desktop.uncheck()
+    await expect(desktop).not.toBeChecked()
+    await page.keyboard.press("Escape")
+    const title = "주간 기록"
+    await create(page, title)
+    const same = button(page, title)
+    const current = same.and(page.locator('[aria-current="true"]'))
+    const identity = async () => {
+      const id = (await current.getAttribute("title"))?.split(" · ").at(-1)
+      if (!id) throw new Error("세션 식별자가 없습니다")
+      return id
+    }
+    const first = await identity()
+    expect(first).toMatch(/^[a-f0-9]{8}$/i)
+    const mode = page.getByRole("combobox", { name: "도구 모드" })
+    await mode.selectOption("plan")
+    await answer(await prompt(app), "계획 도구 켜기")
+    await expect(mode).toHaveValue("plan")
+    await input.fill("먼저 언어를 물어봐 주세요")
+    await button(page, "전송").click()
+    await expect.poll(() => chat.calls.length).toBe(1)
+    await button(page, "새 작업").click()
+    await button(page, "Local 세션 시작").click()
+    await button(page, "새 세션 메뉴").click()
+    await page.getByRole("menuitem", { name: "이름 변경" }).click()
+    const name = page.getByRole("textbox", { name: "세션 이름" })
+    await name.fill(title)
+    await name.press("Enter")
+    await expect(same).toHaveCount(2)
+    const second = await identity()
+    expect(second).toMatch(/^[a-f0-9]{8}$/i)
+    expect(second).not.toBe(first)
+    const draft = "두 번째 기록은 미전송 상태"
+    await input.fill(draft)
+    chat.tool(0, "ask", {
+      html: '<form><label>작성 언어<input name="lang" required></label></form>',
+    })
+    await expect(bell).toHaveAccessibleName("알림함 · 읽지 않음 1개")
+    await expect(input).toHaveValue(draft)
+    await page.screenshot({ path: info.outputPath("same-title-draft.png") })
+    await win.evaluate((w) => w.close())
+    await expect.poll(() => win.evaluate((w) => w.isVisible())).toBe(false)
+    expect(await tray.evaluate((t) => t.tip())).toBe("OMP Desktop · 읽지 않음 1개")
+    expect(await tray.evaluate((t) => t.open())).toContain("1")
+    const inbox = page.getByRole("dialog", { name: "알림함" })
+    await expect(inbox).toBeVisible()
+    expect(await win.evaluate((w) => w.isVisible())).toBe(true)
+    const row = inbox.getByRole("button", { name: /질문.*주간 기록/ })
+    await expect(row).toContainText(first)
+    await page.screenshot({ path: info.outputPath("tray-inbox.png") })
+    await row.click()
+    const question = page.getByRole("dialog", { name: "OMP 질문" })
+    await expect(question).toContainText("작성 언어")
+    expect(await identity()).toBe(first)
+    expect(chat.calls).toHaveLength(1)
+    await page.screenshot({ path: info.outputPath("returned-question.png") })
+    await question.getByRole("textbox", { name: /작성 언어/ }).fill("한국어")
+    await button(page, "답변 보내기").click()
+    await expect.poll(() => chat.calls.length).toBe(2)
+    chat.finish(1, "언어를 확인했습니다")
+    await expect(page.getByText("언어를 확인했습니다", { exact: true })).toBeVisible()
+    await expect(bell).toHaveAccessibleName("알림함")
+    await expect.poll(() => tray.evaluate((t) => t.tip())).toBe("OMP Desktop")
+    await same.and(page.locator('[aria-current="false"]')).click()
+    await expect(input).toHaveValue(draft)
+    expect(await identity()).toBe(second)
+    await bell.click()
+    await row.click()
+    await expect(inbox).toContainText("이미 처리했거나 만료된 요청입니다.")
+    await expect(question).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath("handled-question.png") })
+    await page.keyboard.press("Escape")
+    await expect(input).toHaveValue(draft)
+    expect(await identity()).toBe(second)
+    expect(chat.calls).toHaveLength(2)
+  } finally {
+    await tray.evaluate((t) => t.restore())
+    await tray.dispose()
+    await win.dispose()
+  }
+})
+
+test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에 각각 돌아간다", async ({
+  launch,
+  toolRoot: workspace,
+  ompEnv,
+  chat,
+}, info) => {
+  test.setTimeout(172000)
+  const file = join(workspace, "memo.txt")
+  const before = "알림과 별도의 원본"
+  await writeFile(file, before)
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  const bell = page.getByRole("button", { name: /^알림함/ })
+  const inbox = page.getByRole("dialog", { name: "알림함", exact: true })
+  const question = page.getByRole("dialog", { name: "OMP 질문" })
+  const tray = await observeTray(app)
   await page.keyboard.press("Control+Comma")
   await page.getByRole("checkbox", { name: "데스크톱 알림" }).uncheck()
   await page.keyboard.press("Escape")
