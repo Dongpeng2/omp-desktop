@@ -211,6 +211,7 @@ export function trial(
     stop?: Stop,
     beforeRecord = false,
     during?: (phase: Phase) => void | Promise<void>,
+    write = mutate,
   ) {
     return frozen(async () => {
       const expected = readRecordedRoles(cwd, fingerprint, models, env)
@@ -273,7 +274,7 @@ export function trial(
       )
       let last = "pending"
       if (stop === "pending") await pause("pending")
-      await mutate(objectHelper, request, async (phase, identity) => {
+      await write(objectHelper, request, async (phase, identity) => {
         await during?.(phase)
         if (phase === stop && beforeRecord) await pause(phase)
         checkAccess()

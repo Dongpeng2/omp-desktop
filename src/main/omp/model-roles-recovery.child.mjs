@@ -1,3 +1,4 @@
+import { subscribe } from "node:diagnostics_channel"
 import { once } from "node:events"
 import { lstatSync, realpathSync } from "node:fs"
 import { registerHooks } from "node:module"
@@ -37,6 +38,9 @@ const { module: fixture } = await runnerImport(entry, {
   root: fileURLToPath(new URL("../../../", import.meta.url)),
 })
 if (phase === "reopen") {
+  subscribe("child_process", () => {
+    throw new Error("재시작 판정 중 실행 금지")
+  })
   console.log(fixture.reopen({ database, home, cwd }))
 } else {
   if (
