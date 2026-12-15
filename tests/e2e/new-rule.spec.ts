@@ -371,6 +371,9 @@ for (const lang of ["ko", "en"]) {
         const lock = join(folder, ".git", "index.lock")
         await writeFile(lock, "held", { flag: "wx" })
         await compare.click()
+        await expect(preview.locator(`pre:lang(${lang})`)).toContainText(tddHeading, {
+          timeout: 3000,
+        })
         await expect(preview).toContainText(tddHeading)
         await expect(preview.getByRole("status")).toContainText(ko ? "Git 작업 중" : "Git is busy")
         await expect(preview.getByRole("button")).toHaveCount(0)
@@ -522,6 +525,7 @@ for (const lang of ["ko", "en"]) {
         await expect(append).toBeInViewport({ ratio: 1 })
         await expect(create).toHaveCount(0)
         await expect(settings).not.toContainText(createHint)
+        await expect(preview.locator(`pre:lang(${lang})`)).toContainText(tddHeading)
         await shot("append")
         const section = await preview.locator("pre").textContent()
         if (!section) throw Error("Missing section")
@@ -588,6 +592,7 @@ test("R01-AC3·R12-AC9 자동 언어에서는 앱 표시 언어로 작성하고 
     await button(page, "Compare changes").click()
     const proposal = page.getByRole("region", { name: "Changes", exact: true }).locator("pre")
     await expect(proposal).toContainText("Test-driven development")
+    expect(await proposal.evaluate((el) => el.matches(":lang(en)"))).toBe(true)
     const body = await proposal.textContent()
     if (!body) throw Error("Missing proposal")
     await button(page, "Create AGENTS.md…").click()

@@ -447,10 +447,7 @@ export function ProjectRules({
                     )}
                   </div>
                   {"suggestion" in file && file.suggestion && (
-                    <pre
-                      className="mt-2 whitespace-pre-wrap wrap-anywhere select-text bg-(--input) p-2"
-                      lang="ko"
-                    >
+                    <pre className="mt-2 whitespace-pre-wrap wrap-anywhere select-text bg-(--input) p-2">
                       {file.suggestion}
                     </pre>
                   )}

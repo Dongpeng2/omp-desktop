@@ -168,6 +168,7 @@ for (const ko of [true, false]) {
       })
       await expect(preview).toContainText(tddHeading)
       await expect(preview).not.toContainText(/literal|local-only|alternate-only|WORKLOG/)
+      await expect(preview.locator(ko ? "pre:lang(ko)" : "pre:lang(en)")).toContainText(tddHeading)
       await expect(current).toHaveCount(0)
       await settings
         .getByRole("checkbox", { name: ko ? "작업 기록" : "Work log", exact: true })
