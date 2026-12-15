@@ -25,7 +25,8 @@ export function findSettings(build: { version: string; sha256: string }, query: 
       row.id.toLowerCase().includes(term) ||
       row.ko.toLowerCase().includes(term) ||
       row.label.toLowerCase().includes(term) ||
-      row.description.toLowerCase().includes(term)
+      row.description?.toLowerCase().includes(term) ||
+      row.choices?.some(([, label]) => label.toLowerCase().includes(term))
     )
   })
 }

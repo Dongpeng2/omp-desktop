@@ -78,11 +78,19 @@ test("R11-AC6 편집 분류가 실제 CLI 메뉴의 숨김, 순서 및 적용 �
   expect(rows.get("compaction.methodOrder")).toMatchObject({
     editor: "multiselect",
     ordered: true,
-    choices: ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"],
+    choices: [
+      ["remote", "Server compaction"],
+      ["snapcompact", "Snapcompact"],
+      ["handoff", "Handoff"],
+      ["spotlight", "Spotlight"],
+      ["shake", "Shake"],
+      ["smolscan", "Smolscan"],
+      ["soft", "Soft compaction"],
+    ],
   })
-  expect(rows.get("compaction.thresholdTokens")?.choices?.[0]).toBe("default")
-  expect(rows.get("spelling.autocomplete")?.choices).not.toContain("apple")
-  expect(rows.get("tier.openai")?.choices).toContain("ultrafast")
+  expect(rows.get("compaction.thresholdTokens")?.choices?.[0]).toEqual(["default", "Default"])
+  expect(rows.get("spelling.autocomplete")?.choices?.map(([value]) => value)).not.toContain("apple")
+  expect(rows.get("tier.openai")?.choices).toContainEqual(["ultrafast", "Ultrafast"])
   expect(rows.get("externalThinking")?.warning).toContain("account-level enforcement")
   for (const id of [
     "theme.dark",
@@ -102,6 +110,42 @@ test("R11-AC6 편집 분류가 실제 CLI 메뉴의 숨김, 순서 및 적용 �
   })
 })
 
+test.each([v0, v1])(
+  "R11-AC6 $version · CLI에서 보이는 이름을 저장 키로 오인하지 않는다",
+  (build) => {
+    const list = new Map(findSettings(build, "")?.map((item) => [item.id, item]))
+    expect(findSettings(build, "Long (1h+)")?.map((item) => item.id)).toContain(
+      "providers.cacheRetention",
+    )
+    expect(list.get("providers.cacheRetention")?.choices).toEqual([
+      ["auto", "Auto"],
+      ["short", "Short (5m)"],
+      ["long", "Long (1h+)"],
+      ["none", "Off"],
+    ])
+    expect(list.get("advisor.continueSeverity")?.choices).toEqual([
+      ["nit", "Nit"],
+      ["concern", "Concern"],
+      ["blocker", "Blocker"],
+    ])
+    const effort = list.get("task.maxEffort")?.choices
+    expect(effort?.[0]).toEqual(["minimal", "min"])
+    expect(effort?.map(([value]) => value)).toEqual([
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ])
+    expect(list.get("images.urls.backends")?.choices?.slice(0, 2)).toEqual([
+      ["imgur", "Imgur"],
+      ["imageshack", "ImageShack"],
+    ])
+    expect(list.get("spelling.autocomplete")?.unlistedValues).toContain("apple")
+    expect(list.get("composer.recallClearedDrafts")?.description).toBeUndefined()
+  },
+)
 test("R11-AC7 비밀 항목은 이름으로만 찾고 파일 전용 인증 키는 노출하지 않는다", () => {
   const rows = findSettings(v0, "") ?? []
   expect(

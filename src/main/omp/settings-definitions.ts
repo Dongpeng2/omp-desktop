@@ -25,6 +25,7 @@ SOFTWARE.
 
 // oh-my-pi/packages/coding-agent/src: config/all-settings.ts 순서와 config/settings-defs.ts 표시 규칙.
 // 공개 소스의 이름·설명·메뉴만 포함한다. ko는 Desktop 번역이다. 개인 값이나 기본값은 없다.
+// 키 테마에 따라 바뀌는 설명은 고정하지 않는다. choices는 Windows의 메뉴 순서다.
 export type SettingDefinition = {
   id: string
   tab:
@@ -41,7 +42,7 @@ export type SettingDefinition = {
   group?: string
   label: string
   ko: string
-  description: string
+  description?: string
   warning?: string
   type: "boolean" | "enum" | "number" | "string" | "array" | "record"
   editor: "boolean" | "enum" | "submenu" | "text" | "multiselect" | "providerLimits"
@@ -50,7 +51,8 @@ export type SettingDefinition = {
   condition?: string
   secret?: true
   ordered?: true
-  choices?: readonly string[]
+  choices?: readonly (readonly [value: string, label: string])[]
+  unlistedValues?: readonly string[]
   only?: "19.6.0"
 }
 
@@ -89,7 +91,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["unicode", "nerd", "ascii"],
+    choices: [
+      ["unicode", "Unicode"],
+      ["nerd", "Nerd Font"],
+      ["ascii", "ASCII"],
+    ],
     description: "Glyph set for icons and symbols (Unicode, Nerd Font, or ASCII)",
   },
   {
@@ -152,7 +158,15 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["default", "minimal", "compact", "full", "nerd", "ascii", "custom"],
+    choices: [
+      ["default", "Default"],
+      ["minimal", "Minimal"],
+      ["compact", "Compact"],
+      ["full", "Full"],
+      ["nerd", "Nerd"],
+      ["ascii", "ASCII"],
+      ["custom", "Custom"],
+    ],
     description: "Pre-built status line configurations",
   },
   {
@@ -165,7 +179,15 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["powerline", "powerline-thin", "slash", "pipe", "block", "none", "ascii"],
+    choices: [
+      ["powerline", "Powerline"],
+      ["powerline-thin", "Thin chevron"],
+      ["slash", "Slash"],
+      ["pipe", "Pipe"],
+      ["block", "Block"],
+      ["none", "None"],
+      ["ascii", "ASCII"],
+    ],
     description:
       "Style of separators between segments. Plain layouts (bottom bar, rule chip) draw the powerline styles as a dot",
   },
@@ -179,7 +201,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["off", "percentage", "annotated", "embedded"],
+    choices: [
+      ["off", "Off"],
+      ["percentage", "Percentage"],
+      ["annotated", "Annotated"],
+      ["embedded", "Embedded"],
+    ],
     description:
       "How the line between the left and right segments reflects context usage (box composer only)",
   },
@@ -243,7 +270,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["append", "rebuild", "preserve"],
+    choices: [
+      ["append", "Append"],
+      ["rebuild", "Rebuild"],
+      ["preserve", "Preserve"],
+    ],
     description:
       "How a settled terminal resize refreshes transcript rows retained in terminal scrollback",
   },
@@ -257,9 +288,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["inline", "fullscreen"],
-    description:
-      "Where the session draws in a plain terminal (Tern draws its own): inline keeps the transcript in terminal scrollback; fullscreen uses the alternate screen with the composer pinned to the bottom and the transcript scrolled in omp (PgUp/PgDn, Ctrl+Home/Ctrl+End, mouse wheel), written to the terminal on exit unless Fullscreen Exit Transcript is off. Drag to select text; double-click selects a word, triple-click a line. Shift+drag (Option+drag in iTerm2) bypasses omp selection",
+    choices: [
+      ["inline", "Inline"],
+      ["fullscreen", "Fullscreen"],
+    ],
   },
   {
     id: "tui.copyOnSelect",
@@ -424,7 +456,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["auto", "smart", "always", "off"],
+    choices: [
+      ["auto", "Auto"],
+      ["smart", "Smart"],
+      ["always", "Always"],
+      ["off", "Off"],
+    ],
     description:
       "Draw a chart under numeric tables in the agent's answers, in your theme's colors, on terminals that show graphics",
   },
@@ -450,8 +487,6 @@ export const settings: readonly SettingDefinition[] = [
     editor: "boolean",
     source: "modes/settings.ts",
     evidence: "static",
-    description:
-      "Celebrate unscheduled Codex weekly usage resets and newly banked saved resets with a top-third fireworks overlay that remains until escape",
   },
   {
     id: "tui.titleState",
@@ -489,7 +524,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["centered", "braille", "pulse", "dots", "line"],
+    choices: [
+      ["centered", "Centered"],
+      ["braille", "Braille"],
+      ["pulse", "Pulse"],
+      ["dots", "Dots"],
+      ["line", "Line"],
+    ],
     description:
       "Glyph set for the working-state spinner in the terminal title — centered braille sweep, classic braille sweep, filling moon, single-dot cycle, or ASCII-safe line",
   },
@@ -503,7 +544,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["0", "80", "250", "1000"],
+    choices: [
+      ["0", "Static"],
+      ["80", "80 ms"],
+      ["250", "250 ms"],
+      ["1000", "1 s"],
+    ],
     description:
       "Milliseconds between frames of every spinner, the terminal title included; 0 shows static glyphs. Unset follows Motion",
   },
@@ -517,7 +563,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["30", "15", "4", "1"],
+    choices: [
+      ["30", "30 fps"],
+      ["15", "15 fps"],
+      ["4", "4 fps"],
+      ["1", "1 fps"],
+    ],
     description:
       "Ceiling on how often the TUI repaints, streaming text included. Keystroke echo keeps 30 fps, so the pane you type in stays responsive",
   },
@@ -544,7 +595,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["off", "auto", "always"],
+    choices: [
+      ["off", "off"],
+      ["auto", "auto"],
+      ["always", "always"],
+    ],
     description:
       "Wrap paths and URLs in OSC 8 hyperlinks for terminal-native click-to-open (auto: detect support; off: never; always: unconditional)",
   },
@@ -558,8 +613,6 @@ export const settings: readonly SettingDefinition[] = [
     editor: "boolean",
     source: "modes/settings.ts",
     evidence: "static",
-    description:
-      "Capture mouse clicks in the main session so live subagent cards and HUD rows focus on click, with a hover highlight on the target, and clicks on extension-owned links reach their extension (the link-hint key picks them without the mouse). Native text selection becomes Shift+drag while on, and in inline mode mouse capture stops native wheel scrolling — the terminal reports wheel ticks to omp instead — so scroll with the terminal's keyboard scrollback keys, or turn this off",
   },
   {
     id: "tui.tight",
@@ -584,7 +637,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["classic", "kitt", "disabled"],
+    choices: [
+      ["classic", "Classic"],
+      ["kitt", "KITT Scanner"],
+      ["disabled", "Disabled"],
+    ],
     description: "Animation style for working/loading messages; off under reduced or no Motion",
   },
   {
@@ -597,7 +654,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["full", "reduced", "none"],
+    choices: [
+      ["full", "Full"],
+      ["reduced", "Reduced"],
+      ["none", "None"],
+    ],
     description:
       "One switch over spinners, shimmer, decorative blink/fade, and the setup and startup splash. Streaming text is unaffected (see Max Frames Per Second). A spinner interval you set still wins",
   },
@@ -611,7 +672,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["off", "collapsed", "full"],
+    choices: [
+      ["off", "Off"],
+      ["collapsed", "Collapsed"],
+      ["full", "Full"],
+    ],
     description:
       "Pinned live-agent jump list above the editor (off hides it; collapsed shows a few rows with an expander; full lists all)",
   },
@@ -650,7 +715,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["detailed", "concise", "hidden"],
+    choices: [
+      ["detailed", "Detailed"],
+      ["concise", "Concise"],
+      ["hidden", "Hidden"],
+    ],
     description:
       "How model-initiated tool calls show in the transcript (concise draws one status row per call; the tool-output toggle opens the full card)",
   },
@@ -678,18 +747,18 @@ export const settings: readonly SettingDefinition[] = [
     evidence: "condition",
     condition: "usageLinesShown",
     choices: [
-      "turn.time",
-      "turn.tokens",
-      "turn.cost",
-      "request.stamp",
-      "request.delta",
-      "request.duration",
-      "request.input",
-      "request.output",
-      "request.cache",
-      "request.ttft",
-      "request.rate",
-      "request.cost",
+      ["turn.time", "Turn time"],
+      ["turn.tokens", "Turn tokens"],
+      ["turn.cost", "Turn cost"],
+      ["request.stamp", "Request time"],
+      ["request.delta", "Request delta"],
+      ["request.duration", "Request duration"],
+      ["request.input", "Request input"],
+      ["request.output", "Request output"],
+      ["request.cache", "Request cache"],
+      ["request.ttft", "Request TTFT"],
+      ["request.rate", "Request speed"],
+      ["request.cost", "Request cost"],
     ],
     description:
       "Turn items draw one line under the answer that ends a turn; request items draw a row under each request",
@@ -744,7 +813,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["0", "1", "2", "3", "5"],
+    choices: [
+      ["0", "No limit"],
+      ["1", "1 line"],
+      ["2", "2 lines"],
+      ["3", "3 lines"],
+      ["5", "5 lines"],
+    ],
     description:
       "Maximum note lines a collapsed advisor card shows below its header (0 keeps the full preview; expand with the tool-output toggle)",
   },
@@ -808,7 +883,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "utils/title-settings.ts",
     evidence: "static",
-    choices: ["nf+emoji", "emoji", "boring"],
+    choices: [
+      ["nf+emoji", "Nerd Font + Emoji"],
+      ["emoji", "Emoji"],
+      ["boring", "Boring"],
+    ],
     description: "Icon and short code that head new generated or /rename session titles",
   },
   {
@@ -1000,7 +1079,10 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/settings.ts",
     evidence: "condition",
     condition: "autoThinkingActive",
-    choices: ["xhigh", "max"],
+    choices: [
+      ["xhigh", "xhigh"],
+      ["max", "max"],
+    ],
     description:
       "Highest effort the `auto` classifier may resolve. `xhigh` keeps the classifier one tier below the top, so only an explicit `ultrathink` reaches `max`; `max` lets a turn the classifier judges exceptional bill the top tier on models that expose it.",
   },
@@ -1014,7 +1096,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["-1", "0", "0.2", "0.5", "0.7", "1"],
+    choices: [
+      ["-1", "Default"],
+      ["0", "0"],
+      ["0.2", "0.2"],
+      ["0.5", "0.5"],
+      ["0.7", "0.7"],
+      ["1", "1"],
+    ],
     description: "Sampling temperature (0 = deterministic, 1 = creative, -1 = provider default)",
   },
   {
@@ -1027,7 +1116,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["-1", "0.1", "0.3", "0.5", "0.9", "1"],
+    choices: [
+      ["-1", "Default"],
+      ["0.1", "0.1"],
+      ["0.3", "0.3"],
+      ["0.5", "0.5"],
+      ["0.9", "0.9"],
+      ["1", "1"],
+    ],
     description: "Nucleus sampling cutoff (0-1, -1 = provider default)",
   },
   {
@@ -1040,7 +1136,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["-1", "1", "20", "40", "100"],
+    choices: [
+      ["-1", "Default"],
+      ["1", "1"],
+      ["20", "20"],
+      ["40", "40"],
+      ["100", "100"],
+    ],
     description: "Sample from top-K tokens (-1 = provider default)",
   },
   {
@@ -1053,7 +1155,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["-1", "0.01", "0.05", "0.1"],
+    choices: [
+      ["-1", "Default"],
+      ["0.01", "0.01"],
+      ["0.05", "0.05"],
+      ["0.1", "0.1"],
+    ],
     description: "Minimum probability threshold (0-1, -1 = provider default)",
   },
   {
@@ -1066,7 +1173,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["-1", "0", "0.5", "1", "2"],
+    choices: [
+      ["-1", "Default"],
+      ["0", "0"],
+      ["0.5", "0.5"],
+      ["1", "1"],
+      ["2", "2"],
+    ],
     description: "Penalty for introducing already-present tokens (-1 = provider default)",
   },
   {
@@ -1079,7 +1192,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["-1", "0.8", "1", "1.1", "1.2", "1.5"],
+    choices: [
+      ["-1", "Default"],
+      ["0.8", "0.8"],
+      ["1", "1"],
+      ["1.1", "1.1"],
+      ["1.2", "1.2"],
+      ["1.5", "1.5"],
+    ],
     description: "Penalty for repeated tokens (-1 = provider default)",
   },
   {
@@ -1092,7 +1212,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["low", "medium", "high"],
+    choices: [
+      ["low", "Low"],
+      ["medium", "Medium"],
+      ["high", "High"],
+    ],
     description: "OpenAI Responses and Codex response verbosity (low, medium, or high)",
   },
   {
@@ -1105,7 +1229,15 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["none", "auto", "default", "flex", "scale", "priority", "ultrafast"],
+    choices: [
+      ["none", "None"],
+      ["auto", "Auto"],
+      ["default", "Default"],
+      ["flex", "Flex"],
+      ["scale", "Scale"],
+      ["priority", "Priority"],
+      ["ultrafast", "Ultrafast"],
+    ],
     description:
       "Processing tier for OpenAI / OpenAI-Codex requests, and OpenAI-family models routed via OpenRouter (none = omit). Sent as `service_tier`.",
   },
@@ -1119,7 +1251,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["none", "priority"],
+    choices: [
+      ["none", "None"],
+      ["priority", "Priority"],
+    ],
     description:
       'Processing tier for Claude requests. `priority` realizes fast mode (`speed: "fast"`) on supported direct Anthropic models; ignored on Bedrock/Vertex Claude and via OpenRouter.',
   },
@@ -1133,7 +1268,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["none", "flex", "priority"],
+    choices: [
+      ["none", "None"],
+      ["flex", "Flex"],
+      ["priority", "Priority"],
+    ],
     description:
       "Processing tier for Gemini (Google AI Studio + Vertex) requests, and Google-family models routed via OpenRouter (none = omit). Sent as the top-level `serviceTier` field.",
   },
@@ -1147,7 +1286,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["none", "priority"],
+    choices: [
+      ["none", "None"],
+      ["priority", "Priority"],
+    ],
     description:
       "Processing tier for Devin requests. `priority` sends a model's fast lane (`-fast`, `-priority`, `-lightning` wire ids) where it has one; the same switch as `/fast` on a Devin model.",
   },
@@ -1161,7 +1303,16 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["inherit", "none", "auto", "default", "flex", "scale", "priority", "ultrafast"],
+    choices: [
+      ["inherit", "Inherit"],
+      ["none", "None"],
+      ["auto", "Auto"],
+      ["default", "Default"],
+      ["flex", "Flex"],
+      ["scale", "Scale"],
+      ["priority", "Priority"],
+      ["ultrafast", "Ultrafast"],
+    ],
     description:
       "Service Tier for spawned task/eval subagents. Inherit = match the main agent's live per-family tiers (tracks /fast); pick a value to apply it to whichever family the subagent's model belongs to.",
   },
@@ -1176,7 +1327,16 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/settings.ts",
     evidence: "condition",
     condition: "advisorEnabled",
-    choices: ["inherit", "none", "auto", "default", "flex", "scale", "priority", "ultrafast"],
+    choices: [
+      ["inherit", "Inherit"],
+      ["none", "None"],
+      ["auto", "Auto"],
+      ["default", "Default"],
+      ["flex", "Flex"],
+      ["scale", "Scale"],
+      ["priority", "Priority"],
+      ["ultrafast", "Ultrafast"],
+    ],
     description:
       "Service Tier for the advisor model. None = standard processing; Inherit = match the main agent's live per-family tiers; pick a value to apply it to the advisor model's family.",
   },
@@ -1190,7 +1350,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "config/model-settings.ts",
     evidence: "static",
-    choices: ["global", "project"],
+    choices: [
+      ["global", "Global"],
+      ["project", "Per-project"],
+    ],
     description: "Where model selector role assignments are saved",
   },
   {
@@ -1203,7 +1366,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["auto", "on", "off"],
+    choices: [
+      ["auto", "Auto"],
+      ["on", "On"],
+      ["off", "Off"],
+    ],
     description:
       "Render full tool descriptors in the system prompt and strip top-level/nested descriptions from provider tool schemas so descriptor text is sent once. Auto enables this for Gemini models and disables it otherwise",
   },
@@ -1256,7 +1423,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["default", "friendly", "pragmatic", "none"],
+    choices: [
+      ["default", "Default"],
+      ["friendly", "Friendly"],
+      ["pragmatic", "Pragmatic"],
+      ["none", "None"],
+    ],
     description: "Communication style rendered into the system prompt's personality block",
   },
   {
@@ -1269,7 +1441,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["1", "2", "3", "5", "10"],
+    choices: [
+      ["1", "1 retry"],
+      ["2", "2 retries"],
+      ["3", "3 retries"],
+      ["5", "5 retries"],
+      ["10", "10 retries"],
+    ],
     description: "Maximum retry attempts on API errors",
   },
   {
@@ -1282,8 +1460,6 @@ export const settings: readonly SettingDefinition[] = [
     editor: "boolean",
     source: "session/settings.ts",
     evidence: "static",
-    description:
-      "Usage-limit waits within retry.maxDelayMs are already allowed. Enable this to also wait past that cap when the provider reports a reset time, such as a 5-hour or weekly quota window. Waits are abortable (escape) but also hold subagents, so leave off for unattended runs.",
   },
   {
     id: "retry.modelFallback",
@@ -1308,7 +1484,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["any", "usage-limit", "except-usage-limit"],
+    choices: [
+      ["any", "Any error"],
+      ["usage-limit", "Usage limits only"],
+      ["except-usage-limit", "All but usage limits"],
+    ],
     description: "Which failed requests may switch to a configured fallback model",
   },
   {
@@ -1348,7 +1528,13 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/settings.ts",
     evidence: "missing-source",
     condition: "usageAwareFallbackEnabled",
-    choices: ["5", "10", "15", "20", "25"],
+    choices: [
+      ["5", "5%"],
+      ["10", "10%"],
+      ["15", "15%"],
+      ["20", "20%"],
+      ["25", "25%"],
+    ],
     description:
       "Treat a coding-plan model as near its limit below this remaining percentage. Unknown or unmapped usage keeps the primary model.",
   },
@@ -1363,7 +1549,11 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/settings.ts",
     evidence: "condition",
     condition: "usageAwareFallbackEnabled",
-    choices: ["confirm", "auto", "fail-closed"],
+    choices: [
+      ["confirm", "Confirm interactively"],
+      ["auto", "Auto-fallback"],
+      ["fail-closed", "Fail closed"],
+    ],
     description:
       "What to do when every same-provider coding-plan account is inside the reserve margin.",
   },
@@ -1390,7 +1580,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["cooldown-expiry", "never"],
+    choices: [
+      ["cooldown-expiry", "Cooldown expiry"],
+      ["never", "Never"],
+    ],
     description: "When to return to the primary model after a fallback",
   },
   {
@@ -1443,7 +1636,13 @@ export const settings: readonly SettingDefinition[] = [
     source: "advisor/settings.ts",
     evidence: "condition",
     condition: "advisorEnabled",
-    choices: ["off", "1", "3", "5", "strict"],
+    choices: [
+      ["off", "off"],
+      ["1", "1"],
+      ["3", "3"],
+      ["5", "5"],
+      ["strict", "strict"],
+    ],
     description:
       "Pause main agent until advisor backlog falls below threshold. Numeric values cap wait at 30 seconds; strict waits for all scheduled reviews without a wall-clock cap. Off disables catch-up delays. Abort, failure, and disposal release waits.",
   },
@@ -1458,7 +1657,14 @@ export const settings: readonly SettingDefinition[] = [
     source: "advisor/settings.ts",
     evidence: "condition",
     condition: "advisorEnabled",
-    choices: ["0", "1", "2", "3", "4", "5"],
+    choices: [
+      ["0", "0 steps"],
+      ["1", "1 step"],
+      ["2", "2 steps"],
+      ["3", "3 steps"],
+      ["4", "4 steps"],
+      ["5", "5 steps"],
+    ],
     description:
       "After an advisor concern or blocker interrupts, route further concerns as non-interrupting asides for this many primary turns. Blockers are exempt from the cooldown.",
   },
@@ -1473,7 +1679,11 @@ export const settings: readonly SettingDefinition[] = [
     source: "advisor/settings.ts",
     evidence: "condition",
     condition: "advisorEnabled",
-    choices: ["nit", "concern", "blocker"],
+    choices: [
+      ["nit", "Nit"],
+      ["concern", "Concern"],
+      ["blocker", "Blocker"],
+    ],
     description:
       "Minimum severity of an advisor note that wakes the agent after it finished with a final answer. Lower-severity notes stay as a card at the end of the transcript and reach the agent with your next message.",
   },
@@ -1488,7 +1698,10 @@ export const settings: readonly SettingDefinition[] = [
     source: "advisor/settings.ts",
     evidence: "condition",
     condition: "advisorEnabled",
-    choices: ["turn", "agent-end"],
+    choices: [
+      ["turn", "Every turn"],
+      ["agent-end", "Agent end"],
+    ],
     description:
       "Default advisor cadence when no WATCHDOG.yml roster is present. turn reviews every primary turn; agent-end reviews only final yields.",
   },
@@ -1503,7 +1716,13 @@ export const settings: readonly SettingDefinition[] = [
     source: "advisor/settings.ts",
     evidence: "condition",
     condition: "advisorEnabled",
-    choices: ["1", "2", "3", "5", "10"],
+    choices: [
+      ["1", "Every eligible update"],
+      ["2", "Every 2nd"],
+      ["3", "Every 3rd"],
+      ["5", "Every 5th"],
+      ["10", "Every 10th"],
+    ],
     description:
       "Default advisor cadence when no WATCHDOG.yml roster is present: review every Nth eligible primary update. 1 = every update. Skipped updates are sent with the next scheduled review.",
   },
@@ -1518,7 +1737,13 @@ export const settings: readonly SettingDefinition[] = [
     source: "advisor/settings.ts",
     evidence: "missing-source",
     condition: "advisorEnabled",
-    choices: ["1", "2", "3", "4", "5"],
+    choices: [
+      ["1", "1 note"],
+      ["2", "2 notes"],
+      ["3", "3 notes"],
+      ["4", "4 notes"],
+      ["5", "5 notes"],
+    ],
     description:
       "Maximum non-blocker advice notes accepted per advisor prompt update (1–32; UI offers 1–5 quick picks). Blockers are exempt.",
   },
@@ -1585,7 +1810,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["off", "suggest", "on", "escalate"],
+    choices: [
+      ["off", "Off"],
+      ["suggest", "Suggest"],
+      ["on", "On"],
+      ["escalate", "Escalate"],
+    ],
     description:
       "Ask the native judge resolved through the 'judge' role whether each new top-level user task front-loads its hard reasoning. Needs a native judge; without one nothing is classified. Independent of Enable Prewalk.",
   },
@@ -1640,56 +1870,56 @@ export const settings: readonly SettingDefinition[] = [
     evidence: "static",
     ordered: true,
     choices: [
-      "imgur",
-      "imageshack",
-      "flickr",
-      "chevereto",
-      "vgyme",
-      "dropbox",
-      "ftp",
-      "onedrive",
-      "google-drive",
-      "puush",
-      "box",
-      "amazon-s3",
-      "google-cloud-storage",
-      "azure-storage",
-      "backblaze-b2",
-      "owncloud",
-      "mediafire",
-      "sendspace",
-      "localhostr",
-      "lambda",
-      "pomf",
-      "uguu",
-      "seafile",
-      "s-ul",
-      "lobfile",
-      "transfer-sh",
-      "plik",
-      "shared-folder",
-      "catbox",
-      "litterbox",
-      "0x0",
-      "tmpfiles",
-      "discord",
-      "provider-files",
-      "direct",
-      "cloudflared",
-      "ngrok",
-      "tailscale",
-      "ssh",
-      "command",
-      "localhost-run",
-      "pinggy",
-      "devtunnel",
-      "zrok",
-      "bore",
-      "named-cloudflared",
-      "r2",
-      "tigris",
-      "minio",
-      "garage",
+      ["imgur", "Imgur"],
+      ["imageshack", "ImageShack"],
+      ["flickr", "Flickr"],
+      ["chevereto", "Chevereto"],
+      ["vgyme", "vgy.me"],
+      ["dropbox", "Dropbox"],
+      ["ftp", "FTP / FTPS / SFTP"],
+      ["onedrive", "OneDrive"],
+      ["google-drive", "Google Drive"],
+      ["puush", "puush-compatible endpoint"],
+      ["box", "Box"],
+      ["amazon-s3", "Amazon S3"],
+      ["google-cloud-storage", "Google Cloud Storage"],
+      ["azure-storage", "Azure Blob Storage"],
+      ["backblaze-b2", "Backblaze B2"],
+      ["owncloud", "ownCloud / Nextcloud"],
+      ["mediafire", "MediaFire-compatible endpoint"],
+      ["sendspace", "SendSpace-compatible endpoint"],
+      ["localhostr", "Hostr-compatible endpoint"],
+      ["lambda", "Lambda-compatible endpoint"],
+      ["pomf", "Pomf"],
+      ["uguu", "Uguu"],
+      ["seafile", "Seafile"],
+      ["s-ul", "s-ul"],
+      ["lobfile", "LobFile-compatible endpoint"],
+      ["transfer-sh", "transfer.sh-compatible endpoint"],
+      ["plik", "Plik"],
+      ["shared-folder", "Shared folder"],
+      ["catbox", "Catbox"],
+      ["litterbox", "Litterbox"],
+      ["0x0", "0x0.st"],
+      ["tmpfiles", "tmpfiles.org"],
+      ["discord", "Discord"],
+      ["provider-files", "Model provider files"],
+      ["direct", "Direct public URL"],
+      ["cloudflared", "Cloudflare quick tunnel"],
+      ["ngrok", "ngrok"],
+      ["tailscale", "Tailscale Funnel"],
+      ["ssh", "SSH reverse tunnel"],
+      ["command", "Uploader command"],
+      ["localhost-run", "localhost.run"],
+      ["pinggy", "Pinggy"],
+      ["devtunnel", "Microsoft dev tunnel"],
+      ["zrok", "zrok"],
+      ["bore", "bore"],
+      ["named-cloudflared", "Named Cloudflare Tunnel"],
+      ["r2", "Cloudflare R2"],
+      ["tigris", "Tigris"],
+      ["minio", "MinIO"],
+      ["garage", "Garage"],
     ],
     description: "Ordered destinations tried when publishing images for provider access",
   },
@@ -1753,7 +1983,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["all", "one-at-a-time"],
+    choices: [
+      ["all", "all"],
+      ["one-at-a-time", "one-at-a-time"],
+    ],
     description: "How to process queued messages while agent is working",
   },
   {
@@ -1766,7 +1999,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["all", "one-at-a-time"],
+    choices: [
+      ["all", "all"],
+      ["one-at-a-time", "one-at-a-time"],
+    ],
     description: "How to drain follow-up messages after a turn completes",
   },
   {
@@ -1779,7 +2015,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["immediate", "wait"],
+    choices: [
+      ["immediate", "immediate"],
+      ["wait", "wait"],
+    ],
     description: "When steering messages interrupt tool execution",
   },
   {
@@ -1805,8 +2044,6 @@ export const settings: readonly SettingDefinition[] = [
     editor: "boolean",
     source: "modes/settings.ts",
     evidence: "static",
-    description:
-      "Modal prompt editing. escape leaves Insert mode; Normal mode has hjkl, 0, $, ^, w, b, e, gg, G, counts, x/D/C, dd/yy, p and u; operators take motions or text objects (diw, ca(, dap); v/V start a Visual selection that y copies and d deletes",
   },
   {
     id: "tui.vimModeDisplay",
@@ -1819,7 +2056,11 @@ export const settings: readonly SettingDefinition[] = [
     source: "modes/settings.ts",
     evidence: "condition",
     condition: "vimModeEnabled",
-    choices: ["text", "icon", "none"],
+    choices: [
+      ["text", "Text"],
+      ["icon", "Icon"],
+      ["none", "Hidden"],
+    ],
     description: "How the current Vim mode appears in the status line",
   },
   {
@@ -1861,7 +2102,10 @@ export const settings: readonly SettingDefinition[] = [
     source: "modes/settings.ts",
     evidence: "condition",
     condition: "vimModeEnabled",
-    choices: ["insert", "normal"],
+    choices: [
+      ["insert", "Insert"],
+      ["normal", "Normal"],
+    ],
     description:
       "Mode each new prompt starts in: at startup, after each message you send, and in dialog text boxes",
   },
@@ -1875,7 +2119,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["prompt", "compact", "reset"],
+    choices: [
+      ["prompt", "Prompt"],
+      ["compact", "Compact"],
+      ["reset", "Reset"],
+    ],
     description: "What happens between /loop iterations before re-submitting the prompt",
   },
   {
@@ -1888,7 +2136,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["0", "10000", "30000", "120000"],
+    choices: [
+      ["0", "Unlimited"],
+      ["10000", "10 seconds"],
+      ["30000", "30 seconds"],
+      ["120000", "2 minutes"],
+    ],
     description:
       "Max wait for a `/loop --while` / `--until` condition command before treating it as broken and stopping the loop. Set to 0 to wait indefinitely",
   },
@@ -1902,8 +2155,6 @@ export const settings: readonly SettingDefinition[] = [
     editor: "boolean",
     source: "modes/settings.ts",
     evidence: "static",
-    description:
-      "Keep drafts cleared with ctrl+c in local Up/Down history until exit; disabling affects future clears",
   },
   {
     id: "doubleEscapeAction",
@@ -1915,9 +2166,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["rewind", "tree", "none"],
-    description:
-      "What pressing escape twice with an empty editor does: open the transcript rewind selector, open the session tree, or nothing",
+    choices: [
+      ["rewind", "rewind"],
+      ["tree", "tree"],
+      ["none", "none"],
+    ],
   },
   {
     id: "input.bareExitOnEmptySession",
@@ -1942,9 +2195,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["off", "double", "confirm"],
-    description:
-      "What ctrl+d on an empty editor does before quitting: nothing (quit at once), require a second press within a moment, or ask for confirmation",
+    choices: [
+      ["off", "off"],
+      ["double", "double"],
+      ["confirm", "confirm"],
+    ],
   },
   {
     id: "input.confirmClear",
@@ -1956,9 +2211,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["off", "double", "confirm"],
-    description:
-      "What ctrl+c on a non-empty prompt does before clearing it: nothing (clear at once), require a second press within a moment, or ask for confirmation",
+    choices: [
+      ["off", "off"],
+      ["double", "double"],
+      ["confirm", "confirm"],
+    ],
   },
   {
     id: "input.confirmInterrupt",
@@ -1970,8 +2227,6 @@ export const settings: readonly SettingDefinition[] = [
     editor: "boolean",
     source: "modes/settings.ts",
     evidence: "static",
-    description:
-      "escape on a running main-agent turn asks before stopping it; the stop control still stops at once",
   },
   {
     id: "input.bareSlashCommands",
@@ -1996,7 +2251,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "multiselect",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: [".", "c"],
+    choices: [
+      [".", "."],
+      ["c", "c"],
+    ],
     description:
       "Submitting exactly one of these resumes the agent without sending a message, interrupting a running turn; unselected ones are sent as normal messages",
   },
@@ -2010,7 +2268,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["branches", "default", "no-tools", "user-only", "labeled-only", "all"],
+    choices: [
+      ["branches", "branches"],
+      ["default", "default"],
+      ["no-tools", "no-tools"],
+      ["user-only", "user-only"],
+      ["labeled-only", "labeled-only"],
+      ["all", "all"],
+    ],
     description: "Default filter mode when opening the session tree",
   },
   {
@@ -2023,7 +2288,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["3", "5", "7", "10", "15", "20"],
+    choices: [
+      ["3", "3 items"],
+      ["5", "5 items"],
+      ["7", "7 items"],
+      ["10", "10 items"],
+      ["15", "15 items"],
+      ["20", "20 items"],
+    ],
     description: "Max visible items in autocomplete dropdown (3-20)",
   },
   {
@@ -2049,9 +2321,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["off", "auto", "ngram", "smollm"],
-    description:
-      "Show predicted word completions as inline hints: tab accepts with a space, right without",
+    choices: [
+      ["off", "Off"],
+      ["auto", "Auto"],
+      ["ngram", "N-gram"],
+      ["smollm", "SmolLM"],
+    ],
+    unlistedValues: ["apple"],
   },
   {
     id: "composer.predictions",
@@ -2063,8 +2339,6 @@ export const settings: readonly SettingDefinition[] = [
     editor: "boolean",
     source: "modes/settings.ts",
     evidence: "static",
-    description:
-      "After a completed turn, ask the active model to predict your next message and show it as ghost text in the empty composer; tab or right inserts it without sending. Extra usage: every completed turn sends one more billed request over the whole conversation (counted in /stats)",
   },
   {
     id: "composer.predictionAlternatives",
@@ -2077,8 +2351,6 @@ export const settings: readonly SettingDefinition[] = [
     source: "modes/settings.ts",
     evidence: "condition",
     condition: "composerPredictionsEnabled",
-    description:
-      "Ask for up to four distinct predictions instead of one, most likely first. The ghost text shows the first one your draft matches; after inserting one, press tab again to pick another. The same single request returns a few more output tokens",
   },
   {
     id: "composer.predictionTimeoutMs",
@@ -2091,7 +2363,12 @@ export const settings: readonly SettingDefinition[] = [
     source: "modes/settings.ts",
     evidence: "condition",
     condition: "composerPredictionsEnabled",
-    choices: ["5000", "15000", "30000", "60000"],
+    choices: [
+      ["5000", "5 seconds"],
+      ["15000", "15 seconds"],
+      ["30000", "30 seconds"],
+      ["60000", "1 minute"],
+    ],
     description:
       "How long to wait for a prediction; one that has not arrived by then is no longer shown. Raise it on slow providers where predictions regularly time out",
   },
@@ -2131,7 +2408,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["0", "100", "250", "500", "1000"],
+    choices: [
+      ["0", "Off"],
+      ["100", "100 lines"],
+      ["250", "250 lines"],
+      ["500", "500 lines"],
+      ["1000", "1000 lines"],
+    ],
     description:
       "When a paste reaches this many lines, offer a menu to wrap it in a code block, wrap it in XML tags, or save it to a file. 0 disables the menu (large pastes still collapse to a chip).",
   },
@@ -2158,7 +2441,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["always-ask", "always-ask-cached", "write", "yolo"],
+    choices: [
+      ["always-ask", "Always ask"],
+      ["always-ask-cached", "Ask and remember"],
+      ["write", "Write"],
+      ["yolo", "Yolo"],
+    ],
     description:
       "Default approval behavior for tool calls. 'Always ask' auto-approves read-only tools only. 'Ask and remember' also asks before file reads, and can remember a file or folder. 'Write' auto-approves read and workspace-write tools. 'Yolo' auto-approves all tiers; user policy may still prompt or block.",
   },
@@ -2172,7 +2460,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["default", "strict"],
+    choices: [
+      ["default", "Default"],
+      ["strict", "Strict"],
+    ],
     description:
       "Keys that answer an approval prompt. 'Strict' ignores Enter and leaves the arrow keys to the editor, so a habitual Enter cannot approve, deny, or send a half-written draft; approve with a click or the approve key (Ctrl+Enter), deny with Esc.",
   },
@@ -2213,7 +2504,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["on", "off"],
+    choices: [
+      ["on", "on"],
+      ["off", "off"],
+    ],
     description: "Notify when the agent finishes a turn or a plan is ready for approval",
   },
   {
@@ -2226,7 +2520,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["on", "off"],
+    choices: [
+      ["on", "on"],
+      ["off", "off"],
+    ],
     description: "Notify when the agent stops with an error",
   },
   {
@@ -2239,7 +2536,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["0", "15", "30", "60", "120"],
+    choices: [
+      ["0", "Disabled"],
+      ["15", "15 seconds"],
+      ["30", "30 seconds"],
+      ["60", "60 seconds"],
+      ["120", "120 seconds"],
+    ],
     description:
       "Submit an ask form's current values (your preselected answers) after this many seconds (0 disables). Also bounds cfg:// approval prompts; an unanswered approval denies the write instead of auto-submitting",
   },
@@ -2253,7 +2556,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["on", "off"],
+    choices: [
+      ["on", "on"],
+      ["off", "off"],
+    ],
     description: "Notify when the ask tool is waiting for input",
   },
   {
@@ -2266,7 +2572,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["on", "off"],
+    choices: [
+      ["on", "on"],
+      ["off", "off"],
+    ],
     description: "Notify when an interactive console (bash `pty`) is waiting on you",
   },
   {
@@ -2292,7 +2601,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["60", "120", "240", "300", "600"],
+    choices: [
+      ["60", "1 minute"],
+      ["120", "2 minutes"],
+      ["240", "4 minutes"],
+      ["300", "5 minutes"],
+      ["600", "10 minutes"],
+    ],
     description: "Seconds to wait while idle before showing the recap",
   },
   {
@@ -2317,7 +2632,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "stt/settings.ts",
     evidence: "static",
-    choices: ["never", "release", "release-complete", "say-submit"],
+    choices: [
+      ["never", "Never"],
+      ["release", "Release"],
+      ["release-complete", "Release with complete sentence"],
+      ["say-submit", "When I Say Submit"],
+    ],
     description:
       "Choose when speech dictation automatically submits: Never, Release (2+ words), Release with complete sentence, or When I Say Submit.",
   },
@@ -2368,7 +2688,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "collab/settings.ts",
     evidence: "static",
-    choices: ["off", "view", "control"],
+    choices: [
+      ["off", "Off"],
+      ["view", "View"],
+      ["control", "Control"],
+    ],
     description:
       "Host every interactive session via collab.relayUrl as it starts and publish it to the local registry (omp collab list); rooms rotate on session switch",
   },
@@ -2395,7 +2719,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "commands/settings.ts",
     evidence: "static",
-    choices: ["blob", "gist"],
+    choices: [
+      ["blob", "Encrypted Blob"],
+      ["gist", "GitHub Gist"],
+    ],
     description: "Where /share uploads the encrypted session blob",
   },
   {
@@ -2584,7 +2911,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["stable", "canary"],
+    choices: [
+      ["stable", "Stable"],
+      ["canary", "Canary"],
+    ],
     description: "Update channel used by omp update and the startup update check",
   },
   {
@@ -2610,7 +2940,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["off", "notify", "auto"],
+    choices: [
+      ["off", "Off"],
+      ["notify", "Notify"],
+      ["auto", "Auto"],
+    ],
     description: "Check for plugin updates on startup",
   },
   {
@@ -2623,7 +2957,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "modes/settings.ts",
     evidence: "static",
-    choices: ["summary", "expanded", "hidden"],
+    choices: [
+      ["summary", "Summary"],
+      ["expanded", "Expanded"],
+      ["hidden", "Hidden"],
+    ],
     description: "Choose whether update notes start as a summary, full details, or stay hidden",
   },
   {
@@ -2636,7 +2974,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["directory", "repo"],
+    choices: [
+      ["directory", "This Directory"],
+      ["repo", "Repository Worktrees"],
+    ],
     description:
       "Choose whether the resume picker's current folder includes sessions from other repository worktrees",
   },
@@ -2650,7 +2991,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["off", "idle", "display", "system"],
+    choices: [
+      ["off", "Off"],
+      ["idle", "Prevent Idle Sleep"],
+      ["display", "Prevent Display Sleep"],
+      ["system", "Prevent System Sleep"],
+    ],
     description:
       "Prevent the system sleeping while the agent is running a turn; an idle session, including one waiting on background jobs, does not hold it. Each level is cumulative — it adds the flags of all lower levels.",
   },
@@ -2664,7 +3010,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["none", "mechanical", "smart"],
+    choices: [
+      ["none", "None"],
+      ["mechanical", "Mechanical"],
+      ["smart", "Smart"],
+    ],
     description:
       "Automatically recover when the assistant stops without a visible message. Smart also classifies text-only stops with a small model.",
   },
@@ -2807,7 +3157,15 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/context-settings.ts",
     evidence: "static",
     ordered: true,
-    choices: ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"],
+    choices: [
+      ["remote", "Server compaction"],
+      ["snapcompact", "Snapcompact"],
+      ["handoff", "Handoff"],
+      ["spotlight", "Spotlight"],
+      ["shake", "Shake"],
+      ["smolscan", "Smolscan"],
+      ["soft", "Soft compaction"],
+    ],
     description:
       "Preferred fallback order for automatic context maintenance; unavailable or failed methods advance to the next choice",
   },
@@ -2821,7 +3179,21 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/context-settings.ts",
     evidence: "static",
-    choices: ["default", "10", "20", "30", "40", "50", "60", "70", "75", "80", "85", "90", "95"],
+    choices: [
+      ["default", "Default"],
+      ["10", "10%"],
+      ["20", "20%"],
+      ["30", "30%"],
+      ["40", "40%"],
+      ["50", "50%"],
+      ["60", "60%"],
+      ["70", "70%"],
+      ["75", "75%"],
+      ["80", "80%"],
+      ["85", "85%"],
+      ["90", "90%"],
+      ["95", "95%"],
+    ],
     description:
       "Percent threshold for context maintenance; set to Default to use legacy reserve-based behavior",
   },
@@ -2835,7 +3207,16 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/context-settings.ts",
     evidence: "static",
-    choices: ["default", "25000", "50000", "100000", "150000", "200000", "300000", "500000"],
+    choices: [
+      ["default", "Default"],
+      ["25000", "25K tokens"],
+      ["50000", "50K tokens"],
+      ["100000", "100K tokens"],
+      ["150000", "150K tokens"],
+      ["200000", "200K tokens"],
+      ["300000", "300K tokens"],
+      ["500000", "500K tokens"],
+    ],
     description: "Fixed token limit for context maintenance; overrides percentage if set",
   },
   {
@@ -2860,7 +3241,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/context-settings.ts",
     evidence: "static",
-    choices: ["0", "300", "600", "1800"],
+    choices: [
+      ["0", "Off"],
+      ["300", "5 minutes"],
+      ["600", "10 minutes"],
+      ["1800", "30 minutes"],
+    ],
     description:
       "Seconds a handoff document may take to generate before it fails and automatic compaction tries the next method; 0 disables the limit",
   },
@@ -2913,7 +3299,15 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/context-settings.ts",
     evidence: "static",
     ordered: true,
-    choices: ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"],
+    choices: [
+      ["remote", "Server compaction"],
+      ["snapcompact", "Snapcompact"],
+      ["handoff", "Handoff"],
+      ["spotlight", "Spotlight"],
+      ["shake", "Shake"],
+      ["smolscan", "Smolscan"],
+      ["soft", "Soft compaction"],
+    ],
     description:
       "Preferred fallback order for idle compaction; prefix-free methods (spotlight, shake, smolscan, snapcompact) defer to cold resumption while warm-prefix methods (remote, handoff, soft) run on the idle timer",
   },
@@ -2928,15 +3322,15 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/context-settings.ts",
     evidence: "static",
     choices: [
-      "100000",
-      "200000",
-      "300000",
-      "400000",
-      "500000",
-      "600000",
-      "700000",
-      "800000",
-      "900000",
+      ["100000", "100K tokens"],
+      ["200000", "200K tokens"],
+      ["300000", "300K tokens"],
+      ["400000", "400K tokens"],
+      ["500000", "500K tokens"],
+      ["600000", "600K tokens"],
+      ["700000", "700K tokens"],
+      ["800000", "800K tokens"],
+      ["900000", "900K tokens"],
     ],
     description: "Token count above which idle compaction triggers",
   },
@@ -2950,7 +3344,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/context-settings.ts",
     evidence: "static",
-    choices: ["60", "120", "300", "600", "1800", "3600"],
+    choices: [
+      ["60", "1 minute"],
+      ["120", "2 minutes"],
+      ["300", "5 minutes"],
+      ["600", "10 minutes"],
+      ["1800", "30 minutes"],
+      ["3600", "1 hour"],
+    ],
     description:
       "Seconds to wait while idle before compacting; with a 1-hour prompt cache, compaction instead runs just before the cache expires",
   },
@@ -2990,7 +3391,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/context-settings.ts",
     evidence: "static",
-    choices: ["32000", "48000", "64000", "96000", "128000"],
+    choices: [
+      ["32000", "32K tokens"],
+      ["48000", "48K tokens"],
+      ["64000", "64K tokens"],
+      ["96000", "96K tokens"],
+      ["128000", "128K tokens"],
+    ],
     description: "Target token budget for Spotlight contextual compaction and progressive trimming",
   },
   {
@@ -3016,7 +3423,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "export/ttsr-settings.ts",
     evidence: "static",
-    choices: ["auto", "on", "off"],
+    choices: [
+      ["auto", "Auto"],
+      ["on", "On"],
+      ["off", "Off"],
+    ],
     description:
       "Ask the judge model role each `question` rule about completed replies, reasoning, and tool calls; a yes injects the rule as a warning",
   },
@@ -3030,7 +3441,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "export/ttsr-settings.ts",
     evidence: "static",
-    choices: ["discard", "keep"],
+    choices: [
+      ["discard", "discard"],
+      ["keep", "keep"],
+    ],
     description: "What to do with partial output when TTSR triggers",
   },
   {
@@ -3043,7 +3457,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "export/ttsr-settings.ts",
     evidence: "static",
-    choices: ["always", "prose-only", "tool-only", "never"],
+    choices: [
+      ["always", "always"],
+      ["prose-only", "prose-only"],
+      ["tool-only", "tool-only"],
+      ["never", "never"],
+    ],
     description: "When to interrupt mid-stream vs inject warning after completion",
   },
   {
@@ -3056,7 +3475,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "export/ttsr-settings.ts",
     evidence: "static",
-    choices: ["once", "after-gap"],
+    choices: [
+      ["once", "once"],
+      ["after-gap", "after-gap"],
+    ],
     description: "How rules can repeat: once per session or after a message gap",
   },
   {
@@ -3069,7 +3491,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "export/ttsr-settings.ts",
     evidence: "static",
-    choices: ["5", "10", "15", "20", "30"],
+    choices: [
+      ["5", "5 messages"],
+      ["10", "10 messages"],
+      ["15", "15 messages"],
+      ["20", "20 messages"],
+      ["30", "30 messages"],
+    ],
     description: "Messages before a rule can trigger again",
   },
   {
@@ -3095,7 +3523,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/context-settings.ts",
     evidence: "static",
-    choices: ["none", "agents-md", "all"],
+    choices: [
+      ["none", "None"],
+      ["agents-md", "AGENTS.md"],
+      ["all", "All"],
+    ],
     description:
       "Experimental: render selected system prompt text as dense PNG image(s) and attach to the first user message (vision models only). Saves tokens; loses prompt caching for imaged text.",
   },
@@ -3123,19 +3555,19 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/context-settings.ts",
     evidence: "static",
     choices: [
-      "auto",
-      "native",
-      "glm",
-      "hermes",
-      "kimi",
-      "xml",
-      "anthropic",
-      "deepseek",
-      "harmony",
-      "qwen3",
-      "gemini",
-      "gemma",
-      "minimax",
+      ["auto", "Auto"],
+      ["native", "Native"],
+      ["glm", "GLM"],
+      ["hermes", "Hermes"],
+      ["kimi", "Kimi"],
+      ["xml", "XML"],
+      ["anthropic", "Anthropic"],
+      ["deepseek", "DeepSeek"],
+      ["harmony", "Harmony"],
+      ["qwen3", "Qwen3"],
+      ["gemini", "Gemini"],
+      ["gemma", "Gemma"],
+      ["minimax", "MiniMax"],
     ],
     description:
       "Controls how tools are exposed to the model. Auto uses provider-native tool calls unless the selected model is marked as not supporting them, then falls back to the GLM owned dialect. Native forces provider-native tools; the other values force the named owned dialect.",
@@ -3151,24 +3583,24 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/context-settings.ts",
     evidence: "static",
     choices: [
-      "auto",
-      "8x8r-bw",
-      "8x8r-sent",
-      "8x8u-bw",
-      "8x8u-sent",
-      "6x6u-bw",
-      "6x6u-sent",
-      "5x8-bw",
-      "5x8-sent",
-      "6x12-dim",
-      "8x13-bw",
-      "8on16-bw",
-      "8on22-bw",
-      "11on16-bw",
-      "cjk16-bw",
-      "doc-8on16-bw",
-      "doc-8on16-sent",
-      "doc-8on16-sent-dim",
+      ["auto", "Auto"],
+      ["8x8r-bw", "8x8 repeated, black"],
+      ["8x8r-sent", "8x8 repeated, sentence hues"],
+      ["8x8u-bw", "8x8, black"],
+      ["8x8u-sent", "8x8, sentence hues"],
+      ["6x6u-bw", "6x6 dense, black"],
+      ["6x6u-sent", "6x6 dense, sentence hues"],
+      ["5x8-bw", "5x8 legacy, black"],
+      ["5x8-sent", "5x8 legacy, sentence hues"],
+      ["6x12-dim", "6x12, dimmed stopwords"],
+      ["8x13-bw", "8x13, black"],
+      ["8on16-bw", "8x16, black"],
+      ["8on22-bw", "8x22 with extra leading, black"],
+      ["11on16-bw", "11x16 with extra tracking, black"],
+      ["cjk16-bw", "CJK 16x22, black"],
+      ["doc-8on16-bw", "Doc 8on16, black"],
+      ["doc-8on16-sent", "Doc 8on16, sentence hues"],
+      ["doc-8on16-sent-dim", "Doc 8on16, sentence hues + dimmed stopwords"],
     ],
     description:
       "Grid layout for compaction archives and inline images. Auto picks a layout tuned for the current model. Imaging requires one installed font that covers the text.",
@@ -3183,7 +3615,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "memory-backend/settings.ts",
     evidence: "static",
-    choices: ["off", "local", "hindsight", "mnemopi", "sharpshooter"],
+    choices: [
+      ["off", "Off"],
+      ["local", "Local"],
+      ["hindsight", "Hindsight"],
+      ["mnemopi", "Mnemopi"],
+      ["sharpshooter", "Sharpshooter"],
+    ],
     description:
       "Off, local summary pipeline, Mnemopi SQLite, Hindsight remote memory, or Sharpshooter",
   },
@@ -3253,7 +3691,11 @@ export const settings: readonly SettingDefinition[] = [
     source: "mnemopi/settings.ts",
     evidence: "condition",
     condition: "mnemopiActive",
-    choices: ["global", "per-project", "per-project-tagged"],
+    choices: [
+      ["global", "Global"],
+      ["per-project", "Per project"],
+      ["per-project-tagged", "Per project (tagged)"],
+    ],
     description:
       "global = one shared bank; per-project = isolated bank per cwd; per-project-tagged = project-local writes plus global recall visibility",
   },
@@ -3268,7 +3710,10 @@ export const settings: readonly SettingDefinition[] = [
     source: "mnemopi/settings.ts",
     evidence: "condition",
     condition: "mnemopiActive",
-    choices: ["en", "multilingual"],
+    choices: [
+      ["en", "English (bge-base-en-v1.5)"],
+      ["multilingual", "Multilingual (multilingual-e5-large)"],
+    ],
     description:
       "Local embedding model family. en = stronger English model; multilingual = cross-language model. Changing this rebuilds existing memory embeddings on next start.",
   },
@@ -3296,7 +3741,11 @@ export const settings: readonly SettingDefinition[] = [
     source: "mnemopi/settings.ts",
     evidence: "condition",
     condition: "mnemopiActive",
-    choices: ["auto", "on", "off"],
+    choices: [
+      ["auto", "Auto"],
+      ["on", "On"],
+      ["off", "Off"],
+    ],
     description:
       "Ask the judge model role whether each automatically recalled memory is relevant to the task before injecting it",
   },
@@ -3448,7 +3897,11 @@ export const settings: readonly SettingDefinition[] = [
     source: "mnemopi/settings.ts",
     evidence: "condition",
     condition: "mnemopiActive",
-    choices: ["none", "smol", "remote"],
+    choices: [
+      ["none", "None"],
+      ["smol", "Online (memory role)"],
+      ["remote", "Remote"],
+    ],
     description:
       "Use no LLM, an online model (the MEMORY role from /models, else TINY, else @smol), or a remote OpenAI-compatible endpoint",
   },
@@ -3543,7 +3996,11 @@ export const settings: readonly SettingDefinition[] = [
     source: "hindsight/settings.ts",
     evidence: "condition",
     condition: "hindsightActive",
-    choices: ["global", "per-project", "per-project-tagged"],
+    choices: [
+      ["global", "Global"],
+      ["per-project", "Per project"],
+      ["per-project-tagged", "Per project (tagged)"],
+    ],
     description:
       "global = one shared bank; per-project = isolated bank per cwd; per-project-tagged = shared bank with project tags so global + project memories merge on recall",
   },
@@ -3598,7 +4055,10 @@ export const settings: readonly SettingDefinition[] = [
     source: "hindsight/settings.ts",
     evidence: "condition",
     condition: "hindsightActive",
-    choices: ["full-session", "last-turn"],
+    choices: [
+      ["full-session", "Full session"],
+      ["last-turn", "Last turn"],
+    ],
     description: "full-session = upsert one document per session, last-turn = chunked",
   },
   {
@@ -3651,7 +4111,15 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "edit/settings.ts",
     evidence: "static",
-    choices: ["apply_patch", "hashline", "patch", "replace", "sloppy", "magic", "none"],
+    choices: [
+      ["apply_patch", "apply_patch"],
+      ["hashline", "hashline"],
+      ["patch", "patch"],
+      ["replace", "replace"],
+      ["sloppy", "sloppy"],
+      ["magic", "magic"],
+      ["none", "none"],
+    ],
     description:
       "Select the edit tool variant (sloppy, replace, patch, hashline, or apply_patch); magic takes described changes that a fast model writes; none removes the edit tool and keeps bash enabled",
   },
@@ -3690,7 +4158,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "edit/settings.ts",
     evidence: "static",
-    choices: ["0.85", "0.90", "0.95", "0.98"],
+    choices: [
+      ["0.85", "0.85"],
+      ["0.90", "0.90"],
+      ["0.95", "0.95"],
+      ["0.98", "0.98"],
+    ],
     description: "Similarity threshold (0-1) for accepting fuzzy matches",
   },
   {
@@ -3790,7 +4263,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["200", "300", "500", "1000", "5000"],
+    choices: [
+      ["200", "200 lines"],
+      ["300", "300 lines"],
+      ["500", "500 lines"],
+      ["1000", "1000 lines"],
+      ["5000", "5000 lines"],
+    ],
     description: "Default number of lines returned when agent calls read without a limit",
   },
   {
@@ -3983,7 +4462,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "lsp/settings.ts",
     evidence: "static",
-    choices: ["10", "20", "30", "60", "120", "300"],
+    choices: [
+      ["10", "10 seconds"],
+      ["20", "20 seconds"],
+      ["30", "30 seconds"],
+      ["60", "1 minute"],
+      ["120", "2 minutes"],
+      ["300", "5 minutes"],
+    ],
     description:
       "Seconds to wait for a language server's diagnostics, hover and other answers when the agent sets no timeout; late post-edit diagnostics wait at least this long. Raise it for servers that are slow on a cold start. The lsp tool's timeout argument can still raise or lower it per call",
   },
@@ -4047,7 +4533,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "exec/settings.ts",
     evidence: "static",
-    choices: ["auto", "off"],
+    choices: [
+      ["auto", "auto"],
+      ["off", "off"],
+    ],
     description:
       "Load project environment variables with the embedded direnv builtin, honoring direnv's allow and deny rules",
   },
@@ -4074,7 +4563,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "exec/settings.ts",
     evidence: "static",
-    choices: ["default", "aggressive"],
+    choices: [
+      ["default", "default"],
+      ["aggressive", "aggressive"],
+    ],
     description: "Source outline mode for cat/read of source files: default or aggressive",
   },
   {
@@ -4150,7 +4642,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "eval/settings.ts",
     evidence: "static",
-    choices: ["session", "per-call"],
+    choices: [
+      ["session", "session"],
+      ["per-call", "per-call"],
+    ],
     description: "Keep the IPython kernel alive across eval calls or start fresh each time",
   },
   {
@@ -4236,7 +4731,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["auto", "on", "off"],
+    choices: [
+      ["auto", "Auto"],
+      ["on", "On"],
+      ["off", "Off"],
+    ],
     description:
       "Enable the find tool: natural-language search for files and line ranges, judged by the judge model role. Auto enables it when the first usable judge is native",
   },
@@ -4250,7 +4749,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["auto", "on", "off"],
+    choices: [
+      ["auto", "Auto"],
+      ["on", "On"],
+      ["off", "Off"],
+    ],
     description:
       "Enable tab.act/tab.expect in browser use and win.act/win.expect in computer use: the judge model role picks the element an intent names, or checks the screen. Auto enables them when the first usable judge is native",
   },
@@ -4493,7 +4996,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "disasm/settings.ts",
     evidence: "static",
-    choices: ["auto", "ghidra", "ida", "binja", "none"],
+    choices: [
+      ["auto", "Auto"],
+      ["ghidra", "Ghidra"],
+      ["ida", "IDA Pro"],
+      ["binja", "Binary Ninja"],
+      ["none", "None"],
+    ],
     description:
       "Backend for analysis selectors in read and eval's dsm namespace; bare executable reads show metadata only. Auto uses IDA Pro when installed, else Ghidra (downloaded on first analysis); Binary Ninja is used only when selected",
   },
@@ -4520,7 +5029,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["1", "2", "3", "5"],
+    choices: [
+      ["1", "1 reminder"],
+      ["2", "2 reminders"],
+      ["3", "3 reminders"],
+      ["5", "5 reminders"],
+    ],
     description: "Maximum number of todo reminders before giving up",
   },
   {
@@ -4533,7 +5047,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["off", "capped", "backoff"],
+    choices: [
+      ["off", "Off"],
+      ["capped", "Capped"],
+      ["backoff", "Backoff"],
+    ],
     description:
       "Requires Todo Reminders. How often a long turn is reminded to update its todo list while it keeps changing things",
   },
@@ -4547,7 +5065,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["default", "preferred", "always"],
+    choices: [
+      ["default", "Default"],
+      ["preferred", "Preferred"],
+      ["always", "Always"],
+    ],
     description: "How strongly to push automatic todo-list creation after the first message",
   },
   {
@@ -4572,7 +5094,15 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["0", "60", "300", "900", "1800", "3600", "-1"],
+    choices: [
+      ["0", "Instant"],
+      ["60", "1 minute"],
+      ["300", "5 minutes"],
+      ["900", "15 minutes"],
+      ["1800", "30 minutes"],
+      ["3600", "1 hour"],
+      ["-1", "Never"],
+    ],
     description: "Delay before completed or abandoned todos are removed from the todo widget",
   },
   {
@@ -4585,7 +5115,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["0", "1", "2", "3", "5"],
+    choices: [
+      ["0", "0 lines"],
+      ["1", "1 line"],
+      ["2", "2 lines"],
+      ["3", "3 lines"],
+      ["5", "5 lines"],
+    ],
     description: "Lines of context before each grep match",
   },
   {
@@ -4598,7 +5134,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["0", "1", "2", "3", "5", "10"],
+    choices: [
+      ["0", "0 lines"],
+      ["1", "1 line"],
+      ["2", "2 lines"],
+      ["3", "3 lines"],
+      ["5", "5 lines"],
+      ["10", "10 lines"],
+    ],
     description: "Lines of context after each grep match",
   },
   {
@@ -4651,14 +5194,14 @@ export const settings: readonly SettingDefinition[] = [
     source: "tools/browser/settings.ts",
     evidence: "static",
     choices: [
-      "auto",
-      "chrome",
-      "chrome-beta",
-      "chrome-dev",
-      "chrome-canary",
-      "chromium",
-      "brave",
-      "helium",
+      ["auto", "Auto"],
+      ["chrome", "Google Chrome"],
+      ["chrome-beta", "Google Chrome Beta"],
+      ["chrome-dev", "Google Chrome Dev"],
+      ["chrome-canary", "Google Chrome Canary"],
+      ["chromium", "Chromium"],
+      ["brave", "Brave"],
+      ["helium", "Helium"],
     ],
     description:
       "The browser `omp browser-relay install` registers the extension in and `omp browser-relay chill` restarts. Auto picks Google Chrome when installed, else the first supported browser found; a named browser that is not installed is reported, never replaced by another.",
@@ -4751,7 +5294,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/browser/settings.ts",
     evidence: "static",
-    choices: ["0", "900", "1800", "3600"],
+    choices: [
+      ["0", "Never"],
+      ["900", "15 minutes"],
+      ["1800", "30 minutes"],
+      ["3600", "1 hour"],
+    ],
     description:
       "Close OMP-owned headless browser tabs and Tern browser picture-in-pictures idle longer than this many seconds (0 = never; session dispose still reaps). Never touches relay/CDP/spawned browsers or other sessions' tabs.",
   },
@@ -4791,7 +5339,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["20000", "60000", "120000", "300000", "600000"],
+    choices: [
+      ["20000", "20 seconds"],
+      ["60000", "1 minute"],
+      ["120000", "2 minutes"],
+      ["300000", "5 minutes"],
+      ["600000", "10 minutes"],
+    ],
     description:
       "Wall-clock budget for one find tool call, in milliseconds (1000 to 600000). Raise it for a slow or serial judge; on expiry find returns the hits verified so far",
   },
@@ -4817,7 +5371,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["fallback", "foreground", "always", "refuse"],
+    choices: [
+      ["fallback", "Fallback"],
+      ["foreground", "Foreground"],
+      ["always", "Always"],
+      ["refuse", "Refuse"],
+    ],
     description:
       "When window input takes over (the real pointer and keyboard; your Escape stops it) instead of running in the background",
   },
@@ -4831,7 +5390,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "disasm/settings.ts",
     evidence: "static",
-    choices: ["2", "4", "8", "16"],
+    choices: [
+      ["2", "2"],
+      ["4", "4"],
+      ["8", "8"],
+      ["16", "16"],
+    ],
     description:
       "Most databases open at once per project (each is a disasm unit in omp ps, labelled with its backend and binary); opening another evicts an unreferenced idle one. Close retained dsm handles when done",
   },
@@ -4845,7 +5409,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "disasm/settings.ts",
     evidence: "static",
-    choices: ["0", "300", "900", "1800", "3600"],
+    choices: [
+      ["0", "Never"],
+      ["300", "5 minutes"],
+      ["900", "15 minutes"],
+      ["1800", "30 minutes"],
+      ["3600", "1 hour"],
+    ],
     description:
       "Save and close unreferenced databases idle longer than this many seconds (0 = never); retained dsm handles stay open. The exec namespace resets on reopen",
   },
@@ -4948,7 +5518,20 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["1", "2.5", "5", "10", "20", "30", "50", "75", "100", "200", "500", "1000"],
+    choices: [
+      ["1", "1 KB"],
+      ["2.5", "2.5 KB"],
+      ["5", "5 KB"],
+      ["10", "10 KB"],
+      ["20", "20 KB"],
+      ["30", "30 KB"],
+      ["50", "50 KB"],
+      ["75", "75 KB"],
+      ["100", "100 KB"],
+      ["200", "200 KB"],
+      ["500", "500 KB"],
+      ["1000", "1 MB"],
+    ],
     description: "Tool output above this size is saved as an artifact; tail is kept inline",
   },
   {
@@ -4961,7 +5544,16 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["1", "2.5", "5", "10", "20", "50", "100", "200"],
+    choices: [
+      ["1", "1 KB"],
+      ["2.5", "2.5 KB"],
+      ["5", "5 KB"],
+      ["10", "10 KB"],
+      ["20", "20 KB"],
+      ["50", "50 KB"],
+      ["100", "100 KB"],
+      ["200", "200 KB"],
+    ],
     description: "Amount of tail content kept inline when output spills to artifact",
   },
   {
@@ -4974,7 +5566,17 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["0", "1", "2.5", "5", "10", "20", "50", "100", "200"],
+    choices: [
+      ["0", "0 KB"],
+      ["1", "1 KB"],
+      ["2.5", "2.5 KB"],
+      ["5", "5 KB"],
+      ["10", "10 KB"],
+      ["20", "20 KB"],
+      ["50", "50 KB"],
+      ["100", "100 KB"],
+      ["200", "200 KB"],
+    ],
     description:
       "Amount of head content kept inline alongside the tail when output spills to artifact (middle elision). 0 disables — keep tail only.",
   },
@@ -4988,7 +5590,15 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["0", "256", "512", "768", "1024", "2048", "4096"],
+    choices: [
+      ["0", "Off"],
+      ["256", "256"],
+      ["512", "512"],
+      ["768", "768"],
+      ["1024", "1024"],
+      ["2048", "2048"],
+      ["4096", "4096"],
+    ],
     description:
       "Per-line byte cap for streaming tool outputs (bash, python, js eval) and `read`. Lines wider than this are ellipsis-truncated; remaining bytes up to the next newline are dropped. 0 disables.",
   },
@@ -5002,7 +5612,15 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["50", "100", "250", "500", "1000", "2000", "5000"],
+    choices: [
+      ["50", "50 lines"],
+      ["100", "100 lines"],
+      ["250", "250 lines"],
+      ["500", "500 lines"],
+      ["1000", "1000 lines"],
+      ["2000", "2000 lines"],
+      ["5000", "5000 lines"],
+    ],
     description: "Maximum lines of tail content kept inline when output spills to artifact",
   },
   {
@@ -5015,7 +5633,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["0", "4", "16", "64", "256", "1024"],
+    choices: [
+      ["0", "Unlimited"],
+      ["4", "4 MB"],
+      ["16", "16 MB"],
+      ["64", "64 MB"],
+      ["256", "256 MB"],
+      ["1024", "1 GB"],
+    ],
     description:
       "Maximum size of the artifact file saved for streaming tool output (bash, python, js eval). Larger output keeps its beginning (up to 3 MB) and its most recent remainder, with a truncation notice between them. 0 = unlimited.",
   },
@@ -5029,7 +5654,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["0", "60000", "120000", "180000", "300000"],
+    choices: [
+      ["0", "Disabled"],
+      ["60000", "1 minute"],
+      ["120000", "2 minutes"],
+      ["180000", "3 minutes"],
+      ["300000", "5 minutes"],
+    ],
     description:
       "Per-request timeout for the vision-model call behind read's ?q= image questions, in milliseconds. A stalled provider fails fast with a timeout error instead of blocking until manual abort. Set to 0 to disable the timeout.",
   },
@@ -5043,7 +5674,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["auto", "active"],
+    choices: [
+      ["auto", "Auto"],
+      ["active", "Active Model Only"],
+    ],
     description:
       "Which model answers read's ?q= image questions. Auto tries the vision role, the default role and the active model, then any available vision model, possibly on another provider. Active only uses the active model and fails if it cannot read images.",
   },
@@ -5083,7 +5717,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["0", "30", "60", "120", "300", "600"],
+    choices: [
+      ["0", "No limit"],
+      ["30", "30 seconds"],
+      ["60", "60 seconds"],
+      ["120", "120 seconds"],
+      ["300", "5 minutes"],
+      ["600", "10 minutes"],
+    ],
     description: "Maximum timeout in seconds the agent can set for any tool (0 = no limit)",
   },
   {
@@ -5122,7 +5763,15 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["ladder", "1m", "5m", "15m", "30m", "1h", "none"],
+    choices: [
+      ["ladder", "Ladder"],
+      ["1m", "1 minute"],
+      ["5m", "5 minutes"],
+      ["15m", "15 minutes"],
+      ["30m", "30 minutes"],
+      ["1h", "1 hour"],
+      ["none", "None"],
+    ],
     description:
       "How long `wait` blocks on the agent's own background jobs and services with nothing new before it returns a still-running snapshot. Ladder: 5s, then 4m for back-to-back waits. A duration: that one window every time. None: only a finished job or service, a message, steering, or an interrupt ends it. Waits for a reply keep the ladder",
   },
@@ -5162,7 +5811,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tools/settings.ts",
     evidence: "static",
-    choices: ["inline", "builtins", "catalog"],
+    choices: [
+      ["inline", "All Commands"],
+      ["builtins", "Built-ins Only"],
+      ["catalog", "Catalog Only"],
+    ],
     description:
       "Choose which mounted commands get their `--help` text inlined in the system prompt. Built-ins keeps core tools inline while MCP and extension tools stay on demand.",
   },
@@ -5431,7 +6084,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "utils/title-settings.ts",
     evidence: "static",
-    choices: ["fork", "tiny"],
+    choices: [
+      ["fork", "Fork"],
+      ["tiny", "Tiny"],
+    ],
     description: "What names an untitled session from the user's messages",
   },
   {
@@ -5457,7 +6113,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "utils/title-settings.ts",
     evidence: "static",
-    choices: ["0", "1", "3", "5", "10"],
+    choices: [
+      ["0", "Off"],
+      ["1", "Every prompt"],
+      ["3", "Every 3 prompts"],
+      ["5", "Every 5 prompts"],
+      ["10", "Every 10 prompts"],
+    ],
     description:
       "Every this many operator prompts, ask the judge model whether a generated session title still fits the conversation, and regenerate it if not",
   },
@@ -5471,7 +6133,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["default", "preferred", "always"],
+    choices: [
+      ["default", "Default"],
+      ["preferred", "Preferred"],
+      ["always", "Always"],
+    ],
     description:
       "How strongly to push the main agent to delegate work; subagents keep the model's own policy",
   },
@@ -5485,7 +6151,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["off", "suggest", "on"],
+    choices: [
+      ["off", "Off"],
+      ["suggest", "Suggest"],
+      ["on", "On"],
+    ],
     description:
       "Ask the native judge resolved through the 'judge' role which parts of each new top-level prompt can run concurrently. Needs a native judge and the task tool; without them nothing is judged.",
   },
@@ -5564,7 +6234,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["off", "eval", "on"],
+    choices: [
+      ["off", "Off"],
+      ["eval", "Eval only"],
+      ["on", "On"],
+    ],
     description:
       "Whether a subagent call may pick its model with one exact provider/model-id[@upstream][:level] selector. An @upstream pin is part of the model identity and is supported only by aggregators. Only models the configuration already routes to are accepted. Project settings can turn it off but not on, and never approve a model.",
   },
@@ -5592,7 +6266,16 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["0", "1", "2", "4", "8", "16", "32", "64"],
+    choices: [
+      ["0", "Unlimited"],
+      ["1", "1 task"],
+      ["2", "2 tasks"],
+      ["4", "4 tasks"],
+      ["8", "8 tasks"],
+      ["16", "16 tasks"],
+      ["32", "32 tasks"],
+      ["64", "64 tasks"],
+    ],
     description: "Maximum number of subagents running concurrently",
   },
   {
@@ -5605,7 +6288,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["0", "1", "2", "4", "8"],
+    choices: [
+      ["0", "Main thread only"],
+      ["1", "Up to 1 worker"],
+      ["2", "Up to 2 workers"],
+      ["4", "Up to 4 workers"],
+      ["8", "Up to 8 workers"],
+    ],
     description:
       "Maximum worker threads for subagents. Up to 8 concurrent subagents run on the main thread; at 9 one worker joins, and one more each time the count doubles (18, 36, 72). Workers stop a minute after no subagent is live in them; 0 keeps every subagent on the main thread",
   },
@@ -5658,7 +6347,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["-1", "0", "1", "2", "3"],
+    choices: [
+      ["-1", "Unlimited"],
+      ["0", "Disabled"],
+      ["1", "Single"],
+      ["2", "Double"],
+      ["3", "Triple"],
+    ],
     description:
       "Subagent generations allowed, counting from this session: 0 disables subagents entirely, 1 lets this session spawn but not its subagents",
   },
@@ -5672,7 +6367,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["0", "300000", "900000", "1800000", "3600000"],
+    choices: [
+      ["0", "Unlimited"],
+      ["300000", "5 minutes"],
+      ["900000", "15 minutes"],
+      ["1800000", "30 minutes"],
+      ["3600000", "1 hour"],
+    ],
     description:
       "Hard wall-clock limit per subagent (ms). 0 disables it. Defense-in-depth against provider-side stream hangs that escape the inference-layer watchdog; triggers a normal subagent abort with a 'timed out' reason.",
   },
@@ -5686,7 +6387,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["handoff", "block"],
+    choices: [
+      ["handoff", "Hand Off"],
+      ["block", "Block"],
+    ],
     description:
       "What happens when a subagent finishes while background jobs it started are still running",
   },
@@ -5713,7 +6417,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["0", "90", "150", "200"],
+    choices: [
+      ["0", "Disabled"],
+      ["90", "90 requests"],
+      ["150", "150 requests"],
+      ["200", "200 requests"],
+    ],
     description:
       "Soft per-subagent request budget (assistant requests per run). Crossing it injects a wrap-up steering notice (see task.softRequestBudgetNotice); at 1.5x the budget the run is force-stopped and the agent must hand back its partial findings. 0 disables the guard. Bundled scout/sonic agents cap out at a lower built-in budget, so a value below that cap still applies to them. A task.agentSoftRequestBudget entry replaces this budget for the agent it names.",
   },
@@ -5740,7 +6449,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    choices: [
+      ["minimal", "min"],
+      ["low", "low"],
+      ["medium", "medium"],
+      ["high", "high"],
+      ["xhigh", "xhigh"],
+      ["max", "max"],
+    ],
     description:
       "Maximum reasoning effort allowed for the task tool's per-spawn effort hint or a per-call model. An explicit `:level` is clamped to the highest supported effort at or below this ceiling, and an omitted `:level` inherits the agent's thinking level capped at this value; cold revival re-applies the cap. Unset, `:inherit` and `:off` keep their existing meaning. A per-call model must support an effort at or below this ceiling; even `max` excludes persistent mode.",
   },
@@ -5781,15 +6497,15 @@ export const settings: readonly SettingDefinition[] = [
     source: "task/settings.ts",
     evidence: "static",
     choices: [
-      "auto",
-      "apfs",
-      "btrfs",
-      "zfs",
-      "reflink",
-      "overlayfs",
-      "projfs",
-      "block-clone",
-      "rcopy",
+      ["auto", "Auto"],
+      ["apfs", "APFS"],
+      ["btrfs", "btrfs"],
+      ["zfs", "ZFS"],
+      ["reflink", "Reflink"],
+      ["overlayfs", "Overlayfs"],
+      ["projfs", "ProjFS"],
+      ["block-clone", "Block clone"],
+      ["rcopy", "Recursive copy"],
     ],
     description: "Backend used for subagent isolation and worktree cloning",
   },
@@ -5829,7 +6545,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["off", "ask", "create"],
+    choices: [
+      ["off", "Off"],
+      ["ask", "Ask"],
+      ["create", "Create"],
+    ],
     description: "Whether fresh interactive sessions start in a new linked worktree",
   },
   {
@@ -5842,7 +6562,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["keep", "ask", "remove", "force"],
+    choices: [
+      ["keep", "Keep"],
+      ["ask", "Ask"],
+      ["remove", "Remove"],
+      ["force", "Force Remove"],
+    ],
     description:
       "What to do on exit with worktrees created since omp started (on start or with `/wt`)",
   },
@@ -5882,7 +6607,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["patch", "branch"],
+    choices: [
+      ["patch", "Patch"],
+      ["branch", "Branch"],
+    ],
     description: "How isolated task changes are integrated (patch apply or branch merge)",
   },
   {
@@ -5895,7 +6623,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "task/settings.ts",
     evidence: "static",
-    choices: ["generic", "ai"],
+    choices: [
+      ["generic", "Generic"],
+      ["ai", "AI"],
+    ],
     description: "Commit message style for nested repo changes (generic or AI-generated)",
   },
   {
@@ -5971,7 +6702,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "config/model-settings.ts",
     evidence: "static",
-    choices: ["30s", "1m", "5m", "off"],
+    choices: [
+      ["30s", "30 seconds"],
+      ["1m", "1 minute"],
+      ["5m", "5 minutes"],
+      ["off", "Off"],
+    ],
     description:
       "How often omp polls provider usage endpoints for the status-line quota and account ranking. Off: no background polls; usage comes from response headers, /usage and resets. An auth broker polls on its own schedule",
   },
@@ -5998,7 +6734,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["30", "60", "120", "180", "300"],
+    choices: [
+      ["30", "30 seconds"],
+      ["60", "1 minute"],
+      ["120", "2 minutes"],
+      ["180", "3 minutes"],
+      ["300", "5 minutes"],
+    ],
     description:
       "Hard timeout for each provider's search transport before web_search advances to the next fallback, in seconds (maximum 300)",
   },
@@ -6026,32 +6768,32 @@ export const settings: readonly SettingDefinition[] = [
     source: "live/settings.ts",
     evidence: "static",
     choices: [
-      "arbor",
-      "aube",
-      "breeze",
-      "bubbie",
-      "cove",
-      "ember",
-      "haetsal",
-      "hanul",
-      "himari",
-      "juniper",
-      "leher",
-      "maple",
-      "marin",
-      "miko",
-      "neer",
-      "porto",
-      "rindo",
-      "rio",
-      "rivage",
-      "selva",
-      "sol",
-      "sonna",
-      "spruce",
-      "tinta",
-      "vale",
-      "viola",
+      ["arbor", "Arbor"],
+      ["aube", "Aube"],
+      ["breeze", "Breeze"],
+      ["bubbie", "Bubbie"],
+      ["cove", "Cove"],
+      ["ember", "Ember"],
+      ["haetsal", "Haetsal"],
+      ["hanul", "Hanul"],
+      ["himari", "Himari"],
+      ["juniper", "Juniper"],
+      ["leher", "Leher"],
+      ["maple", "Maple"],
+      ["marin", "Marin"],
+      ["miko", "Miko"],
+      ["neer", "Neer"],
+      ["porto", "Porto"],
+      ["rindo", "Rindo"],
+      ["rio", "Rio"],
+      ["rivage", "Rivage"],
+      ["selva", "Selva"],
+      ["sol", "Sol"],
+      ["sonna", "Sonna"],
+      ["spruce", "Spruce"],
+      ["tinta", "Tinta"],
+      ["vale", "Vale"],
+      ["viola", "Viola"],
     ],
     description:
       "Voice of realtime voice sessions; a custom live endpoint may take other names (set in config)",
@@ -6093,7 +6835,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "live/settings.ts",
     evidence: "static",
-    choices: ["off", "idle", "display"],
+    choices: [
+      ["off", "Off"],
+      ["idle", "Prevent Idle Sleep"],
+      ["display", "Prevent Display Sleep"],
+    ],
     description:
       "Keep the machine awake for the whole connected live call, including while listening and between turns; manual locking still works",
   },
@@ -6108,18 +6854,18 @@ export const settings: readonly SettingDefinition[] = [
     source: "tts/settings.ts",
     evidence: "static",
     choices: [
-      "harper",
-      "hadley",
-      "delia",
-      "everly",
-      "easton",
-      "preston",
-      "miles",
-      "trevor",
-      "maeve",
-      "bryony",
-      "edwin",
-      "hugh",
+      ["harper", "Harper (American female)"],
+      ["hadley", "Hadley (American female)"],
+      ["delia", "Delia (American female)"],
+      ["everly", "Everly (American female)"],
+      ["easton", "Easton (American male)"],
+      ["preston", "Preston (American male)"],
+      ["miles", "Miles (American male)"],
+      ["trevor", "Trevor (American male)"],
+      ["maeve", "Maeve (British female)"],
+      ["bryony", "Bryony (British female)"],
+      ["edwin", "Edwin (British male)"],
+      ["hugh", "Hugh (British male)"],
     ],
     description: "Phonon voice used by the local TTS backend (American/British, female/male)",
   },
@@ -6133,7 +6879,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tts/settings.ts",
     evidence: "static",
-    choices: ["0.8", "0.9", "1", "1.1", "1.2", "1.3"],
+    choices: [
+      ["0.8", "0.8×"],
+      ["0.9", "0.9×"],
+      ["1", "1× (normal)"],
+      ["1.1", "1.1×"],
+      ["1.2", "1.2×"],
+      ["1.3", "1.3×"],
+    ],
     description:
       "Speaking rate of the local TTS backend (tts tool, omp say). 1 = normal; clamped to 0.8–1.3",
   },
@@ -6172,7 +6925,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tts/settings.ts",
     evidence: "static",
-    choices: ["all", "assistant", "yield"],
+    choices: [
+      ["all", "All (messages + thinking)"],
+      ["assistant", "Assistant messages"],
+      ["yield", "Final message only"],
+    ],
     description:
       "What to speak: all = assistant messages + thinking; assistant = messages only; yield = only the final message at turn end",
   },
@@ -6200,18 +6957,18 @@ export const settings: readonly SettingDefinition[] = [
     source: "tts/settings.ts",
     evidence: "static",
     choices: [
-      "harper",
-      "hadley",
-      "delia",
-      "everly",
-      "easton",
-      "preston",
-      "miles",
-      "trevor",
-      "maeve",
-      "bryony",
-      "edwin",
-      "hugh",
+      ["harper", "Harper (American female)"],
+      ["hadley", "Hadley (American female)"],
+      ["delia", "Delia (American female)"],
+      ["everly", "Everly (American female)"],
+      ["easton", "Easton (American male)"],
+      ["preston", "Preston (American male)"],
+      ["miles", "Miles (American male)"],
+      ["trevor", "Trevor (American male)"],
+      ["maeve", "Maeve (British female)"],
+      ["bryony", "Bryony (British female)"],
+      ["edwin", "Edwin (British male)"],
+      ["hugh", "Hugh (British male)"],
     ],
     description: "Phonon voice used when speaking the assistant's output aloud",
   },
@@ -6225,7 +6982,14 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "tts/settings.ts",
     evidence: "static",
-    choices: ["0.8", "0.9", "1", "1.1", "1.2", "1.3"],
+    choices: [
+      ["0.8", "0.8×"],
+      ["0.9", "0.9×"],
+      ["1", "1× (normal)"],
+      ["1.1", "1.1×"],
+      ["1.2", "1.2×"],
+      ["1.3", "1.3×"],
+    ],
     description:
       "Speaking rate when reading the assistant's output aloud. 1 = normal; clamped to 0.8–1.3",
   },
@@ -6239,7 +7003,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["auto", "local", "parallel", "firecrawl", "jina"],
+    choices: [
+      ["auto", "Auto"],
+      ["local", "Local"],
+      ["parallel", "Parallel"],
+      ["firecrawl", "Firecrawl"],
+      ["jina", "Jina"],
+    ],
     description: "Reader backend priority for the fetch/read URL tool",
   },
   {
@@ -6278,7 +7048,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["unset", "yes", "no"],
+    choices: [
+      ["unset", "Unset"],
+      ["yes", "Yes"],
+      ["no", "No"],
+    ],
     description:
       "Spend saved Codex resets on 5-hour-only blocks and on expiring credits whose fullest chat window is 5h. unset asks before spending and never spends without a prompt; yes spends without asking; no never spends.",
   },
@@ -6292,7 +7066,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["unset", "yes", "no"],
+    choices: [
+      ["unset", "Unset"],
+      ["yes", "Yes"],
+      ["no", "No"],
+    ],
     description:
       "Spend saved Codex resets on weekly blocks and on expiring credits whose fullest chat window is weekly. A block known only from a short 429 wait needs both Codex windows. unset asks before spending and never spends without a prompt; yes spends without asking; no never spends.",
   },
@@ -6306,7 +7084,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["unset", "yes", "no"],
+    choices: [
+      ["unset", "Unset"],
+      ["yes", "Yes"],
+      ["no", "No"],
+    ],
     description:
       "Spend Claude Cedar or Juniper resets on 5-hour-only blocks and on expiring grants whose fullest covered limit is 5h. unset asks before spending and never spends without a prompt; yes spends without asking; no never spends.",
   },
@@ -6320,7 +7102,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["unset", "yes", "no"],
+    choices: [
+      ["unset", "Unset"],
+      ["yes", "Yes"],
+      ["no", "No"],
+    ],
     description:
       "Spend Claude Cedar resets on weekly or model-scoped blocks and on expiring grants whose fullest covered limit is weekly. unset asks before spending and never spends without a prompt; yes spends without asking; no never spends.",
   },
@@ -6334,7 +7120,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["unset", "yes", "no"],
+    choices: [
+      ["unset", "Unset"],
+      ["yes", "Yes"],
+      ["no", "No"],
+    ],
     description:
       "Spend Claude Fable launch resets, which restore Fable weekly usage plus the 5h window. Only this setting governs them. unset asks before spending and never spends without a prompt; yes spends without asking; no never spends.",
   },
@@ -6373,7 +7163,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "web/settings.ts",
     evidence: "static",
-    choices: ["lite", "full"],
+    choices: [
+      ["lite", "Lite"],
+      ["full", "Full"],
+    ],
     description: "How Exa searches with an API key",
   },
   {
@@ -6398,7 +7191,10 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["standard", "priority"],
+    choices: [
+      ["standard", "Standard"],
+      ["priority", "Priority"],
+    ],
     description:
       'Serving path for Fireworks requests. Priority sends `service_tier: "priority"` for higher reliability during peak traffic at a higher price; Standard omits it. Fast (`-fast`) models ignore this — Fast is its own serving path.',
   },
@@ -6413,21 +7209,21 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/settings.ts",
     evidence: "static",
     choices: [
-      "default",
-      "gpu",
-      "cpu",
-      "mlx",
-      "metal",
-      "webgpu",
-      "cuda",
-      "dml",
-      "coreml",
-      "auto",
-      "wasm",
-      "webnn",
-      "webnn-gpu",
-      "webnn-cpu",
-      "webnn-npu",
+      ["default", "Default"],
+      ["gpu", "GPU"],
+      ["cpu", "CPU"],
+      ["mlx", "MLX"],
+      ["metal", "Metal"],
+      ["webgpu", "WebGPU"],
+      ["cuda", "CUDA"],
+      ["dml", "DirectML"],
+      ["coreml", "CoreML"],
+      ["auto", "Auto"],
+      ["wasm", "WASM"],
+      ["webnn", "WebNN"],
+      ["webnn-gpu", "WebNN GPU"],
+      ["webnn-cpu", "WebNN CPU"],
+      ["webnn-npu", "WebNN NPU"],
     ],
     description:
       "Inference backend for local tiny models (titles + memory): an ONNX execution provider, or `mlx` to download MLX weights and run them through mlx-lm on Apple silicon. Default uses CPU-only ONNX. The PI_TINY_DEVICE env var overrides this.",
@@ -6443,20 +7239,20 @@ export const settings: readonly SettingDefinition[] = [
     source: "session/settings.ts",
     evidence: "static",
     choices: [
-      "default",
-      "q4",
-      "q4f16",
-      "q8",
-      "fp16",
-      "fp32",
-      "int8",
-      "uint8",
-      "bnb4",
-      "q2",
-      "q2f16",
-      "q1",
-      "q1f16",
-      "auto",
+      ["default", "Default"],
+      ["q4", "q4"],
+      ["q4f16", "q4f16"],
+      ["q8", "q8"],
+      ["fp16", "fp16"],
+      ["fp32", "fp32"],
+      ["int8", "int8"],
+      ["uint8", "uint8"],
+      ["bnb4", "bnb4"],
+      ["q2", "q2"],
+      ["q2f16", "q2f16"],
+      ["q1", "q1"],
+      ["q1f16", "q1f16"],
+      ["auto", "Auto"],
     ],
     description:
       "ONNX quantization/precision for local tiny models. Default uses each model's shipped dtype (q4); lower precision is faster, higher is more faithful. Ignored by the MLX backend (its repos are pre-quantized 4-bit). The PI_TINY_DTYPE env var overrides this.",
@@ -6471,7 +7267,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["auto", "openai", "anthropic"],
+    choices: [
+      ["auto", "Auto"],
+      ["openai", "OpenAI"],
+      ["anthropic", "Anthropic"],
+    ],
     description: "API format for Kimi Code provider (auto follows live model metadata)",
   },
   {
@@ -6484,7 +7284,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["auto", "off", "on"],
+    choices: [
+      ["auto", "Auto"],
+      ["off", "Off"],
+      ["on", "On"],
+    ],
     description: "WebSocket policy for OpenAI Codex models only",
   },
   {
@@ -6549,7 +7353,12 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["auto", "short", "long", "none"],
+    choices: [
+      ["auto", "Auto"],
+      ["short", "Short (5m)"],
+      ["long", "Long (1h+)"],
+      ["none", "Off"],
+    ],
     description:
       "Prompt-cache retention forwarded to providers that support it (Anthropic, Bedrock, OpenRouter, OpenAI)",
   },
@@ -6563,7 +7372,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["off", "streaming", "idle"],
+    choices: [
+      ["off", "Off"],
+      ["streaming", "Streaming"],
+      ["idle", "Idle"],
+    ],
     description:
       "Refresh the last request's prompt-cache entry shortly before it expires (Anthropic max_tokens 0 pre-warm, else a one-token replay)",
   },
@@ -6577,7 +7390,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["auto", "keepalive", "compact"],
+    choices: [
+      ["auto", "Auto"],
+      ["keepalive", "Keep Alive"],
+      ["compact", "Compact"],
+    ],
     description:
       "How a long tool call is bridged once refreshing stops paying: compact the history before the cache expires, or let it expire",
   },
@@ -6591,7 +7408,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["40", "50", "60", "70", "80"],
+    choices: [
+      ["40", "40%"],
+      ["50", "50%"],
+      ["60", "60%"],
+      ["70", "70%"],
+      ["80", "80%"],
+    ],
     description:
       "Share of the context window a prompt must reach before a long tool call may be bridged with compaction; the lower of this and the token limit applies",
   },
@@ -6605,7 +7428,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["50000", "100000", "150000", "200000", "300000"],
+    choices: [
+      ["50000", "50K tokens"],
+      ["100000", "100K tokens"],
+      ["150000", "150K tokens"],
+      ["200000", "200K tokens"],
+      ["300000", "300K tokens"],
+    ],
     description:
       "Prompt tokens from which a long tool call may be bridged with compaction; the lower of this and the window percent applies",
   },
@@ -6619,7 +7448,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["default", "nitro", "floor", "online", "exacto"],
+    choices: [
+      ["default", "Default"],
+      ["nitro", ":nitro"],
+      ["floor", ":floor"],
+      ["online", ":online"],
+      ["exacto", ":exacto"],
+    ],
     description:
       "Default routing-variant suffix appended to OpenRouter model IDs (overridden when the selector already names a variant)",
   },
@@ -6633,7 +7468,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["auto", "on", "off"],
+    choices: [
+      ["auto", "Auto"],
+      ["on", "On"],
+      ["off", "Off"],
+    ],
     description:
       "Cache system prompt + tool specs and keep an append-only message log so provider prefix caches (DeepSeek, Xiaomi/SGLang, Anthropic) hit at maximum rate. Auto enables for known prefix-cache providers.",
   },
@@ -6647,7 +7486,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["-1", "0", "300", "600", "1800"],
+    choices: [
+      ["-1", "Auto"],
+      ["0", "Off"],
+      ["300", "5 minutes"],
+      ["600", "10 minutes"],
+      ["1800", "30 minutes"],
+    ],
     description:
       "Seconds to wait for the first model stream event; -1 uses provider/env defaults, 0 disables the watchdog",
   },
@@ -6661,7 +7506,13 @@ export const settings: readonly SettingDefinition[] = [
     editor: "submenu",
     source: "session/settings.ts",
     evidence: "static",
-    choices: ["-1", "0", "300", "600", "1800"],
+    choices: [
+      ["-1", "Auto"],
+      ["0", "Off"],
+      ["300", "5 minutes"],
+      ["600", "10 minutes"],
+      ["1800", "30 minutes"],
+    ],
     description:
       "Seconds a model stream may stay silent between events; -1 uses provider/env defaults, 0 disables the watchdog",
   },
@@ -6701,7 +7552,11 @@ export const settings: readonly SettingDefinition[] = [
     editor: "enum",
     source: "secrets/settings.ts",
     evidence: "static",
-    choices: ["auto", "on", "off"],
+    choices: [
+      ["auto", "auto"],
+      ["on", "on"],
+      ["off", "off"],
+    ],
     description:
       "auto: obfuscate pasted and @s: secrets; on: also scan env vars, secrets.yml, and built-in credential patterns; off: disabled",
   },
