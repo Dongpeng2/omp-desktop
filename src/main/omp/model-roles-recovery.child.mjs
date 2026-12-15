@@ -30,7 +30,7 @@ registerHooks({
     if (id !== "electron" && id !== electron) return next(id, context)
     return {
       shortCircuit: true,
-      url: "data:text/javascript,export let app,BrowserWindow,dialog,ipcMain,screen,session",
+      url: "data:text/javascript,export let app,BrowserWindow,dialog,ipcMain,safeStorage,screen,session",
     }
   },
 })

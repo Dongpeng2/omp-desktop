@@ -88,7 +88,7 @@ function controller(base: string, cwd: string) {
     setEnabled(value: boolean) {
       enabled = value
     },
-    webContents: {
+    webContents: Object.assign(new EventEmitter(), {
       isDestroyed: () => false,
       send(channel: string, { id, release }: { id: string; release: boolean }) {
         if (channel !== "chat:flush") throw new Error(channel)
@@ -99,7 +99,7 @@ function controller(base: string, cwd: string) {
           flushed({ id, ok: true, editor: { ...key, revision: 0 } })
         }
       },
-    },
+    }),
   }) as unknown as BrowserWindow
   const unexpected = () => {
     throw new Error("업데이트 금지")

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { EventEmitter } from "node:events"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -16,7 +17,14 @@ import { Runtime } from "./runtime"
 import { Sessions } from "./sessions"
 import { OmpUpdates } from "./updates/omp"
 
-vi.mock("electron", () => ({ ipcMain: { handle: vi.fn() } }))
+vi.mock("electron", () => ({
+  ipcMain: { handle: vi.fn() },
+  safeStorage: {
+    isEncryptionAvailable() {
+      throw new Error("역할 조회 중 암호 저장소 접근 금지")
+    },
+  },
+}))
 
 const model = { provider: "vllm", id: "alpha", name: "private-name", reasoning: true }
 const channel = "runtime:recorded-roles"
@@ -46,12 +54,11 @@ async function connected(models = [model]) {
   const project = projects.accept(projects.candidate(cwd).candidateId)
   const { projectId, workspaceId } = project
   const mainFrame = { url: "app://fixture" }
-  const sender = { mainFrame }
-  const win = {
-    once: vi.fn(),
+  const sender = Object.assign(new EventEmitter(), { mainFrame })
+  const win = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     webContents: sender,
-  } as unknown as BrowserWindow
+  }) as unknown as BrowserWindow
   const runtime = new Runtime(win, db, home, () => true, new OmpUpdates(vi.fn()))
   const sessions = new Sessions(win, db, projects, runtime, () => true, home)
   const log = vi.fn()
