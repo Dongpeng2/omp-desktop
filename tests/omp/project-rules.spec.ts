@@ -154,6 +154,8 @@ for (const ko of [true, false]) {
       await damagedView.click()
       await expect(settings.getByRole("alert")).toContainText(ko ? "인코딩" : "encoding")
       await page.screenshot({ path: info.outputPath("rules-encoding.png") })
+      await expect(settings.getByRole("alert")).toBeInViewport({ ratio: 1 })
+      await expect(settings.getByRole("alert")).toBeFocused()
       await expect(tdd).toBeChecked()
       await expect(show).toBeVisible()
       await expect(damagedView).toHaveCount(0)
