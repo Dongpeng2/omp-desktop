@@ -1,3 +1,5 @@
+import { once } from "node:events"
+
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,6 +13,7 @@ import { expectedVersion } from "./environment"
 
 // 종료 실패 시에는 프로필을 지우지 않고 소유권 확인을 기다린다.
 const measured = test.extend({
+  screenshot: "off",
   home: async ({ browserName }, use, info) => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), `usage-${browserName}-`))
     await use(dir)
@@ -139,6 +142,7 @@ measured(
       expect(chat.calls.length).toBe(2)
     } finally {
       await app.close()
+      if (child.exitCode === null && child.signalCode === null) await once(child, "exit")
       expect(child.exitCode).toBe(0)
     }
   },
