@@ -127,10 +127,38 @@ test("R01-AC5 Ctrl+K로 프로젝트·Local 세션을 오가고 패널 조작과
   await expect(input).toBeFocused()
   await session(b)
 
+  const sidebar = page.getByRole("navigation")
+  const filter = sidebar.getByRole("searchbox", { name: "세션 검색" })
+  await filter.fill("표시되지 않는 검색어")
+  await expect(sidebar.getByText("일치하는 세션이 없습니다.")).toBeVisible()
+  await search(a.name)
+  await palette.screenshot({ path: info.outputPath("filtered-palette.png") })
+  await target(first)
+  await close("Escape")
+  await expect(filter).toBeFocused()
+  await expect(filter).toHaveValue("표시되지 않는 검색어")
+  await expect(input).toHaveValue(b.draft)
+
+  for (const folder of ["보관함", "휴지통"]) {
+    const choice = sidebar.getByRole("button", { name: folder, exact: true })
+    await choice.click()
+    await expect(choice).toHaveAttribute("aria-pressed", "true")
+    await expect(sidebar.getByText("표시할 세션이 없습니다.")).toBeVisible()
+    await search(b.name)
+    await target(second)
+    await palette.screenshot({ path: info.outputPath(`folder-${folder}.png`) })
+    await close("Escape")
+    await expect(choice).toHaveAttribute("aria-pressed", "true")
+    await expect(choice).toBeFocused()
+    await expect(input).toHaveValue(b.draft)
+  }
+
   await search(a.name)
   await target(first)
   await close("Enter")
   await session(a)
+  await expect(filter).toHaveValue("")
+  await expect(button(page, "대화")).toHaveAttribute("aria-pressed", "true")
   await recordFocus("가람 세션 전환 후 초점")
   await page.screenshot({ path: info.outputPath("session-a.png") })
 
