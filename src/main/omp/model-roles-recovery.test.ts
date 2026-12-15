@@ -40,8 +40,15 @@ function sandbox() {
 
 function setup(scope: "global" | "project" = "project") {
   const fixture = trial(sandbox().displayPath, scope, objectHelper)
-  onTestFinished(() => fixture.db.close())
+  onTestFinished(() => {
+    if (fixture.db.isOpen) fixture.db.close()
+  })
   return fixture
+}
+
+function hasLedger(database: string) {
+  using db = new DatabaseSync(database, { readOnly: true })
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='roleIntents'").get()
 }
 
 test("R11-AC5 Runtime 독점 중에는 동결과 원장 생성을 시작하지 않는다", async () => {
@@ -51,13 +58,14 @@ test("R11-AC5 Runtime 독점 중에는 동결과 원장 생성을 시작하지 �
     expect(runtime.active).toBe(true)
   })
   expect(flushes).toEqual([])
-  expect(existsSync(database)).toBe(false)
+  expect(hasLedger(database)).toBe(false)
   expect(stamp(target)).toStrictEqual(previous)
   expect(readdirSync(parent)).toStrictEqual(["config.yml"])
 })
 
 test("R11-AC5 동결한 채 원장부터 게시본 재조회까지 Runtime을 독점하고 해제한다", async () => {
-  const { runtime, win, interrupt, flushes, target, other } = setup()
+  const fixture = setup()
+  const { runtime, win, interrupt, flushes, target, other, db } = fixture
   const phases: string[] = []
   const result = await interrupt(undefined, false, async (phase) => {
     expect(win.isEnabled()).toBe(false)
@@ -72,6 +80,18 @@ test("R11-AC5 동결한 채 원장부터 게시본 재조회까지 Runtime을 �
   })
   expect(readFileSync(target)).toStrictEqual(accepted)
   expect(readFileSync(other)).toStrictEqual(original)
+  expect(reopen(fixture)).toBe("accepted")
+  expect(db.prepare("SELECT done, verifiedHash FROM roleIntents").get()).toEqual({
+    done: 1,
+    verifiedHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+  })
+  expect(fixture.access()).toStrictEqual({
+    write: true,
+    session: true,
+    observe: true,
+    display: true,
+  })
+  expect(reserveAgain(db).changes).toBe(1)
   expect(flushes).toStrictEqual([false, true])
   expect(win.isEnabled()).toBe(true)
   expect(runtime.active).toBe(false)
@@ -83,12 +103,140 @@ test("R11-AC5 동결할 때 만료된 초안 영수증은 쓰지 않고 잠금�
   index.saveDraft(key, 0, "다른 입력")
   await expect(interrupt("ready")).rejects.toMatchObject({ code: "busy" })
   expect(index.draft(key)).toEqual({ revision: 1, body: "다른 입력" })
-  expect(existsSync(database)).toBe(false)
+  expect(hasLedger(database)).toBe(false)
   expect(stamp(target)).toStrictEqual(previous)
   expect(readdirSync(parent)).toStrictEqual(["config.yml"])
   expect(flushes).toStrictEqual([false, true])
   expect(win.isEnabled()).toBe(true)
   expect(runtime.active).toBe(false)
+})
+
+function reserveAgain(db: DatabaseSync, parent?: string) {
+  const row = db.prepare("SELECT * FROM roleIntents LIMIT 1").get()
+  if (typeof row?.project !== "string") throw new Error("시험 원장 누락")
+  const fields = Object.keys(row)
+  return db.prepare(`INSERT INTO roleIntents VALUES (${fields.map((name) => `:${name}`)})`).run({
+    ...row,
+    id: randomUUID(),
+    role: "smol",
+    phase: "pending",
+    project: parent ?? row.project,
+    stagedId: null,
+    completion: null,
+    done: 0,
+    verifiedHash: null,
+  })
+}
+
+const blocked = { write: false, session: false, observe: false, display: false }
+
+test("R11-AC5 정상 완료 커밋 실패는 DONE과 재확인 근거를 남기지 않는다", async () => {
+  const fixture = setup()
+  const { db } = fixture
+  await expect(
+    fixture.interrupt(undefined, false, (phase) => {
+      if (phase === "published")
+        db.exec(`CREATE TRIGGER failCompletion AFTER UPDATE OF completion ON roleIntents
+          BEGIN SELECT RAISE(ABORT,'중단'); END`)
+    }),
+  ).rejects.toThrow("중단")
+  expect(db.prepare("SELECT completion, done, verifiedHash FROM roleIntents").get()).toEqual({
+    completion: null,
+    done: 0,
+    verifiedHash: null,
+  })
+  expect(reopen(fixture)).toBe("published-match")
+  expect(fixture.access()).toStrictEqual(blocked)
+})
+
+test.each(["missing", "duplicate"] as const)(
+  "R11-AC5 원장 %s 상태에서 주인 없는 준비본을 그대로 보존한다",
+  async (condition) => {
+    const fixture = setup()
+    const { db, database, target, stage, other } = fixture
+    await expect(fixture.interrupt("prepared")).rejects.toMatchObject({ code: "cancelled" })
+    if (condition === "missing") db.exec("DELETE FROM roleIntents")
+    else {
+      db.exec("DROP INDEX reservedRoleTarget")
+      reserveAgain(db)
+    }
+    const files = [database, target, stage, other]
+    const before = files.map(stamp)
+    expect(reopen(fixture)).toBe("review")
+    expect(fixture.access()).toStrictEqual(blocked)
+    expect(files.map(stamp)).toStrictEqual(before)
+  },
+)
+
+test("R11-AC5 원본 보존 완료는 게시 일치와 달리 예약을 해제하지 않는다", async () => {
+  const fixture = setup()
+  await expect(fixture.interrupt("published")).rejects.toMatchObject({ code: "cancelled" })
+  const { db } = fixture
+  db.prepare("UPDATE roleIntents SET completion='held-kept', done=1, verifiedHash=?").run(
+    hash("sha256", "새 지문"),
+  )
+  expect(reopen(fixture)).toBe("held-kept")
+  expect(fixture.access()).toStrictEqual(blocked)
+  expect(() => reserveAgain(db)).toThrow(/UNIQUE/)
+  expect(stamp(fixture.held)).toStrictEqual(fixture.previous)
+})
+
+test("R11-AC5 신뢰를 잃어도 다른 역할과 새 프로젝트는 같은 부모를 예약하지 못한다", async () => {
+  const fixture = setup()
+  const { db, key } = fixture
+  await expect(fixture.interrupt("pending")).rejects.toMatchObject({ code: "cancelled" })
+  db.exec("UPDATE projects SET trustedIdentity=NULL")
+  expect(fixture.access(randomUUID())).toStrictEqual(blocked)
+  expect(fixture.access(key.projectId, "1:2")).toStrictEqual(blocked)
+  expect(() => reserveAgain(db)).toThrow(/UNIQUE/)
+  expect(fixture.access(randomUUID(), "1:2")).toStrictEqual({
+    write: true,
+    session: true,
+    observe: true,
+    display: true,
+  })
+  expect(reserveAgain(db, "1:2").changes).toBe(1)
+})
+
+test("R11-AC5 원장 제약은 잘못된 범위, 영수증, 완료 근거와 참조를 거부한다", async () => {
+  const fixture = setup()
+  await expect(fixture.interrupt("ready")).rejects.toMatchObject({ code: "cancelled" })
+  const { db } = fixture
+  for (const change of [
+    "scope='global'",
+    "id='invalid'",
+    "generation='invalid'",
+    "phase='done'",
+    "phase='pending'",
+    "role='other'",
+    "projectRevision=0",
+    "stagedId=NULL",
+    "stagedId=originalId",
+    "project='invalid'",
+    "modelsHash='invalid'",
+    "acceptedHash='invalid'",
+    "completion='accepted'",
+    "completion='held-kept', done=1, verifiedHash=modelsHash",
+    "phase='published', completion='accepted', done=1",
+    "phase='published', completion='accepted', done=1, verifiedHash=profileHash",
+    "phase='published', completion='accepted', verifiedHash=modelsHash",
+    "projectId='missing'",
+    "workspaceId='missing'",
+    "sessionId='missing'",
+  ])
+    expect(() => db.exec(`UPDATE roleIntents SET ${change}`), change).toThrow(/constraint/i)
+  db.exec("DELETE FROM sessionIndex")
+  expect(() => db.exec("DELETE FROM sessions")).toThrow(/FOREIGN KEY/)
+  expect(reopen(fixture)).toBe("empty-stage")
+})
+
+test("R11-AC5 완료 근거가 손상된 행은 파일이 일치해도 차단한다", async () => {
+  const fixture = setup()
+  await expect(fixture.interrupt("done")).rejects.toMatchObject({ code: "cancelled" })
+  fixture.db.exec(`PRAGMA ignore_check_constraints=ON;
+    UPDATE roleIntents SET completion='accepted'`)
+  expect(reopen(fixture)).toBe("review")
+  expect(fixture.access().session).toBe(false)
 })
 
 const interruptions = [
@@ -97,18 +245,25 @@ const interruptions = [
   ["prepared", "prepared"],
   ["detached", "detached"],
   ["published", "published-held"],
-  ["done", "accepted"],
+  ["done", "published-match"],
 ] as const
 
-test.each(interruptions)(
-  "R11-AC5 %s에서 중단하고 새 연결로 실제 파일 정체와 내용을 판별한다",
-  async (stop, state) => {
-    const fixture = setup(stop === "detached" || stop === "done" ? "global" : "project")
+const crashCases = [
+  ...interruptions.map(([stop, state]) => [stop, state, "project"] as const),
+  ["detached", "detached", "global"] as const,
+  ["done", "published-match", "global"] as const,
+]
+
+test.each(crashCases)(
+  "R11-AC5 %s에서 중단하고 새 연결로 실제 파일 정체와 내용을 판별한다: %s (%s)",
+  async (stop, state, scope) => {
+    const fixture = setup(scope)
     const { target, other, stage, held, interrupt, previous } = fixture
     await expect(interrupt(stop)).rejects.toMatchObject({ code: "cancelled" })
     const paths = [fixture.database, target, other, stage, held]
     const before = paths.map(stamp)
     expect(reopen(fixture)).toBe(state)
+    expect(fixture.access()).toStrictEqual(blocked)
     expect(paths.map(stamp)).toStrictEqual(before)
     if (stop === "detached" || stop === "published") expect(stamp(held)).toStrictEqual(previous)
     else expect(stamp(held)).toBeNull()
@@ -125,10 +280,10 @@ test.each(interruptions)(
 
 const childFile = fileURLToPath(new URL("./model-roles-recovery.child.mjs", import.meta.url))
 
-async function runChild(base: string, identity: string, phase: string) {
+async function runChild(base: string, identity: string, phase: string, scope: string) {
   const helper = basename(dirname(dirname(objectHelper.path)))
   const home = join(base, "합성 홈")
-  const args = [childFile, identity, phase, helper, objectHelper.sha256]
+  const args = [childFile, identity, phase, helper, objectHelper.sha256, scope]
   const child = spawn(process.execPath, args, {
     cwd: base,
     env: {
@@ -169,22 +324,22 @@ async function runChild(base: string, identity: string, phase: string) {
   }
 }
 
-test.each([...interruptions, ["pending", "review"] as const])(
-  "R11-AC5 %s에서 저장 프로세스를 강제 종료하고 별도 프로세스에서 %s 판정만 한다",
-  async (phase, state) => {
+test.each([...crashCases, ["pending", "review", "project"] as const])(
+  "R11-AC5 %s에서 저장 프로세스를 강제 종료하고 별도 프로세스에서 %s 판정만 한다 (%s)",
+  async (phase, state, scope) => {
     const { displayPath: base, identity } = sandbox()
-    await runChild(base, identity, phase)
+    await runChild(base, identity, phase, scope)
     const global = within(base, "합성 홈/.omp/agent")
     const project = within(base, "합성 작업/.omp")
     if (state === "review") writeFileSync(within(global, "config.yml"), "다른 작성자")
     function files() {
-      const paths = [within(base, "intent.sqlite")]
+      const paths = [within(base, scope === "global" ? "intent.sqlite" : "desktop.sqlite")]
       for (const dir of [global, project])
         for (const file of readdirSync(dir)) paths.push(within(dir, file))
       return paths.map((path) => [path, stamp(path)])
     }
     const before = files()
-    expect(await runChild(base, identity, "reopen")).toBe(state)
+    expect(await runChild(base, identity, "reopen", scope)).toBe(state)
     expect(files()).toStrictEqual(before)
   },
 )
@@ -227,6 +382,23 @@ test.each([
   },
 )
 
+test.each([
+  "UPDATE projects SET trustedIdentity=NULL",
+  "UPDATE projects SET retiredAt=1",
+  "UPDATE projects SET revision=revision+1",
+  "UPDATE workspaces SET retiredAt=1",
+  "UPDATE workspaces SET identity='1:2'",
+  "UPDATE workspaces SET displayPath='교체'",
+])("R11-AC5 신뢰 밖이면 파일을 읽지 않고 원래 대상을 계속 막는다: %s", async (change) => {
+  const fixture = setup()
+  await expect(fixture.interrupt("detached")).rejects.toMatchObject({ code: "cancelled" })
+  fixture.db.exec(change)
+  const read = vi.fn(stamp)
+  expect(reopen(fixture, read)).toBe("untrusted")
+  expect(read).not.toHaveBeenCalled()
+  expect(fixture.access()).toStrictEqual(blocked)
+})
+
 test("R11-AC5 다른 의도의 준비 파일까지 남으면 일치한 원본도 재확인한다", async () => {
   const fixture = setup()
   await expect(fixture.interrupt("pending")).rejects.toMatchObject({ code: "cancelled" })
@@ -235,6 +407,7 @@ test("R11-AC5 다른 의도의 준비 파일까지 남으면 일치한 원본도
   const paths = [fixture.database, fixture.target, fixture.other, foreign]
   const before = paths.map(stamp)
   expect(reopen(fixture)).toBe("review")
+  expect(fixture.access()).toStrictEqual(blocked)
   expect(paths.map(stamp)).toStrictEqual(before)
 })
 
@@ -242,6 +415,7 @@ test("R11-AC5 원장을 읽지 못하면 준비본과 원본을 남겨 재확인
   const fixture = setup()
   const { interrupt, database, target, stage, other, held } = fixture
   await expect(interrupt("prepared")).rejects.toMatchObject({ code: "cancelled" })
+  fixture.db.close()
   writeFileSync(database, "손상된 합성 원장")
   const paths = [database, target, stage, other, held]
   const before = paths.map(stamp)
@@ -261,7 +435,9 @@ test.each(["home", "cwd"] as const)(
     renameSync(join(`${dir}-old`, ".omp"), join(dir, ".omp"))
     const paths = [database, target, other, stage, held]
     const before = paths.map(stamp)
-    expect(reopen(fixture)).toBe("review")
+    const read = vi.fn(stamp)
+    expect(reopen(fixture, read)).toBe(name === "cwd" ? "untrusted" : "review")
+    expect(read).not.toHaveBeenCalled()
     expect(paths.map(stamp)).toStrictEqual(before)
   },
 )
@@ -424,7 +600,9 @@ test.each(["session", "observe", "other"] as const)(
     expect(stamp(held)).toBeNull()
     expect(readFileSync(stage)).toStrictEqual(accepted)
     if (kind === "other") expect(readFileSync(other, "utf8")).toBe("외부 변경")
-    expect(reopen(fixture)).toBe("review")
+    const read = vi.fn(stamp)
+    expect(reopen(fixture, read)).toBe("review")
+    if (kind !== "other") expect(read).not.toHaveBeenCalled()
   },
 )
 
@@ -441,7 +619,7 @@ test.each(["session", "observe"] as const)(
     expect(fixture.flushes).toStrictEqual([false, true])
     expect(runtime.pids).toStrictEqual([rpc.pid])
     expect(await rpc.request("get_state")).toMatchObject({ sessionId: "trial" })
-    expect(existsSync(database)).toBe(false)
+    expect(hasLedger(database)).toBe(false)
     expect(stamp(target)).toStrictEqual(previous)
     expect(readdirSync(parent)).toStrictEqual(["config.yml"])
   },
@@ -462,14 +640,25 @@ test("R11-AC5 원본 쓰기 핸들이 열려 있으면 분리 단계에 도달�
 })
 
 test("R11-AC5 첫 준비 단계가 중단돼도 재시작한 원장에 범위·원본·승인본과 준비 파일 정체가 남는다", async () => {
-  const { database, target, other, stage, held, interrupt, previous, id, home, cwd } = setup()
+  const fixture = setup()
+  const { database, target, other, stage, held, interrupt, previous, id, home, cwd } = fixture
   await expect(interrupt("ready")).rejects.toMatchObject({ code: "cancelled" })
   const db = new DatabaseSync(database, { readOnly: true })
   try {
-    expect(db.prepare("SELECT * FROM intent").get()).toEqual({
+    expect(db.prepare("SELECT * FROM roleIntents").get()).toEqual({
       id,
+      createdAt: expect.any(Number),
       scope: "project",
+      role: "plan",
       phase: "ready",
+      ...fixture.key,
+      projectRevision: 1,
+      trustedIdentity: inspectRoot(cwd).identity,
+      profileHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      modelsHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      completion: null,
+      done: 0,
+      verifiedHash: null,
       home: inspectRoot(home).identity,
       cwd: inspectRoot(cwd).identity,
       agent: inspectRoot(join(home, ".omp", "agent")).identity,

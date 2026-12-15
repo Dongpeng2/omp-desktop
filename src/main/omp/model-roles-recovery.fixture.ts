@@ -26,6 +26,7 @@ import { SessionIndex } from "../session-index"
 import { Sessions } from "../sessions"
 import { OmpUpdates } from "../updates/omp"
 import { modelRoleCandidate, readRecordedRoles } from "./model-roles"
+import { type RoleIntent, roleIntent, roleLedger } from "./model-roles-ledger.fixture"
 import { readProfile } from "./profile"
 
 export const original = Buffer.from("modelRoles:\n  plan: local/alpha\n")
@@ -69,7 +70,7 @@ function required(path: string) {
 function controller(base: string, cwd: string) {
   const db = openDatabase(base)
   const projects = new Projects(db)
-  const { projectId, workspaceId } = projects.accept(projects.candidate(cwd).candidateId)
+  const { projectId, workspaceId, revision } = projects.accept(projects.candidate(cwd).candidateId)
   const index = new SessionIndex(db)
   const { sessionId } = index.add(projectId, workspaceId, {
     storeKey: "synthetic",
@@ -111,7 +112,7 @@ function controller(base: string, cwd: string) {
   }
   runtime.bind(bind, sessions)
   sessions.bind(bind)
-  return { db, runtime, sessions, win, flushes, key, index }
+  return { db, runtime, sessions, win, flushes, key, index, revision }
 }
 
 type Stop = Phase | "pending" | "done"
@@ -139,7 +140,7 @@ export function trial(
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, "config.yml"), original, { flag: "wx" })
   }
-  const database = join(base, "intent.sqlite")
+  const database = join(base, scope === "project" ? "desktop.sqlite" : "intent.sqlite")
   const root = scope === "global" ? home : cwd
   const parent = scope === "global" ? global : project
   const target = join(parent, "config.yml")
@@ -171,6 +172,7 @@ export function trial(
     next: { bytes, sha256: hash("sha256", bytes) },
   }
   const app = controller(base, cwd)
+  const reservation = { projectId: app.key.projectId, parentId: request.parentIdentity, id }
   const owners = [home, cwd, global, project].map(inspectRoot)
   function checkAccess() {
     if (!app.runtime.active || app.runtime.pids.length || app.win.isEnabled())
@@ -212,46 +214,95 @@ export function trial(
   ) {
     return frozen(async () => {
       const expected = readRecordedRoles(cwd, fingerprint, models, env)
-      closeSync(openSync(database, "wx"))
-      using db = new DatabaseSync(database)
-      db.exec(`PRAGMA synchronous=FULL;
-        CREATE TABLE intent (
+      if (scope === "global") closeSync(openSync(database, "wx"))
+      using db = new DatabaseSync(database, { enableForeignKeyConstraints: true })
+      db.exec("PRAGMA synchronous=FULL")
+      if (scope === "project") {
+        db.exec(roleLedger)
+        const intent: RoleIntent = {
+          id,
+          createdAt: Date.now(),
+          scope,
+          role: "plan",
+          phase: "pending",
+          ...app.key,
+          projectRevision: app.revision,
+          trustedIdentity: request.rootIdentity,
+          home: inspectRoot(home).identity,
+          cwd: request.rootIdentity,
+          agent: inspectRoot(global).identity,
+          project: request.parentIdentity,
+          originalId: previous.identity,
+          originalHash: previous.sha256,
+          acceptedHash: request.next.sha256,
+          otherId: sibling.identity,
+          otherHash: sibling.sha256,
+          profileHash: fingerprint,
+          modelsHash: hash("sha256", JSON.stringify(models)),
+          stagedId: null,
+          completion: null,
+          done: 0,
+          verifiedHash: null,
+        }
+        const fields = Object.keys(intent)
+        db.prepare(
+          `INSERT INTO roleIntents (${fields.join()}) VALUES (${fields.map((key) => `:${key}`)})`,
+        ).run(roleIntent.parse(intent))
+      } else {
+        // 기존 전역 강제 종료 시험은 프로젝트 원장을 사용하지 않는다.
+        db.exec(`CREATE TABLE intent (
           id TEXT PRIMARY KEY, scope TEXT NOT NULL, phase TEXT NOT NULL,
           home TEXT NOT NULL, cwd TEXT NOT NULL, agent TEXT NOT NULL, project TEXT NOT NULL,
           originalId TEXT NOT NULL, originalHash TEXT NOT NULL, acceptedHash TEXT NOT NULL,
           otherId TEXT NOT NULL, otherHash TEXT NOT NULL, stagedId TEXT
         ) STRICT`)
-      db.prepare("INSERT INTO intent VALUES (?,?,'pending',?,?,?,?,?,?,?,?,?,NULL)").run(
-        id,
-        scope,
-        ...owners.map((owner) => owner.identity),
-        previous.identity,
-        previous.sha256,
-        request.next.sha256,
-        sibling.identity,
-        sibling.sha256,
-      )
+        db.prepare("INSERT INTO intent VALUES (?,?,'pending',?,?,?,?,?,?,?,?,?,NULL)").run(
+          id,
+          scope,
+          ...owners.map((owner) => owner.identity),
+          previous.identity,
+          previous.sha256,
+          request.next.sha256,
+          sibling.identity,
+          sibling.sha256,
+        )
+      }
+      const table = scope === "project" ? "roleIntents" : "intent"
       const record = db.prepare(
-        "UPDATE intent SET phase=?, stagedId=coalesce(stagedId,?) WHERE id=?",
+        `UPDATE ${table} SET phase=?, stagedId=coalesce(stagedId,?) WHERE id=? AND phase=?`,
       )
+      let last = "pending"
       if (stop === "pending") await pause("pending")
       await mutate(objectHelper, request, async (phase, identity) => {
         await during?.(phase)
         if (phase === stop && beforeRecord) await pause(phase)
         checkAccess()
-        if (record.run(phase, identity ?? null, id).changes !== 1)
+        if (record.run(phase, identity ?? null, id, last).changes !== 1)
           throw new DesktopError("conflict")
+        last = phase
         if (phase === stop) await pause(phase)
       })
       // 도우미의 DONE 이후 최종 영수증을 남기기 직전에 종료한다.
       if (stop === "done") await pause("done")
       checkAccess()
-      if (reopen({ database, home, cwd }) !== "accepted") throw new DesktopError("conflict")
+      const state = reopen({ database, home, cwd, reservation })
+      if (state !== "published-match" && state !== "published-held")
+        throw new DesktopError("conflict")
       const next = readProfile(cwd, env).fingerprint
       if (next === fingerprint) throw new DesktopError("conflict")
       const roles = readRecordedRoles(cwd, next, models, env)
       expected[scope].plan = { provider: "local", id: "beta" }
       if (!isDeepStrictEqual(roles, expected)) throw new DesktopError("conflict")
+      if (scope === "project") {
+        // mutate가 DONE까지 확인한 같은 독점 구간에서만 결과와 근거를 함께 커밋한다.
+        const completed = db
+          .prepare(
+            `UPDATE roleIntents SET completion=?, done=1, verifiedHash=?
+             WHERE id=? AND phase='published' AND completion IS NULL AND profileHash=?`,
+          )
+          .run(state === "published-held" ? "held-kept" : "accepted", next, id, fingerprint)
+        if (completed.changes !== 1) throw new DesktopError("conflict")
+      }
       return roles
     })
   }
@@ -267,31 +318,94 @@ export function trial(
     home,
     cwd,
     parent,
+    reservation,
+    access(projectId: string = app.key.projectId, parentId = request.parentIdentity) {
+      const same = projectId === app.key.projectId || parentId === request.parentIdentity
+      const state = reopen({
+        database,
+        home,
+        cwd,
+        runtime: app.runtime,
+        reservation: { projectId, parentId, id: same ? id : undefined },
+      })
+      const allowed = state === "clear" || state === "accepted"
+      return { write: allowed, session: allowed, observe: allowed, display: allowed }
+    },
     ...app,
   }
 }
 
-export function reopen({ database, home, cwd }: { database: string; home: string; cwd: string }) {
+type Recovery = {
+  database: string
+  home: string
+  cwd: string
+  runtime?: Runtime
+  reservation?: { projectId: string; parentId: string; id?: string }
+}
+
+export function reopen({ database, home, cwd, reservation, runtime }: Recovery, read = stamp) {
   try {
     const base = dirname(database)
-    if (
-      within(base, "intent.sqlite") !== database ||
-      within(base, "합성 홈") !== home ||
-      within(base, "합성 작업") !== cwd
-    )
-      return "review"
+    const legacy = basename(database) === "intent.sqlite"
+    if (within(base, legacy ? "intent.sqlite" : "desktop.sqlite") !== database) return "review"
     using db = new DatabaseSync(database, { readOnly: true })
-    const [row, extra] = db.prepare("SELECT * FROM intent LIMIT 2").all()
-    if (extra || !row || !z.uuid().safeParse(row.id).success) return "review"
-    if (row.scope !== "global" && row.scope !== "project") return "review"
-    if (inspectRoot(home).identity !== row.home || inspectRoot(cwd).identity !== row.cwd)
-      return "review"
+    const [row, extra] = legacy
+      ? db.prepare("SELECT * FROM intent LIMIT 2").all()
+      : db
+          .prepare(
+            `SELECT * FROM roleIntents WHERE ? IS NULL OR projectId=? OR project=?
+             ORDER BY completion IS 'accepted', createdAt DESC LIMIT 2`,
+          )
+          .all(
+            reservation?.projectId ?? null,
+            reservation?.projectId ?? null,
+            reservation?.parentId ?? null,
+          )
+    if (!row) return reservation && !reservation.id ? "clear" : "review"
+    if (extra && extra.completion !== "accepted") return "review"
+    if (legacy) {
+      if (row.scope !== "global" || !z.uuid().safeParse(row.id).success) return "review"
+    } else {
+      const intent = roleIntent.safeParse(row)
+      if (!intent.success) return "review"
+      const { projectId, projectRevision, trustedIdentity, workspaceId, sessionId } = intent.data
+      if (row.completion === "accepted")
+        return !reservation?.id || row.id === reservation.id ? "accepted" : "review"
+      const trusted = db
+        .prepare(
+          `SELECT 1 FROM projects p JOIN workspaces w ON w.projectId=p.id
+           JOIN sessions s ON s.workspaceId=w.id
+           WHERE p.id=? AND p.retiredAt IS NULL AND p.revision=? AND p.trustedIdentity=?
+           AND w.id=? AND w.retiredAt IS NULL AND w.identity=? AND w.displayPath=?
+           AND w.kind='local' AND w.displayPath=p.displayPath AND w.rootKey=p.rootKey
+           AND w.identity=p.trustedIdentity AND s.id=?`,
+        )
+        .get(
+          projectId,
+          projectRevision,
+          trustedIdentity,
+          workspaceId,
+          intent.data.cwd,
+          cwd,
+          sessionId,
+        )
+      if (
+        !trusted ||
+        (reservation &&
+          (reservation.projectId !== row.projectId || reservation.parentId !== row.project))
+      )
+        return "untrusted"
+    }
+    if (runtime && (runtime.active || runtime.pids.length)) return "review"
+    if (within(base, "합성 홈") !== home || within(base, "합성 작업") !== cwd) return "review"
+    if (inspectRoot(cwd).identity !== row.cwd) return "untrusted"
+    if (inspectRoot(home).identity !== row.home) return "review"
     const agent = within(home, ".omp/agent")
     const project = within(cwd, ".omp")
     if (inspectRoot(agent).identity !== row.agent || inspectRoot(project).identity !== row.project)
       return "review"
     const parent = row.scope === "global" ? agent : project
-    const other = stamp(join(row.scope === "global" ? project : agent, "config.yml"))
+    const other = read(join(row.scope === "global" ? project : agent, "config.yml"))
     if (!other || other.identity !== row.otherId || other.sha256 !== row.otherHash) return "review"
     const stageName = `.omp-desktop-${row.id}.stage`
     const heldName = `.omp-desktop-${row.id}.held`
@@ -301,9 +415,9 @@ export function reopen({ database, home, cwd }: { database: string; home: string
         if (/^\.omp-desktop-.*\.(stage|held)$/i.test(name)) return "review"
       }
     }
-    const target = stamp(join(parent, "config.yml"))
-    const stage = stamp(join(parent, stageName))
-    const held = stamp(join(parent, heldName))
+    const target = read(join(parent, "config.yml"))
+    const stage = read(join(parent, stageName))
+    const held = read(join(parent, heldName))
     if (
       target &&
       target.identity === row.originalId &&
@@ -333,8 +447,9 @@ export function reopen({ database, home, cwd }: { database: string; home: string
       target.identity === row.stagedId &&
       target.sha256 === row.acceptedHash
     ) {
+      if (row.completion === "held-kept") return originalHeld ? "held-kept" : "review"
       if (originalHeld) return "published-held"
-      if (!held) return "accepted"
+      if (!held) return "published-match"
     }
     return "review"
   } catch (error) {

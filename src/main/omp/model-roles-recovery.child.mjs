@@ -5,11 +5,11 @@ import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { runnerImport } from "vite"
 
-const [identity, phase, helper, sha256] = process.argv.slice(2)
+const [identity, phase, helper, sha256, scope] = process.argv.slice(2)
 const base = process.cwd()
 const home = join(base, "합성 홈")
 const cwd = join(base, "합성 작업")
-const database = join(base, "intent.sqlite")
+const database = join(base, scope === "global" ? "intent.sqlite" : "desktop.sqlite")
 const { dev, ino } = lstatSync(base, { bigint: true })
 if (
   !/^desktop-intent-[a-zA-Z0-9]{6}$/.test(basename(base)) ||
@@ -46,7 +46,7 @@ if (phase === "reopen") {
   )
     throw new Error("합성 시험 조건 불일치")
   const path = join(dirname(base), helper, "helper", "mutation.exe")
-  const scope = phase === "detached" || phase === "done" ? "global" : "project"
+  if (scope !== "project" && scope !== "global") throw new Error("합성 시험 범위 불일치")
   const trial = fixture.trial(base, scope, { path, sha256 }, async (reached) => {
     console.log(reached)
     process.stdin.resume()
