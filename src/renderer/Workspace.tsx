@@ -19,6 +19,7 @@ import type { NoticeDisplay } from "../shared/notifications"
 import type { RuntimeStatus } from "../shared/runtime-api"
 import type { Action, Layout, Settings } from "../shared/settings"
 import type { UpdateSnapshot } from "../shared/updates"
+import { AgentDefinitions } from "./AgentDefinitions"
 import { Catalog } from "./Catalog"
 import { ChangesPanel } from "./ChangesPanel"
 import { FileBrowser } from "./FileBrowser"
@@ -761,6 +762,23 @@ export function Workspace({
                 project={current?.name}
                 target={target}
                 worktree={view?.workspace.kind === "worktree"}
+              />
+            ))}
+          {modal === "agents" &&
+            (storageWarning || (
+              <AgentDefinitions
+                key={[
+                  runtime.state,
+                  runtime.current?.candidateId,
+                  current?.workspaceId,
+                  current?.revision,
+                  current?.trusted,
+                  view?.generation,
+                  sessions.connected,
+                ].join(":")}
+                ko={ko}
+                connected={runtime.state === "ready"}
+                trusted={!!current?.trusted}
               />
             ))}
           {modal === "diagnostics" && <Report ko={ko} />}
