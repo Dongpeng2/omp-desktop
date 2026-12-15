@@ -16,6 +16,8 @@ SetFont "Segoe UI" 10
 !include x64.nsh
 !include FileFunc.nsh
 
+!define MUI_ICON "${__FILEDIR__}\..\mark.ico"
+!define MUI_UNICON "${MUI_ICON}"
 !define MUI_TEXTCOLOR "SYSCLR:8"
 !define MUI_BGCOLOR "SYSCLR:5"
 !define MUI_CUSTOMFUNCTION_GUIINIT Frame
@@ -124,9 +126,9 @@ Var LabelFont
 ; Leave system colors, controls and focus cues alone in high contrast.
 !macro Ink control dark light
     ${If} $Theme == dark
-        SetCtlColors ${control} ${dark} 1b1c1f
+        SetCtlColors ${control} ${dark} 171d26
     ${ElseIf} $Theme == light
-        SetCtlColors ${control} ${light} ffffff
+        SetCtlColors ${control} ${light} fdfeff
     ${EndIf}
 !macroend
 
@@ -183,9 +185,9 @@ Function ${prefix}Frame
     SendMessage $mui.Button.Cancel ${WM_SETFONT} $TextFont 0
     ; Paint the dialog, not a full-size static sibling over the heading and buttons.
     ShowWindow $mui.Header.Background ${SW_HIDE}
-    !insertmacro Ink $HWNDPARENT eeeff2 202126
-    !insertmacro Ink $mui.Header.Text eeeff2 202126
-    !insertmacro Ink $mui.Header.SubText b5b7c1 565963
+    !insertmacro Ink $HWNDPARENT f0f2f5 1a222b
+    !insertmacro Ink $mui.Header.Text f0f2f5 1a222b
+    !insertmacro Ink $mui.Header.SubText a3a8ae 4d5969
     !insertmacro Place $mui.Header.Text 20 16 480 28
     !insertmacro Place $mui.Header.SubText 20 48 480 24
     !insertmacro Place $mui.Button.Cancel 304 316 92 36
@@ -196,7 +198,7 @@ FunctionEnd
 
 Function ${prefix}Content
     !insertmacro Place $Body 0 76 520 228
-    !insertmacro Ink $Body eeeff2 202126
+    !insertmacro Ink $Body f0f2f5 1a222b
     System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i 0x50000080, i 0, i 0, i 0, i 0, p $Body, p 0, p 0, p 0)p.s'
     Pop $Folder
     System::Call 'user32::CreateWindowExW(i 0, w "EDIT", w "", i 0x50a10844, i 0, i 0, i 0, i 0, p $Body, p 0, p 0, p 0)p.s'
@@ -218,14 +220,14 @@ Function ${prefix}Content
     SendMessage $Action ${WM_SETFONT} $TextFont 0
     SendMessage $Hint ${WM_SETFONT} $TextFont 0
     SendMessage $Folder ${WM_SETTEXT} 0 "STR:$(Folder)"
-    !insertmacro Ink $Folder eeeff2 202126
-    !insertmacro Ink $Action eeeff2 202126
-    !insertmacro Ink $Hint b5b7c1 565963
+    !insertmacro Ink $Folder f0f2f5 1a222b
+    !insertmacro Ink $Action f0f2f5 1a222b
+    !insertmacro Ink $Hint a3a8ae 4d5969
     ${If} $Theme == dark
-        SetCtlColors $Path eeeff2 242529
+        SetCtlColors $Path f0f2f5 1d2734
         System::Call 'uxtheme::SetWindowTheme(p $Path, w "DarkMode_Explorer", p 0)'
     ${ElseIf} $Theme == light
-        SetCtlColors $Path 202126 f7f7fa
+        SetCtlColors $Path 1a222b f3f7fc
     ${EndIf}
     System::Call '*(i, i, i, i)p.r0'
     System::Call 'user32::GetClientRect(p $Path, p r0)'
@@ -250,7 +252,7 @@ Function ${prefix}Progress
     ShowWindow $mui.InstFilesPage.Log ${SW_HIDE}
     StrCpy $Body $mui.InstFilesPage
     Call ${prefix}Content
-    !insertmacro Ink $Action b5a1ff 6040b6
+    !insertmacro Ink $Action 78b4ff 2069c6
     SendMessage $Action ${WM_SETTEXT} 0 "STR:$(Checking)"
     SendMessage $Hint ${WM_SETTEXT} 0 "STR:$(Preserved)"
 FunctionEnd
@@ -354,7 +356,7 @@ Function ${prefix}Review
     ${NSD_CreateLabel} 0 0 1 1 "$(ReadPath)"
     Pop $ReadPath
     !insertmacro Place $ReadPath 180 4 320 22
-    !insertmacro Ink $ReadPath b5a1ff 6040b6
+    !insertmacro Ink $ReadPath 78b4ff 2069c6
     StrCpy $Seen 0
     StrCpy $Armed 0
     StrCpy $StartTick 0

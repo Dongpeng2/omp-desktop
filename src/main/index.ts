@@ -76,8 +76,8 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
     const { theme } = preferences.current.settings
     const dark = theme === "system" ? nativeTheme.shouldUseDarkColors : theme === "dark"
     win.setTitleBarOverlay({
-      color: dark ? "#191a1d" : "#fafafa",
-      symbolColor: dark ? "#eeeff2" : "#202126",
+      color: dark ? "#151a23" : "#f6f8fa",
+      symbolColor: dark ? "#f0f2f5" : "#1a222b",
     })
   }
   updateFrame()

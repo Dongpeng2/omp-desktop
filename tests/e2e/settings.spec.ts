@@ -125,27 +125,33 @@ test("R01-AC4 시스템 테마를 따라가되 명시한 선택은 재실행 후
   await app.evaluate(({ nativeTheme }) => {
     nativeTheme.themeSource = "dark"
   })
-  await expect(main).toHaveCSS("background-color", "rgb(27, 28, 31)")
+  await expect(main).toHaveCSS("background-color", "rgb(23, 29, 38)")
   await app.evaluate(({ nativeTheme }) => {
     nativeTheme.themeSource = "light"
   })
-  await expect(main).toHaveCSS("background-color", "rgb(255, 255, 255)")
+  await expect(main).toHaveCSS("background-color", "rgb(253, 254, 255)")
   await page.keyboard.press("Control+Comma")
   await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
-  await expect(main).toHaveCSS("background-color", "rgb(27, 28, 31)")
+  await expect(main).toHaveCSS("background-color", "rgb(23, 29, 38)")
+  const current = page.getByRole("dialog").getByRole("button", { name: "일반", exact: true })
+  await expect(current).toHaveCSS("color", "rgb(120, 180, 255)")
+  await expect(current).toHaveCSS("background-color", "rgb(40, 56, 78)")
   await page.screenshot({ path: info.outputPath("dark.png") })
   const next = await launch()
   await next.evaluate(({ nativeTheme }) => {
     nativeTheme.themeSource = "light"
   })
   const reopened = await next.firstWindow()
-  await expect(reopened.getByRole("main")).toHaveCSS("background-color", "rgb(27, 28, 31)")
+  await expect(reopened.getByRole("main")).toHaveCSS("background-color", "rgb(23, 29, 38)")
   await reopened.keyboard.press("Control+Comma")
   await reopened.getByRole("combobox", { name: "테마" }).selectOption("light")
   await next.evaluate(({ nativeTheme }) => {
     nativeTheme.themeSource = "dark"
   })
-  await expect(reopened.getByRole("main")).toHaveCSS("background-color", "rgb(255, 255, 255)")
+  await expect(reopened.getByRole("main")).toHaveCSS("background-color", "rgb(253, 254, 255)")
+  const light = reopened.getByRole("dialog").getByRole("button", { name: "일반", exact: true })
+  await expect(light).toHaveCSS("color", "rgb(25, 90, 171)")
+  await expect(light).toHaveCSS("background-color", "rgb(209, 222, 239)")
 })
 
 test("R01-AC6 충돌한 명령을 알려 주고 재실행 후 새 조합만 실행한다", async ({ launch }) => {
