@@ -746,7 +746,7 @@ export function Workspace({
             ) : (
               <p role="status">{ko ? "업데이트 상태 확인 중…" : "Reading update status…"}</p>
             ))}
-          {modal === "catalog" && (storageWarning || <Catalog ko={ko} />)}
+          {modal === "catalog" && (storageWarning || <Catalog ko={ko} session={connected} />)}
           {modal === "rules" &&
             (storageWarning || (
               <ProjectRules
