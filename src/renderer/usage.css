@@ -82,6 +82,9 @@
 .usage tbody th bdi {
   white-space: break-spaces;
 }
+.usage thead th:last-child {
+  width: 16%;
+}
 .usage thead {
   color: var(--muted);
 }
