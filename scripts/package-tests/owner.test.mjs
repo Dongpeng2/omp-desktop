@@ -47,8 +47,9 @@ function fixture(t) {
   return cwd
 }
 
-function run(t, file, args, options = {}) {
+function run(t, file, args, { observeOwner = false, ...options } = {}) {
   const cwd = fixture(t)
+  const started = performance.now()
   const result = spawnSync(file, args, {
     cwd,
     encoding: "utf8",
@@ -63,6 +64,13 @@ function run(t, file, args, options = {}) {
     },
     ...options,
   })
+  if (observeOwner && (result.error || result.status !== 0)) {
+    const last = result.stdout?.match(/^(?:enter|child|ping|exit|pong)=\d{1,10}(?=\r?$)/gm)?.at(-1)
+    const elapsed = Math.round(performance.now() - started)
+    console.error(
+      `[phase] owner-x86 ${last ?? "unobserved"} total=${elapsed}ms status=${result.status}`,
+    )
+  }
   assert.ifError(result.error)
   assert.equal(result.status, 0, result.stderr)
   return result.stdout
@@ -394,7 +402,8 @@ test("x86 부모가 제공한 익명 파이프는 거부한다", (t) => {
   `,
   )
   compile(build, compiler, ["/nologo", "/platform:x86", `/out:${exe}`, join(cwd, "Launcher.cs")])
-  run(t, exe, [host, script])
+  const output = run(t, exe, [host, script], { observeOwner: true })
+  assert.match(output, /^enter=\d+\r?\nchild=\d+\r?\nping=\d+\r?\nexit=\d+\r?\npong=\d+\r?\n$/)
 })
 
 test("익명 통신은 계속 작동하되 핸들 상속을 끊고 손자의 갱신 메시지는 전달하지 않는다", (t) => {
@@ -411,20 +420,31 @@ using System;
 using System.Diagnostics;
 
 class Launcher {
+    static void Mark(string phase) {
+        if (IntPtr.Size == 4) Console.WriteLine(phase + "=" + clock.ElapsedMilliseconds);
+    }
+    static readonly Stopwatch clock = Stopwatch.StartNew();
+
     static int Main(string[] args) {
+        Mark("enter");
         var start = new ProcessStartInfo(args[0], "\"" + args[1] + "\"") {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
         using (var child = Process.Start(start)) {
+            Mark("child");
             child.StandardInput.Write("PING");
             child.StandardInput.Flush();
-            if (!child.WaitForExit(5000)) { child.Kill(); return 20; }
+            Mark("ping");
+            if (!child.WaitForExit(5000)) { child.Kill(); child.WaitForExit(); return 20; }
+            Mark("exit");
             if (child.ExitCode != 0) {
                 Console.Error.Write(child.StandardError.ReadToEnd());
                 return child.ExitCode;
             }
-            return child.StandardOutput.ReadToEnd() == Process.GetCurrentProcess().Id + ":PONG" ? 0 : 21;
+            if (child.StandardOutput.ReadToEnd() != Process.GetCurrentProcess().Id + ":PONG") return 21;
+            Mark("pong");
+            return 0;
         }
     }
 }`
