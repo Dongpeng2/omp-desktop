@@ -24,24 +24,24 @@ import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { inspectRoot, within } from "../paths"
 import { type mutate, startHelper } from "../protection/mutation"
-import { objectHelper, testMutation } from "../protection/object-helper.fixture"
+import { type Defer, objectHelper, testMutation } from "../protection/object-helper.fixture"
 import type { Runtime } from "../runtime"
 import { accepted, original, reopen, stamp, trial } from "./model-roles-recovery.fixture"
 import { Rpc } from "./rpc"
 
-function sandbox() {
+function sandbox(defer: Defer = onTestFinished) {
   const base = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-intent-"))
   const root = inspectRoot(base)
-  onTestFinished(() => {
+  defer(() => {
     expect(inspectRoot(base)).toStrictEqual(root)
     rmSync(base, { recursive: true, force: true, maxRetries: 3 })
   })
   return root
 }
 
-function setup(scope: "global" | "project" = "project") {
-  const fixture = trial(sandbox().displayPath, scope, objectHelper)
-  onTestFinished(() => {
+function setup(scope: "global" | "project" = "project", defer: Defer = onTestFinished) {
+  const fixture = trial(sandbox(defer).displayPath, scope, objectHelper)
+  defer(() => {
     if (fixture.db.isOpen) fixture.db.close()
   })
   return fixture
@@ -325,25 +325,28 @@ async function runChild(base: string, identity: string, phase: string, scope: st
   }
 }
 
-test.each([...crashCases, ["pending", "review", "project"] as const])(
-  "R11-AC5 %s에서 저장 프로세스를 강제 종료하고 별도 프로세스에서 %s 판정만 한다 (%s)",
-  async (phase, state, scope) => {
-    const { displayPath: base, identity } = sandbox()
-    await runChild(base, identity, phase, scope)
-    const global = within(base, "합성 홈/.omp/agent")
-    const project = within(base, "합성 작업/.omp")
-    if (state === "review") writeFileSync(within(global, "config.yml"), "다른 작성자")
-    function files() {
-      const paths = [within(base, scope === "global" ? "intent.sqlite" : "desktop.sqlite")]
-      for (const dir of [global, project])
-        for (const file of readdirSync(dir)) paths.push(within(dir, file))
-      return paths.map((path) => [path, stamp(path)])
-    }
-    const before = files()
-    expect(await runChild(base, identity, "reopen", scope)).toBe(state)
-    expect(files()).toStrictEqual(before)
-  },
-)
+for (const [phase, state, scope] of [...crashCases, ["pending", "review", "project"] as const]) {
+  testMutation(
+    `R11-AC5 ${phase}에서 저장 프로세스를 강제 종료하고 별도 프로세스에서 ${state} 판정만 한다 (${scope})`,
+    undefined,
+    async (_, defer) => {
+      const { displayPath: base, identity } = sandbox(defer)
+      await runChild(base, identity, phase, scope)
+      const global = within(base, "합성 홈/.omp/agent")
+      const project = within(base, "합성 작업/.omp")
+      if (state === "review") writeFileSync(within(global, "config.yml"), "다른 작성자")
+      function files() {
+        const paths = [within(base, scope === "global" ? "intent.sqlite" : "desktop.sqlite")]
+        for (const dir of [global, project])
+          for (const file of readdirSync(dir)) paths.push(within(dir, file))
+        return paths.map((path) => [path, stamp(path)])
+      }
+      const before = files()
+      expect(await runChild(base, identity, "reopen", scope)).toBe(state)
+      expect(files()).toStrictEqual(before)
+    },
+  )
+}
 
 test.each([
   ["ready", "pending"],
@@ -742,8 +745,8 @@ test("R11-AC5 원본 쓰기 핸들이 열려 있으면 분리 단계에 도달�
 testMutation(
   "R11-AC5 첫 준비 단계가 중단돼도 재시작한 원장에 범위·원본·승인본과 준비 파일 정체가 남는다",
   10_000,
-  async () => {
-    const fixture = setup()
+  async (_, defer) => {
+    const fixture = setup("project", defer)
     const { database, target, other, stage, held, interrupt, previous, id, home, cwd } = fixture
     await expect(interrupt("ready")).rejects.toMatchObject({ code: "cancelled" })
     const db = new DatabaseSync(database, { readOnly: true })
