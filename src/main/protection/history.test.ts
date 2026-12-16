@@ -3,14 +3,19 @@ import { hash, randomUUID } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
+import { beforeAll, describe, expect, onTestFinished, test } from "vitest"
 import { openDatabase } from "../database"
 import { gitCommand } from "../git/command"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { compareBlocks, restoreBlocks } from "./blocks"
 import { history } from "./history"
-import { objectHelper as helper, testMutation } from "./object-helper.fixture"
+import {
+  afterMutations,
+  type Defer,
+  objectHelper as helper,
+  testMutation,
+} from "./object-helper.fixture"
 import { Objects, safeFile } from "./objects"
 import { type Context, saveRef, type Write } from "./records"
 import { Recovery } from "./recovery"
@@ -19,7 +24,7 @@ import { publish } from "./writer"
 
 let suite: string
 
-function setup() {
+function setup(defer: Defer = onTestFinished) {
   const base = mkdtempSync(join(suite, "case-"))
   const cwd = join(base, "작업")
   const data = join(base, "data")
@@ -27,7 +32,7 @@ function setup() {
   mkdirSync(data)
   const root = inspectRoot(cwd)
   const db = openDatabase(data)
-  onTestFinished(() => db.close())
+  defer(() => db.close())
   db.prepare(`INSERT INTO projects(id,rootKey,displayPath,name,trustedIdentity,sortOrder)
     VALUES('p',?,?,'fixture',?,0)`).run(root.rootKey, cwd, root.identity)
   db.prepare(`INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
@@ -88,7 +93,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   beforeAll(() => {
     suite = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-history-")))
   })
-  afterAll(() => rmSync(suite, { recursive: true, force: true }))
+  afterMutations(() => rmSync(suite, { recursive: true, force: true }))
 
   test("사용자가 확인한 블록만 되돌리고 취소한 결정과 이전 세대 미리보기는 다시 쓰지 않는다", async () => {
     const { ctx, cwd, start } = setup()
@@ -305,8 +310,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   testMutation(
     "다른 편집이 같은 내용으로 돌아와도 작업 소유권을 복구하지 않는다",
     10_000,
-    async () => {
-      const { ctx, cwd, start } = setup()
+    async (_, defer) => {
+      const { ctx, cwd, start } = setup(defer)
       writeFileSync(join(cwd, "shared"), "base")
       const { id, write, finish } = await start()
       const ai = await write("shared", Buffer.from("same"))
@@ -331,8 +336,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   testMutation(
     "복원 취소는 적용된 복원의 실제 직전본에 묶이고 미완료·변조·재사용은 거절한다",
     10_000,
-    async () => {
-      const { ctx, cwd, db, start } = setup()
+    async (_, defer) => {
+      const { ctx, cwd, db, start } = setup(defer)
       const path = join(cwd, "edit")
       writeFileSync(path, "old\nbase")
       const { id, write, finish } = await start()
