@@ -105,15 +105,24 @@ test("R07-AC2 이름과 짧은 ID가 같은 세션의 이전 합계를 확인 �
   const peer = { ...projects[1]!, displayPath: "D:\\beta\\desk" }
   rerender(report([projects[0]!, peer]))
   expect(screen.getByRole("rowheader", { name: "desk · shared" })).toBeDefined()
-  const literal = {
-    ...peer,
-    projectId: crypto.randomUUID(),
-    workspaceId: crypto.randomUUID(),
-    name: "desk · shared",
-    displayPath: "D:\\beta\\desk · shared",
+  for (const [parent, realName] of [
+    ["shared", "desk · shared"],
+    ["shared", "desk ·  shared"],
+    ["A  B", "desk · A B"],
+  ] as const) {
+    const first = { ...projects[0]!, displayPath: "C:\\" + parent + "\\desk" }
+    const literal = {
+      ...peer,
+      projectId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+      name: realName,
+      displayPath: "D:\\beta\\" + realName,
+    }
+    rerender(report([first, peer, literal]))
+    expect(
+      screen.getByRole("rowheader", { name: first.displayPath.replace(/ +/g, " ") }),
+    ).toBeDefined()
   }
-  rerender(report([projects[0]!, peer, literal]))
-  expect(screen.getByRole("rowheader", { name: displayPath })).toBeDefined()
   rerender(report([projects[0]!, { ...projects[1]!, trusted: false }]))
   expect(screen.getByRole("rowheader", { name: "desk" })).toBeDefined()
   expect(screen.queryByText(displayPath)).toBeNull()

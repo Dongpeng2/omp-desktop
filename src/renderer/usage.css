@@ -79,6 +79,9 @@
 .usage th:nth-child(4) {
   width: 19%;
 }
+.usage tbody th bdi {
+  white-space: break-spaces;
+}
 .usage thead {
   color: var(--muted);
 }
