@@ -1,6 +1,8 @@
-import { spawn } from "node:child_process"
+import { type ChildProcess, spawn } from "node:child_process"
+import { channel } from "node:diagnostics_channel"
 import { once } from "node:events"
 import {
+  copyFileSync,
   linkSync,
   mkdirSync,
   mkdtempDisposableSync,
@@ -16,6 +18,7 @@ import {
 import { tmpdir } from "node:os"
 import { delimiter, join, relative } from "node:path"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
+import { objectHelper } from "../protection/object-helper.fixture"
 import * as omp from "./install"
 import * as windows from "./signature"
 
@@ -55,19 +58,46 @@ test("R02-AC1 절대 PATH·기본 위치·관리형을 구분할 후보만 중�
   expect((await omp.discover(dir)).sort()).toEqual([installed, wrapper, standard, managed].sort())
 })
 
-for (const [kind, name, content, checks] of [
-  ["서명이 없는", "omp.exe", "unverified", 1],
-  ["스크립트인", "omp.cmd", "exit 1", 0],
+for (const [kind, name, contents, refusal] of [
+  ["서명이 없는", "omp.exe", null, 23],
+  ["형식이 손상된", "omp.exe", "unverified", 24],
+  ["스크립트인", "omp.cmd", "exit 1", null],
 ] as const) {
   test(`R02-AC1 ${kind} 설치본은 경로를 노출하지 않고 거부한다`, async () => {
     using folder = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "desktop-runtime-"))
     const dir = folder.path
-    const path = file(dir, name, content)
+    const path = join(dir, name)
+    if (contents === null) copyFileSync(objectHelper.path, path)
+    else writeFileSync(path, contents)
     const signature = vi.spyOn(windows, "signedVersion")
-    const started = performance.now()
-    await expect(omp.identify(dir, path)).rejects.toThrow(/^unsupported$/)
-    expect(performance.now() - started).toBeLessThan(30_000)
-    expect(signature).toHaveBeenCalledTimes(checks)
+    const children: ChildProcess[] = []
+    const launches = channel("tracing:child_process.spawn:start")
+    function observe(event: unknown) {
+      const { process: child, options } = event as {
+        process: ChildProcess
+        options: { envPairs?: string[] }
+      }
+      if (
+        child.spawnfile.endsWith("\\powershell.exe") &&
+        options.envPairs?.includes(`DESKTOP_EXE=${path}`)
+      )
+        children.push(child)
+    }
+    launches.subscribe(observe)
+    try {
+      const started = performance.now()
+      await expect(omp.identify(dir, path)).rejects.toThrow(/^unsupported$/)
+      expect(performance.now() - started).toBeLessThan(30_000)
+      const count = refusal === null ? 0 : 1
+      expect(signature).toHaveBeenCalledTimes(count)
+      expect(children.length).toBe(count)
+      if (refusal !== null) {
+        expect(children[0]?.exitCode).toBe(refusal)
+        expect(children[0]?.signalCode).toBeNull()
+      }
+    } finally {
+      launches.unsubscribe(observe)
+    }
   }, 35_000)
 }
 
