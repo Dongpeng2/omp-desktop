@@ -101,6 +101,47 @@ test("R01-AC5 설정을 검색해 작은 창에서 단축키를 찾아도 분류
   await expect(trigger).toBeFocused()
 })
 
+for (const [lang, title, theme, scale] of [
+  ["ko", "진단 센터", "light", 1],
+  ["en", "Diagnostics", "dark", 1.5],
+] as const) {
+  test(`R01-AC5 작은 창에서 ${title} 검색을 열면 분류 전체와 초점이 보인다`, async ({
+    launch,
+  }, info) => {
+    const app = await launch(lang, {}, scale)
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, nativeTheme }, theme) => {
+      nativeTheme.themeSource = theme
+      BrowserWindow.getAllWindows()[0]?.setSize(640, 440)
+    }, theme)
+    await page
+      .getByRole("button", { name: lang === "ko" ? "설정" : "Settings", exact: true })
+      .click()
+    const dialog = page.getByRole("dialog")
+    const search = dialog.getByRole("searchbox")
+    const nav = dialog.getByRole("navigation")
+    const category = nav.getByRole("button", { name: title, exact: true })
+    await search.fill(title)
+    await search.press("ArrowDown")
+    await expect(category).toBeFocused()
+    await page.screenshot({ path: info.outputPath("filtered.png") })
+    await search.press("Enter")
+    await expect(dialog.getByRole("heading", { name: title, exact: true })).toBeVisible()
+    await expect(category).toHaveAttribute("aria-current", "page")
+    await expect(category).toBeFocused()
+    await page.screenshot({ path: info.outputPath("selected.png") })
+    await expect(category).toBeInViewport({ ratio: 1 })
+    await search.fill(title)
+    await category.click()
+    await expect(search).toHaveValue("")
+    await expect(category).toBeInViewport({ ratio: 1 })
+    await expect(search).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("reselected.png") })
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+  })
+}
+
 test("R01-AC3 자동 언어는 한국어 외 영어로 표시하고 명시한 선택은 유지한다", async ({ launch }) => {
   let page = await (await launch("fr")).firstWindow()
   await expect(page.getByRole("navigation", { name: "Projects" })).toBeVisible()
