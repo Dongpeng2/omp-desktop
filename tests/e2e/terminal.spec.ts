@@ -294,10 +294,10 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
         counts.observers++
         let reply = ""
         let invalid = false
-        let reason = 0
+        let reason = ""
         child.stderr?.on("data", (part: Buffer) => {
-          if (reason || part.length !== 1 || !/^[1-7]$/.test(part.toString())) invalid = true
-          else reason = Number(part.toString())
+          if (reason.length + part.length > 3) invalid = true
+          else reason += part.toString("latin1")
         })
         child.stdout?.on("data", (part) => {
           if (invalid) return
@@ -306,10 +306,11 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
           else invalid = true
         })
         child.once("close", (code) => {
+          if (reason && !/^([13567]|[24][12][1-5])$/.test(reason)) invalid = true
           if (!invalid && code === 0 && !reason && reply === "EMPTY\n") counts.empty++
           else if (!invalid && code === 0 && reply === "HELD\n") {
             counts.held++
-            counts.reasons.push(reason)
+            counts.reasons.push(Number(reason))
           } else counts.incomplete++
         })
       })
