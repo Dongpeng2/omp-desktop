@@ -15,14 +15,19 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
+import { beforeAll, describe, expect, onTestFinished, test } from "vitest"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { captureIndex } from "./git-index"
 import { acknowledge, inspectInterruption, reattach } from "./interrupted"
 import { mutate, type Phase } from "./mutation"
-import { objectHelper as helper, testMutation } from "./object-helper.fixture"
+import {
+  afterMutations,
+  type Defer,
+  objectHelper as helper,
+  testMutation,
+} from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { type Context, readRef, saveRef } from "./records"
 import { checkpoint, finishCheckpoint } from "./snapshot"
@@ -33,7 +38,7 @@ const changed = Buffer.from([0, 13, 10, 255])
 const relativePath = "하위/한글-e\u0301.txt"
 let base: string
 
-function setup() {
+function setup(defer: Defer) {
   const directory = mkdtempSync(join(base, "격리-"))
   const data = join(directory, "private")
   const work = join(directory, "작업")
@@ -42,7 +47,7 @@ function setup() {
   mkdirSync(data)
   const root = inspectRoot(work)
   const db = openDatabase(data)
-  onTestFinished(() => db.close())
+  defer(() => db.close())
   db.prepare(`INSERT INTO projects(id,rootKey,displayPath,name,trustedIdentity,sortOrder)
     VALUES('p',?,?,'작업',?,0)`).run(root.rootKey, work, root.identity)
   db.prepare(`INSERT INTO workspaces VALUES('w','p','local',?,?,NULL,?,NULL)`).run(
@@ -84,8 +89,9 @@ function git(cwd: string, ...args: string[]) {
 async function interrupt(
   stop: Phase | "done" | "pending" | "before-go",
   operation: "replace" | "create" | "delete" | "restore" | "git" | "ai" = "replace",
+  defer: Defer = onTestFinished,
 ) {
-  const { ctx, parent, path } = setup()
+  const { ctx, parent, path } = setup(defer)
   const { db, objects, root } = ctx
   const id = randomUUID()
   const parentIdentity = inspectRoot(parent).identity
@@ -222,7 +228,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     beforeAll(() => {
       base = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-gap-")))
     })
-    afterAll(() => rmSync(base, { recursive: true, force: true }))
+    afterMutations(() => rmSync(base, { recursive: true, force: true }))
 
     test.each(["replace", "delete", "restore"] as const)(
       "분리한 %s 원본은 확인한 동일 파일만 복귀하고 나머지 처리는 남긴다",
@@ -348,10 +354,11 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     testMutation(
       "부분 복원의 게시 대상과 미시도 대상을 각각 확인해야 복원이 종결된다",
       10_000,
-      async () => {
+      async (_, defer) => {
         const { ctx, id, path, other, remaining, restoreId } = await interrupt(
           "published",
           "restore",
+          defer,
         )
         const status =
           ctx.db.prepare(`SELECT r.state AS batch,i.state AS item FROM restores r JOIN restoreItems i ON i.restoreId=r.id
@@ -478,8 +485,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     testMutation(
       "원본 CAS 손상과 권한 철회 모두 게시 대상과 분리본을 유지한다",
       10_000,
-      async () => {
-        const { ctx, id, path, held } = await interrupt("published")
+      async (_, defer) => {
+        const { ctx, id, path, held } = await interrupt("published", "replace", defer)
         const prior = await inspectInterruption(ctx, id)
         const revoked = {
           ...ctx,
@@ -500,8 +507,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     testMutation(
       "분리본이 읽기 전용으로 바뀌면 원래 ID와 내용만으로 정리 대상으로 인정하지 않는다",
       10_000,
-      async () => {
-        const { ctx, id, path, held } = await interrupt("published")
+      async (_, defer) => {
+        const { ctx, id, path, held } = await interrupt("published", "replace", defer)
         chmodSync(held, 0o444)
         try {
           const observation = await inspectInterruption(ctx, id)
@@ -518,8 +525,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     testMutation(
       "정리 도우미가 분리본을 잠근 뒤 대상이 다시 편집되면 삭제 허가를 내지 않는다",
       10_000,
-      async () => {
-        const { ctx, id, path, held } = await interrupt("published")
+      async (_, defer) => {
+        const { ctx, id, path, held } = await interrupt("published", "replace", defer)
         const observation = await inspectInterruption(ctx, id)
         let intervened = false
         ctx.assertAccess = () => {

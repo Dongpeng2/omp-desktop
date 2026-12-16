@@ -16,10 +16,13 @@ import {
   useMemo,
   useState,
 } from "react"
+import type { CodeSelection } from "../shared/files"
 import type { NoticeDisplay } from "../shared/notifications"
 import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
+import { CodeComment } from "./CodeComment"
 import { Composer } from "./Composer"
+import type { RenderPalette } from "./Palette"
 import { sessionTitle } from "./SessionList"
 import { TodoPanel } from "./ToolActivity"
 import { ToolBar } from "./ToolBar"
@@ -238,7 +241,9 @@ export function SessionView({
   connected,
   onMeter,
   todoTarget,
+  palette,
   flush,
+  comment,
   focusNotice,
   clearNotice,
   inboxOpen,
@@ -251,12 +256,15 @@ export function SessionView({
   connected: boolean
   onMeter?: (meter: Meter | undefined) => void
   todoTarget?: HTMLElement | null
+  palette?: RenderPalette
   focusNotice?: NoticeDisplay
   clearNotice?: () => void
   inboxOpen?: boolean
   flush: RefObject<((final?: boolean) => Promise<unknown>) | null>
+  comment?: RefObject<((code: CodeSelection) => void) | null>
 }) {
   const { session, workspace, history, generation } = active
+  const [code, setCode] = useState<CodeSelection>()
   const [messages, setMessages] = useState(history.messages)
   const { controls, draft, problem, toolActions, syncing } = useChat(
     active,
@@ -289,10 +297,12 @@ export function SessionView({
   const thinking = options ? undefined : active.thinking
   useLayoutEffect(() => {
     flush.current = (final) => (final ? draft.handoff() : draft.flush())
+    if (comment) comment.current = setCode
     return () => {
       flush.current = null
+      if (comment) comment.current = null
     }
-  }, [flush, draft.flush, draft.handoff])
+  }, [flush, draft.flush, draft.handoff, comment])
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
   const [readFor, setReadFor] = useState<string | null>()
@@ -312,11 +322,13 @@ export function SessionView({
       const owner = { projectId, workspaceId, sessionId, generation }
       const rows = reload ? [] : history.messages.slice()
       let cursor = reload ? undefined : history.nextCursor
+      let restarted = false
       do {
         const next = await window.desktop.session.history(cursor ? { ...owner, cursor } : owner)
         if (!current) return
         if (!next.ok) {
-          if (cursor && next.error.code === "stale") {
+          if (cursor && next.error.code === "stale" && !restarted) {
+            restarted = true
             rows.length = 0
             cursor = undefined
             continue
@@ -353,6 +365,24 @@ export function SessionView({
   const modelId = model && `${model.provider}/${model.id}`
   return (
     <>
+      {code && (
+        <CodeComment
+          ko={ko}
+          code={code}
+          chat={title}
+          draft={draft}
+          ready={
+            connected &&
+            !live &&
+            !reading &&
+            !controls.pending &&
+            !chat.warning &&
+            !chat.held.length &&
+            !draft.error
+          }
+          onClose={() => setCode(undefined)}
+        />
+      )}
       <TodoPanel
         target={todoTarget}
         ko={ko}
@@ -423,7 +453,9 @@ export function SessionView({
       <Composer
         ko={ko}
         {...controls}
+        palette={palette}
         onComposition={draft.composition}
+        locked={controls.locked || !!code}
         pending={controls.pending || (!!finished && reading)}
         mode={mode}
         onPermission={onPermission}

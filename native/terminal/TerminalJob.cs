@@ -140,6 +140,8 @@ internal static class TerminalJob
             Require(image == Image(parent));
             CheckMarker(utility, key);
             string proof = "BOUND " + Created(self) + " " + created + " " + Image(self) + " " + image;
+            int start;
+            string close;
             using (var job = NewJob(name))
             {
                 var limits = new Limits { Flags = KillOnJobClose };
@@ -150,43 +152,104 @@ internal static class TerminalJob
                 Require(IsProcessInJob(utility, job, out member) && member && Active(job) == 1);
                 Require(WaitForSingleObject(parent, 0) == Timeout && WaitForSingleObject(utility, 0) == Timeout);
                 Reply(proof);
-                string close = Read(parent, utility);
+                close = Read(parent, utility);
                 Require(close == null || close == "CLOSE");
                 Require(TerminateJobObject(job, 1));
-                long start = Environment.TickCount;
+                start = Environment.TickCount;
                 while (Active(job) != 0)
                 {
                     Require(unchecked((uint)(Environment.TickCount - start)) < 3000);
                     Thread.Sleep(10);
                 }
             }
+            // ActiveProcesses can reach zero before the original utility handle signals.
+            uint elapsed;
+            if (close != null) // Read already witnessed termination on natural exit.
+            {
+                elapsed = unchecked((uint)(Environment.TickCount - start));
+                Require(elapsed < 3000 && WaitForSingleObject(utility, 3000 - elapsed) == 0);
+                Require(unchecked((uint)(Environment.TickCount - start)) < 3000);
+            }
+            // A query handle can briefly outlive the last member. Never hold ours while waiting.
+            while ((elapsed = unchecked((uint)(Environment.TickCount - start))) < 3000)
+            {
+                using (var remaining = OpenJobObjectW(4, false, name))
+                {
+                    if (remaining.IsInvalid || Active(remaining) != 0) break;
+                }
+                Thread.Sleep(Math.Min(10, 3000 - (int)elapsed));
+            }
             Reply("EMPTY");
         }
     }
 
-    static bool JobMissing(string name)
+    static bool OwnersGone(string[] parts, int stage = 0)
     {
-        using (var job = OpenJobObjectW(4, false, name)) // JOB_OBJECT_QUERY
+        int worker = ProcessHold(parts[2], parts[3]);
+        if (worker != 0) return stage != 0 && Held(stage + 10 + worker);
+        int helper = ProcessHold(parts[4], parts[5]);
+        if (helper != 0) return stage != 0 && Held(stage + 20 + helper);
+        return true;
+    }
+
+    // Numbers are fixed failure categories, never process identifiers or raw errors.
+    static bool Held(int category)
+    {
+        Console.Error.Write(category);
+        return false;
+    }
+
+    static bool Released(string name, string[] parts)
+    {
+        bool settle = parts[0] == "SETTLE";
+        int start = Environment.TickCount;
+        if (settle && (parts[2] == "0" || parts[4] == "0")) return Held(1);
+        if (settle && !OwnersGone(parts, 200)) return false;
+        for (;;)
         {
-            int error = Marshal.GetLastWin32Error();
-            return job.IsInvalid && error == 2; // ERROR_FILE_NOT_FOUND
+            using (var job = OpenJobObjectW(4, false, name)) // JOB_OBJECT_QUERY
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (job.IsInvalid)
+                {
+                    if (!settle) return error == 2 && OwnersGone(parts); // ERROR_FILE_NOT_FOUND
+                    if (error != 2) return Held(3);
+                    if (!OwnersGone(parts, 400)) return false;
+                    if (unchecked((uint)(Environment.TickCount - start)) >= 3000) return Held(5);
+                    return true;
+                }
+                if (!settle) return false;
+                if (Active(job) != 0) return Held(6);
+            }
+            // The observer must not keep an empty Job alive between queries.
+            uint elapsed = unchecked((uint)(Environment.TickCount - start));
+            if (elapsed >= 3000) return Held(7);
+            Thread.Sleep(Math.Min(250, 3000 - (int)elapsed));
         }
     }
 
-    static bool Gone(string id, string time)
+    // Zero means the recorded process is gone or no process was recorded for OBSERVE.
+    static int ProcessHold(string id, string time)
     {
-        if (id == "0" && time == "0") return true;
+        if (id == "0" && time == "0") return 0;
         uint pid = Pid(id);
         ulong stamp = ulong.Parse(time, NumberStyles.None, CultureInfo.InvariantCulture);
         Require(stamp != 0 && stamp.ToString() == time);
         using (var process = OpenProcess(Synchronize | 0x1000, false, pid)) // QUERY_LIMITED_INFORMATION
         {
             int error = Marshal.GetLastWin32Error();
-            if (process.IsInvalid) return error == 87; // ERROR_INVALID_PARAMETER: 없는 PID
+            if (process.IsInvalid)
+            {
+                if (error == 87) return 0; // ERROR_INVALID_PARAMETER: 없는 PID
+                return error == 5 ? 1 : 2;
+            }
+            uint wait = WaitForSingleObject(process, 0);
+            if (wait == 0) return 0;
             ulong created, exit, kernel, user;
-            return WaitForSingleObject(process, 0) == 0 ||
-                (GetProcessTimes(process, out created, out exit, out kernel, out user) &&
-                    created != 0 && created != stamp);
+            bool known = GetProcessTimes(process, out created, out exit, out kernel, out user) && created != 0;
+            if (known && created != stamp) return 0;
+            if (wait != Timeout) return 3;
+            return known ? 5 : 4;
         }
     }
 
@@ -263,10 +326,9 @@ internal static class TerminalJob
                     Require(key.Length == 64);
                     foreach (char c in key) Require("0123456789abcdef".IndexOf(c) >= 0);
                     string name = "Local\\OMPDesktop-Terminal-" + key;
-                    if (parts.Length == 6 && parts[0] == "OBSERVE")
+                    if (parts.Length == 6 && (parts[0] == "OBSERVE" || parts[0] == "SETTLE"))
                     {
-                        bool empty = JobMissing(name) && Gone(parts[2], parts[3]) && Gone(parts[4], parts[5]);
-                        Reply(empty ? "EMPTY" : "HELD");
+                        Reply(Released(name, parts) ? "EMPTY" : "HELD");
                     }
                     else
                     {

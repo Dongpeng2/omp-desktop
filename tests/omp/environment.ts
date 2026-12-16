@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process"
+import { once } from "node:events"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { test as desktop } from "../e2e/desktop"
+import { type ElectronApplication, _electron as electron, type Page } from "playwright"
+import { test as desktop, type desktopOptions, expect } from "../e2e/desktop"
 
 export { expect } from "../e2e/desktop"
 export const expectedVersion = process.env.OMP_TEST_VERSION ?? "19.6.0"
@@ -79,3 +81,74 @@ export const test = desktop.extend<
     })
   },
 })
+
+export async function inReleasedWindow<T>(
+  launchOptions: ReturnType<typeof desktopOptions>,
+  exe: string,
+  assertActive: () => void,
+  use: (app: ElectronApplication, page: Page) => Promise<T>,
+) {
+  assertActive()
+
+  const app = await electron.launch(launchOptions)
+  const child = app.process()
+  let result: { value: T } | { failure: unknown }
+  let pid: number | undefined
+  try {
+    pid = await app.evaluate(() => process.pid)
+    const page = await app.firstWindow()
+    await page.waitForLoadState("domcontentloaded")
+    await page.emulateMedia({ colorScheme: null })
+    assertActive()
+
+    result = { value: await use(app, page) }
+  } catch (failure) {
+    result = { failure }
+  }
+  try {
+    if ("failure" in result) {
+      // 확인창을 승인하지 않는다. 닫힘은 제품에서 취소로 처리한다.
+      await app.evaluate(async ({ BrowserWindow }) => {
+        await Promise.all(
+          BrowserWindow.getAllWindows()
+            .filter((w) => w.isModal() && w.getParentWindow())
+            .map(
+              (w) =>
+                new Promise<void>((resolve) => {
+                  w.once("closed", () => resolve())
+                  w.close()
+                }),
+            ),
+        )
+      })
+    }
+    await app.close()
+    if (child.exitCode === null && child.signalCode === null) await once(child, "exit")
+    expect([child.exitCode, child.signalCode]).toEqual([0, null])
+    const system = launchOptions.env.SystemRoot
+    execFileSync(
+      join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$ErrorActionPreference='Stop'; if ([Diagnostics.Process]::GetProcesses().Id -contains [int]$env:OMPD_PID) { exit 1 }; foreach ($p in [Diagnostics.Process]::GetProcessesByName('omp')) { if (!$p.HasExited -and (!$p.Path -or $p.Path -eq $env:OMP_TEST_EXE)) { exit 2 } }",
+      ],
+      {
+        windowsHide: true,
+        stdio: "ignore",
+        env: { SystemRoot: system, OMP_TEST_EXE: exe, OMPD_PID: String(pid) },
+      },
+    )
+  } catch (closeError) {
+    if ("failure" in result)
+      throw new AggregateError(
+        [result.failure, closeError],
+        "시험과 종료 확인이 모두 실패했습니다.",
+      )
+    throw closeError
+  }
+  if ("failure" in result) throw result.failure
+  return result.value
+}

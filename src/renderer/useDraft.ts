@@ -1,7 +1,10 @@
 import { useReducer, useState } from "react"
 import type { Draft } from "../shared/chat"
-import { type ErrorCode, errorCode } from "../shared/ipc"
+import { commentMatches } from "../shared/code-comment"
+import type { CodeFeedback } from "../shared/files"
+import type { ErrorCode } from "../shared/ipc"
 import type { Scope } from "../shared/session"
+import { failure } from "./useSessions"
 
 function editor(
   { projectId, workspaceId, sessionId }: Scope,
@@ -12,6 +15,7 @@ function editor(
   let body = initial.body
   let edits = 0
   let composing = false
+  let handingOff = false
   function composition(active: boolean) {
     composing = active
     edits++
@@ -19,6 +23,9 @@ function editor(
   let saved = initial
   let pending: Promise<void> | undefined
   let error: ErrorCode | undefined
+  let comment:
+    | { state: "pending" | "uncertain"; operation: string; feedback: CodeFeedback }
+    | undefined
   let reservation:
     | { body: string; edited: boolean; sent?: Draft; done: PromiseWithResolvers<void> }
     | undefined
@@ -51,8 +58,7 @@ function editor(
       },
       (reason) => {
         pending = undefined
-        error =
-          (reason instanceof Error && errorCode.safeParse(reason.message).data) || "disconnected"
+        error = failure(reason)
         update()
       },
     )
@@ -61,10 +67,20 @@ function editor(
   function change(next: string) {
     if (next === body) return
     edits++
+    if (comment) return
     if (reservation) reservation.edited = true
     body = next
     update()
     save()
+  }
+
+  function release() {
+    reservation?.done.resolve()
+    reservation = undefined
+    if (comment) {
+      comment = undefined
+      update()
+    }
   }
 
   async function reserve() {
@@ -74,13 +90,85 @@ function editor(
     save()
     while (pending) await pending
     if (error) {
-      reservation.done.resolve()
-      reservation = undefined
+      release()
       throw new Error(error)
     }
     // 같은 버전 재시도에서도 이전 요청의 ACK는 구분해야 한다.
     reservation.sent = { ...saved }
     return reservation.sent
+  }
+
+  async function confirmComment(action: "append" | "check", sent: Draft) {
+    const attempt = comment
+    if (!attempt || reservation?.sent !== sent) throw new Error("stale")
+    const key = {
+      link: { projectId, workspaceId, sessionId, generation },
+      operation: attempt.operation,
+      revision: sent.revision,
+    }
+    try {
+      const reply = await window.desktop.files.selection(
+        action === "append" ? { ...attempt.feedback, ...key, action } : { ...key, action },
+      )
+      if (reservation?.sent !== sent || comment !== attempt) throw new Error("stale")
+      if (!reply.ok) {
+        const { code } = reply.error
+        // main은 쓰기 시작 뒤의 실패를 io로만 응답한다. 응답 자체의 유실은 아래에서 처리한다.
+        if (action === "append" && code !== "io") release()
+        throw new Error(code)
+      }
+      const result = reply.data
+      if (action === "check" && result.status === "unchanged") {
+        release()
+        return result.status
+      }
+      if (
+        result.status !== "appended" ||
+        result.draft.revision !== sent.revision + 1 ||
+        !commentMatches(sent.body, attempt.feedback, result.draft.body)
+      )
+        throw new Error("stale")
+      saved = result.draft
+      body = saved.body
+      release()
+      return result.status
+    } catch (reason) {
+      const code = failure(reason)
+      if (comment === attempt) {
+        // preload는 요청 검사 실패만 호출 전에 invalid로 거절한다.
+        if (action === "append" && code === "invalid") release()
+        else {
+          attempt.state = "uncertain"
+          update()
+        }
+      }
+      throw new Error(code)
+    }
+  }
+
+  async function addComment(feedback: CodeFeedback) {
+    if (composing || handingOff || reservation) throw new Error("busy")
+    if (error) throw new Error(error)
+    const before = edits
+    comment = {
+      state: "pending",
+      operation: crypto.randomUUID(),
+      feedback: structuredClone(feedback),
+    }
+    update()
+    const sent = await reserve()
+    if (before !== edits) {
+      release()
+      throw new Error("busy")
+    }
+    await confirmComment("append", sent)
+  }
+
+  async function checkComment() {
+    if (comment?.state !== "uncertain" || !reservation?.sent) throw new Error("busy")
+    comment.state = "pending"
+    update()
+    return confirmComment("check", reservation.sent)
   }
 
   function ack(sent: Draft, actual: Draft, source?: "plan") {
@@ -105,8 +193,7 @@ function editor(
       }
     }
     const retyped = reservation.edited && unchanged
-    reservation.done.resolve()
-    reservation = undefined
+    release()
     save(retyped)
   }
 
@@ -115,18 +202,27 @@ function editor(
   }
 
   async function flush() {
+    if (comment) throw new Error("busy")
     save()
-    while (pending || reservation) await (pending ?? reservation?.done.promise)
+    while (pending || reservation) {
+      await (pending ?? reservation?.done.promise)
+      if (comment) throw new Error("busy")
+    }
     if (error) throw new Error(error)
     return saved
   }
 
   async function handoff() {
-    if (composing || reservation) throw new Error("busy")
+    if (composing || handingOff || reservation) throw new Error("busy")
+    handingOff = true
     const before = edits
-    const { revision } = await flush()
-    if (before !== edits || reservation || pending || body !== saved.body) throw new Error("busy")
-    return { projectId, workspaceId, sessionId, generation, revision }
+    try {
+      const { revision } = await flush()
+      if (before !== edits || reservation || pending || body !== saved.body) throw new Error("busy")
+      return { projectId, workspaceId, sessionId, generation, revision }
+    } finally {
+      handingOff = false
+    }
   }
 
   return {
@@ -134,7 +230,20 @@ function editor(
     workspaceId,
     sessionId,
     generation,
-    view: () => ({ body, change, flush, reserve, ack, reject, error, composition, handoff }),
+    view: () => ({
+      body,
+      change,
+      flush,
+      reserve,
+      ack,
+      reject,
+      error,
+      composition,
+      handoff,
+      addComment,
+      checkComment,
+      commentState: comment?.state,
+    }),
   }
 }
 

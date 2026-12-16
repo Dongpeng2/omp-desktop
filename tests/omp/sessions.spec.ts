@@ -2,13 +2,224 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { existsSync } from "node:fs"
-import { readdir, readFile, rename } from "node:fs/promises"
+import { mkdir, readdir, readFile, rename } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
 import { Rpc } from "../../src/main/omp/rpc"
 import { answer, field, prompt } from "../e2e/consent"
-import { button, connect } from "./actions"
-import { expect, expectedRuntime, test } from "./environment"
+import { button, chooseFolder, connect, create, expectConnected } from "./actions"
+import { expect, expectedRuntime, expectedVersion, test } from "./environment"
+
+test("R01-AC5 Ctrl+K로 프로젝트·Local 세션을 오가고 패널 조작과 취소 후 초안을 유지한다", async ({
+  launch,
+  home,
+  ompEnv,
+}, info) => {
+  test.setTimeout(180_000)
+  const installDir = ompEnv.PATH?.split(";")[0]
+  if (!installDir) throw Error("격리한 OMP 설치본이 없습니다.")
+  const app = await launch("ko", ompEnv)
+  const page = await app.firstWindow()
+  await button(page, "OMP 준비").click()
+  const setup = page.getByRole("dialog")
+  await expect(setup).toContainText(`기존 설치본 · OMP ${expectedVersion}`)
+  await button(page, "연결 확인").click()
+  const connection = await prompt(app, "이 설치본으로 OMP에 연결할까요?")
+  await expect(field(connection, "출처")).toHaveText("서명된 로컬 실행 파일")
+  await expect(field(connection, "대상 버전")).toHaveText(expectedVersion)
+  expect(await field(connection, "대상 경로").textContent()).toBe(join(installDir, "omp.exe"))
+  await answer(connection, "연결")
+  await expectConnected(setup)
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
+
+  const a = { project: "가람", name: "가람 작업", draft: "강가 산책로를 정리할 초안" }
+  const b = { project: "나래", name: "나래 작업", draft: "새 관찰 일지를 쓸 초안" }
+  const main = page.getByRole("main")
+  const heading = main.getByRole("heading", { level: 1 })
+  const header = page.getByRole("banner")
+  const active = page.getByRole("navigation").locator('button[aria-current="true"]')
+  const input = main.getByRole("textbox", { name: "메시지", exact: true })
+  const tools = "오른쪽 패널"
+  const tabs = page.getByRole("tablist", { name: tools })
+
+  async function projectHome(project: string) {
+    await expect(header.getByText(project, { exact: true })).toBeVisible()
+    await expect(heading).toHaveText(project)
+    await expect(active).toHaveText([project])
+    await expect(main.getByRole("combobox", { name: "프로젝트 권한" })).toHaveValue("always-ask")
+    await expect(input).toHaveCount(0)
+  }
+  async function session({ project, name, draft }: typeof a, expanded = false) {
+    await expect(header.getByText(project, { exact: true })).toBeVisible()
+    await expect(heading).toHaveText(name)
+    await expect(active).toHaveText([project, name])
+    await expect(input).toHaveValue(draft)
+    await expect(button(page, tools)).toHaveAttribute("aria-pressed", String(expanded))
+    await expect(tabs).toBeVisible({ visible: expanded })
+    await expect(main.getByText("저장된 대화가 없습니다.", { exact: true })).toBeVisible()
+    await expect(main.getByRole("article", { name: "나", exact: true })).toHaveCount(0)
+  }
+  async function prepare(item: typeof a, action: string) {
+    // 시험용 HOME은 home/profile이다. 두 프로젝트는 그 옆에 둔다.
+    const path = join(home, item.project)
+    await mkdir(path)
+    await chooseFolder(app, path)
+    await button(page, action).click()
+    const trust = await prompt(app, "이 폴더를 신뢰할까요?")
+    expect(await field(trust, "프로젝트 경로").textContent()).toBe(path)
+    await answer(trust, "폴더 신뢰")
+    await projectHome(item.project)
+    await create(page, item.name)
+    await expect(heading).toHaveText(item.name)
+    await expect(input).toHaveValue("")
+    await input.fill(item.draft)
+    await session(item)
+    const title = await button(page, item.name).getAttribute("title")
+    const identity = title?.match(/Local · .{8}$/)?.[0]
+    if (!identity) throw Error(`${item.name}의 Local 세션 ID를 확인할 수 없습니다.`)
+    return `${item.name} · ${item.project} · ${identity}`
+  }
+
+  const first = await prepare(a, "폴더 열기")
+  const second = await prepare(b, "폴더 추가")
+  const palette = page.getByRole("dialog", { name: "명령 팔레트" })
+  const query = palette.getByRole("searchbox", { name: "명령 검색" })
+  const selected = palette.locator('button[aria-current="true"]')
+  async function search(text: string) {
+    await expect(main.getByText("세션 확인 중…", { exact: true })).toBeHidden()
+    await page.keyboard.press("Control+k")
+    await expect(query).toBeFocused()
+    await page.keyboard.insertText(text)
+    await expect(query).toHaveValue(text)
+  }
+  async function target(title: string) {
+    await expect(selected).toHaveAttribute("title", title)
+    await expect(selected.getByText(title, { exact: true })).toBeInViewport()
+    await expect(selected).toBeEnabled()
+    await expect(query).toBeFocused()
+  }
+  async function projectTarget(item: typeof a, command: string) {
+    await search(item.project)
+    await target(command)
+    await query.press("ArrowDown")
+    await target(`${item.project} · ${join(home, item.project)}`)
+  }
+  async function close(key: "Enter" | "Escape") {
+    await expect(query).toBeFocused()
+    await query.press(key)
+    await expect(palette).toBeHidden()
+  }
+  async function recordFocus(stage: string) {
+    await info.attach(stage, {
+      body: await page.evaluate(() => {
+        const el = document.activeElement
+        return `${el?.tagName} ${el?.getAttribute("aria-label") ?? ""}`.trim()
+      }),
+      contentType: "text/plain",
+    })
+  }
+
+  await expect(input).toBeFocused()
+  await search(b.name)
+  await target(second)
+  await close("Escape")
+  await expect(input).toBeFocused()
+  await session(b)
+
+  const sidebar = page.getByRole("navigation")
+  const filter = sidebar.getByRole("searchbox", { name: "세션 검색" })
+  await filter.fill("표시되지 않는 검색어")
+  await expect(sidebar.getByText("일치하는 세션이 없습니다.")).toBeVisible()
+  await search(a.name)
+  await target(first)
+  await palette.screenshot({ path: info.outputPath("filtered-palette.png") })
+  await close("Escape")
+  await expect(filter).toBeFocused()
+  await expect(filter).toHaveValue("표시되지 않는 검색어")
+  await expect(input).toHaveValue(b.draft)
+
+  for (const folder of ["보관함", "휴지통"]) {
+    const choice = sidebar.getByRole("button", { name: folder, exact: true })
+    await choice.click()
+    await expect(choice).toHaveAttribute("aria-pressed", "true")
+    await expect(sidebar.getByText("표시할 세션이 없습니다.")).toBeVisible()
+    await search(b.name)
+    await target(second)
+    await palette.screenshot({ path: info.outputPath(`folder-${folder}.png`) })
+    await close("Escape")
+    await expect(choice).toHaveAttribute("aria-pressed", "true")
+    await expect(choice).toBeFocused()
+    await expect(input).toHaveValue(b.draft)
+  }
+
+  await search(a.name)
+  await target(first)
+  await close("Enter")
+  await session(a)
+  await expect(filter).toHaveValue("")
+  await expect(button(page, "대화")).toHaveAttribute("aria-pressed", "true")
+  await recordFocus("가람 세션 전환 후 초점")
+  await page.screenshot({ path: info.outputPath("session-a.png") })
+
+  await projectTarget(b, second)
+  await page.screenshot({ path: info.outputPath("project-search.png") })
+  await close("Enter")
+  await projectHome(b.project)
+  await recordFocus("나래 프로젝트 전환 후 초점")
+  await search(b.name)
+  await target(second)
+  await close("Enter")
+  await session(b)
+  await recordFocus("나래 세션 복귀 후 초점")
+
+  await input.click()
+  for (const expanded of [true, false]) {
+    await expect(input).toBeFocused()
+    await search(tools)
+    await target(tools)
+    await close("Enter")
+    await expect(input).toBeFocused()
+    await session(b, expanded)
+    if (expanded) await page.screenshot({ path: info.outputPath("session-b-tools.png") })
+  }
+
+  await projectTarget(a, first)
+  await close("Escape")
+  await expect(input).toBeFocused()
+  await session(b)
+  await page.screenshot({ path: info.outputPath("project-cancel.png") })
+
+  await search("없는 프로젝트와 세션")
+  const status = palette.getByRole("status")
+  await expect(status).toHaveText("일치하는 명령이 없습니다.")
+  await expect(selected).toHaveCount(0)
+  await expect(query).toBeFocused()
+  await query.press("Enter")
+  await expect(status).toHaveText("일치하는 명령이 없습니다.")
+  await expect(selected).toHaveCount(0)
+  await close("Escape")
+  await expect(input).toBeFocused()
+  await session(b)
+
+  await projectTarget(b, second)
+  await close("Enter")
+  await projectHome(b.project)
+  await button(page, "신뢰 철회").click()
+  const revoke = await prompt(app, "프로젝트 신뢰를 철회할까요?")
+  expect(await field(revoke, "프로젝트 경로").textContent()).toBe(join(home, b.project))
+  await expect(revoke.locator("dl dd")).toHaveCount(1)
+  await answer(revoke, "철회")
+  await expect(sidebar).toContainText("신뢰 필요")
+  await search(a.name)
+  await target(first)
+  await query.fill(b.name)
+  await expect(query).toHaveValue(b.name)
+  await expect(status).toHaveText("일치하는 명령이 없습니다.")
+  await palette.screenshot({ path: info.outputPath("revoked-session.png") })
+  await expect(selected).toHaveCount(0)
+  await close("Escape")
+})
 
 test("R03-AC4·5 연결 직후 이름 변경과 이력 갱신 중 다른 세션 선택을 사용자 작업 충돌로 처리하지 않는다", async ({
   launch,

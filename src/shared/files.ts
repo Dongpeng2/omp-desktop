@@ -1,5 +1,7 @@
 import { z } from "zod"
+import { selection as gitSelection } from "./changes"
 import { operation } from "./ipc"
+import { disconnected, draft } from "./session"
 
 const id = z.uuid().lowercase()
 const target = z.strictObject({ projectId: id, workspaceId: id })
@@ -49,7 +51,46 @@ export const retainedDraft = z.strictObject({
   retired: z.boolean(),
 })
 export type RetainedDraft = z.infer<typeof retainedDraft>
+const point = z.int().positive()
+const codeSelection = z.strictObject({
+  source: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("editor"), path, handle: id, revision }),
+    gitSelection.omit({ link: true }).extend({
+      kind: z.literal("git"),
+      path,
+      comparisonId: id,
+      blockId: id,
+      version: z.enum(["before", "after"]),
+      page: z.int().nonnegative(),
+    }),
+  ]),
+  range: z.strictObject({
+    start: z.int().nonnegative(),
+    end: point,
+    expected: text.min(1),
+    startLine: point,
+    startColumn: point,
+    endLine: point,
+    endColumn: point,
+  }),
+})
+export type CodeSelection = z.infer<typeof codeSelection>
+const feedback = codeSelection.extend({ comment: text.refine((value) => !!value.trim()) })
+export type CodeFeedback = z.infer<typeof feedback>
+const attempt = z.strictObject({ link: disconnected, operation: id, revision })
+const codeRequest = z.discriminatedUnion("action", [
+  attempt.extend({ action: z.literal("append"), ...feedback.shape }),
+  attempt.extend({ action: z.literal("check") }),
+])
+export type CodeRequest = z.infer<typeof codeRequest>
+const codeResult = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("unchanged") }),
+  z.strictObject({ status: z.literal("appended"), attachmentId: id, draft }),
+])
+export type CodeResult = z.infer<typeof codeResult>
+
 export const filesApi = {
+  selection: operation("files:selection", codeRequest, codeResult),
   retained: operation(
     "files:retained",
     z.strictObject({ cursor: id.optional() }),

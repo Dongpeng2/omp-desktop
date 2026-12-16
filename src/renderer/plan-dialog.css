@@ -70,3 +70,30 @@
 .plan-dialog .plan-reject:enabled {
   color: var(--error);
 }
+
+.code-comment > header {
+  gap: 12px;
+}
+.code-comment h2 {
+  flex: none;
+}
+.code-comment .plan-editor {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.code-comment pre {
+  white-space: pre-wrap;
+  font: 14px / 1.5 var(--mono);
+  tab-size: 4;
+  margin: 8px 0 16px;
+  padding: 8px 12px;
+  background: var(--tool);
+  max-height: 24dvh;
+  overflow: auto;
+}
+.code-comment .plan-editor label {
+  margin-bottom: 0;
+}
+.code-comment .plan-editor label textarea {
+  min-height: 4em;
+}
