@@ -22,6 +22,7 @@ import type { ApprovalMode, Project } from "../shared/runtime"
 import type { Snapshot } from "../shared/session"
 import { CodeComment } from "./CodeComment"
 import { Composer } from "./Composer"
+import type { RenderPalette } from "./Palette"
 import { sessionTitle } from "./SessionList"
 import { TodoPanel } from "./ToolActivity"
 import { ToolBar } from "./ToolBar"
@@ -240,6 +241,7 @@ export function SessionView({
   connected,
   onMeter,
   todoTarget,
+  palette,
   flush,
   comment,
   focusNotice,
@@ -254,6 +256,7 @@ export function SessionView({
   connected: boolean
   onMeter?: (meter: Meter | undefined) => void
   todoTarget?: HTMLElement | null
+  palette?: RenderPalette
   focusNotice?: NoticeDisplay
   clearNotice?: () => void
   inboxOpen?: boolean
@@ -448,6 +451,7 @@ export function SessionView({
       <Composer
         ko={ko}
         {...controls}
+        palette={palette}
         onComposition={draft.composition}
         locked={controls.locked || !!code}
         pending={controls.pending || (!!finished && reading)}

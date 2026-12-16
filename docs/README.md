@@ -2,7 +2,7 @@
 
 **현재 상태**: [작업 추적표](development/task-tracker.md)의 기능별 병합 지점은 [기존 규칙 승인 #17](work-log/2026-12-15.md#t12-기존-문서의-검토와-한-번의-승인), [하버 블루·P5 #18](https://github.com/Dongpeng2/omp-desktop/pull/18), [CLI 공유 기준 #19](work-log/2026-12-15.md#t11-cli와-공유하는-설정과-인증), [변경 보기 #20](https://github.com/Dongpeng2/omp-desktop/pull/20), [에이전트 정의 비교 #21](work-log/2026-12-15.md#t06-정의-비교-병합과-todo-인계), [오른쪽 TODO #22](https://github.com/Dongpeng2/omp-desktop/pull/22), [인덱스 미리보기 #24](https://github.com/Dongpeng2/omp-desktop/pull/24), [Windows 시험 복구 #26](https://github.com/Dongpeng2/omp-desktop/pull/26), [복구 시험 정리 #27](https://github.com/Dongpeng2/omp-desktop/pull/27), [CLI 설정 탐색·파일 기록 #25](https://github.com/Dongpeng2/omp-desktop/pull/25)까지다. [#31 한도 표시 계약](https://github.com/Dongpeng2/omp-desktop/pull/31)과 [#35 기존 인증 검증 근거](https://github.com/Dongpeng2/omp-desktop/pull/35)는 실제 계정 연결을 의미하지 않는다. [#36 독립 검토 기준](work-log/2026-12-15.md#독립-검토-역할-전환과-windows-재개-조건)부터 reviewer는 GPT-6.3 ASTRA다. v1.0은 미완료다.
 
-**다음 행동**: [동명 사용량 구분](work-log/2026-12-16.md#t07-이름이-같은-사용-기록-구분)의 Windows 검증 결과를 확인하고 명령 팔레트에서 대화와 모델을 찾는 흐름을 이어 간다. #37·#38·#40·#45은 재실행하거나 병합하지 않는다. 각 선행 조건을 갖추지 못한 PR은 보류하고 독립 기능을 진행한다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
+**다음 행동**: [명령 팔레트와 대화 검색](work-log/2026-12-16.md#명령-팔레트의-신뢰-철회와-조회-중-실행)의 첫 Windows 결과를 확인하고, 같은 이름의 세션에서 질문 알림을 눌러 원래 대화로 복귀하는 흐름을 이어 간다. #37·#38·#40·#45의 재실행과 병합은 보류한다. 각 선행 조건을 갖추지 못한 PR은 보류하고 독립 기능을 진행한다. [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [새 세션 시작 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 

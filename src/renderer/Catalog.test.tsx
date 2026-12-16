@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, expect, test, vi } from "vitest"
 import { Catalog } from "./Catalog"
@@ -108,6 +108,53 @@ test("R11-AC5 기록된 설정은 현재 연결에서만 명시적으로 조회�
   expect(screen.queryByRole("button", { name: "역할 설정 확인" })).toBeNull()
 })
 
+test("R11-AC5 사용 불가인 역할에만 다시 지정할 위치와 재연결을 안내하고 목록 조회와 구별한다", async () => {
+  const key = {
+    projectId: crypto.randomUUID(),
+    workspaceId: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(),
+    generation: crypto.randomUUID(),
+  }
+  const layer = {
+    default: "unset",
+    smol: "unset",
+    slow: "unknown",
+    plan: "unset",
+    advisor: "unset",
+  }
+  const response = {
+    ok: true,
+    data: { global: { ...layer, smol: "unavailable" }, project: { ...layer, plan: "unavailable" } },
+  }
+  const late = Promise.withResolvers<typeof response>()
+  const recordedRoles = vi
+    .fn()
+    .mockResolvedValueOnce(response)
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce({ ok: true, data: { global: layer, project: layer } })
+  const catalog = vi.fn().mockResolvedValue({ ok: true, data: { models: [], providers: [] } })
+  vi.stubGlobal("desktop", { runtime: { recordedRoles, catalog } })
+  const user = userEvent.setup()
+  const view = render(<Catalog ko session={key} />)
+  await user.click(button("역할 설정 확인"))
+  const table = screen.getByRole("table", { description: /같은 범위.*다시 연결/ })
+  expect(within(table).getAllByRole("cell", { name: "사용 불가" })).toHaveLength(2)
+  expect(screen.getByText(/대화 모델을 바꿔도/)).toBeTruthy()
+  expect(catalog).not.toHaveBeenCalled()
+  await user.click(button("목록 조회"))
+  expect(recordedRoles).toHaveBeenCalledTimes(1)
+  expect(screen.getByText(/같은 범위/)).toBeTruthy()
+  view.rerender(<Catalog ko={false} session={key} />)
+  expect(screen.getByRole("table", { description: /same role and scope.*Reconnect/ })).toBeTruthy()
+  await user.click(button("Check role settings"))
+  expect(screen.queryByText(/same role and scope/)).toBeNull()
+  view.rerender(<Catalog ko={false} session={{ ...key, generation: crypto.randomUUID() }} />)
+  await user.click(button("Check role settings"))
+  await act(async () => late.resolve(response))
+  expect(screen.getAllByRole("cell", { name: "Check setting" })).toHaveLength(2)
+  expect(screen.queryByText(/same role and scope/)).toBeNull()
+  expect(screen.queryByRole("cell", { name: "Unavailable" })).toBeNull()
+})
 test("R11-AC1 확장 제외 범위를 확인한 뒤 조회하고, 미선택 설치본을 확인한 후 빈 목록을 다시 조회한다", async () => {
   const { user, catalog } = setup()
   expect(screen.getByText(/확장 제외/)).toBeTruthy()
