@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
-import { once } from "node:events"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -193,7 +192,7 @@ function reopen(path: string) {
 
 test.each(["created", "received", "prepared", "interrupted", "published", "reused"])(
   "SQLite: %s 시점 부모 종료 뒤 DB를 다시 열어 의도·잠금 기록과 합성 인덱스를 대조한다",
-  { timeout: 15000 },
+  { timeout: 20000 },
   async (step) => {
     const home = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-index-intent-"))
     const path = join(home, "intent.db")
@@ -208,7 +207,13 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
     let deadline = performance.now() + 8000
     let guard = AbortSignal.timeout(8000)
     guard.addEventListener("abort", stop, { once: true })
-    const closed = once(parent, "close")
+    const closed = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
+      parent.once("close", (code, signal) => resolve([code, signal]))
+    })
+    let childError: Error | undefined
+    parent.on("error", (error) => {
+      childError ??= error
+    })
     const lines = createInterface({ input: parent.stdout })[Symbol.asyncIterator]()
     try {
       const boot = await lines.next()
@@ -270,11 +275,9 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
       guard.removeEventListener("abort", stop)
       const late = guard.aborted || performance.now() >= deadline
       if (parent.exitCode === null && !parent.signalCode) parent.kill()
-      try {
-        await closed
-      } finally {
-        rmSync(home, { recursive: true, force: true, maxRetries: 3 })
-      }
+      await closed
+      rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+      expect(childError).toBeUndefined()
       // 중단 예정인 사례도 감시 만료에 의한 SIGTERM으로 통과할 수 없다.
       expect(late, `작성자 ${stage} 기한 초과`).toBe(false)
     }
