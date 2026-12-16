@@ -145,6 +145,7 @@ measured(
         await dialog.screenshot({
           path: info.outputPath(ko ? "projects-ko.png" : "projects-en.png"),
         })
+        await page.keyboard.press("Escape")
         await expect(open).toBeFocused()
       }
       expect(chat.calls.length).toBe(2)
