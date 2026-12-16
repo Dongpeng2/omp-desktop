@@ -208,9 +208,9 @@ test("R08-AC2 Git 이전 쪽도 경로·세대·양쪽 원문을 확인한다", 
   ]) {
     await expect(changes.selection(options, { ...request, ...changed })).rejects.toThrow("stale")
   }
-  await expect(
-    changes.selection(options, { ...request, blockId: randomUUID() }),
-  ).rejects.toThrow("invalid")
+  await expect(changes.selection(options, { ...request, blockId: randomUUID() })).rejects.toThrow(
+    "invalid",
+  )
   await expect(changes.selection(options, request)).resolves.toMatchObject({ text: "첫째" })
   renameSync(file, `${file}.moved`)
   await expect(changes.selection(options, request)).rejects.toThrow("stale")
@@ -290,7 +290,9 @@ test("R08-AC2 Git 변경 묶음 양쪽만 100행씩 나눈다", { timeout: 10_00
   ).resolves.toMatchObject({ text: "b\r\nc", startLine: 4, endLine: 5, endColumn: 2 })
 })
 
-test("R08-AC2 Git 인용 중 재비교·Stage·목록 갱신은 인용을 막는다", { timeout: 15_000 }, async () => {
+test("R08-AC2 Git 인용 중 재비교·Stage·목록 갱신은 인용을 막는다", {
+  timeout: 15_000,
+}, async () => {
   const { cwd, options, base } = setup()
   writeFileSync(join(cwd, "f"), "new")
   const before = inventory(base)
