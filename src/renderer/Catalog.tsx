@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from "react"
 import type { Catalog as CatalogData, Model, Provider, RecordedRoles } from "../shared/catalog"
 import type { SessionKey } from "../shared/chat"
 import type { ErrorCode } from "../shared/ipc"
+import { restoreFocus } from "./SettingsDialog"
 import "./catalog.css"
 
 function groupByProvider(data: CatalogData) {
@@ -336,11 +337,6 @@ function failure(code: ErrorCode, ko: boolean) {
   }
 }
 
-function restoreFocus(button: HTMLButtonElement | null) {
-  // 조회 중 비활성화로 잃은 포커스만 돌려주고 다른 조작으로 이동한 사용자는 방해하지 않는다.
-  if (document.activeElement === document.body) button?.focus()
-}
-
 const roles = ["default", "smol", "slow", "plan", "advisor"] as const
 function roleValue(role: RecordedRoles["global"]["default"], ko: boolean) {
   if (role === "unset") return ko ? "미지정" : "Unset"
@@ -358,6 +354,12 @@ function RecordedSettings({
   load: () => void
 }) {
   const expected = useId()
+  const guidance = useId()
+  const unavailable =
+    typeof state === "object" &&
+    roles.some(
+      (role) => state.global[role] === "unavailable" || state.project[role] === "unavailable",
+    )
   const pending = state === "loading"
   return (
     <section className="mt-4 grid min-w-0 gap-2 border-t border-(--line) pt-4">
@@ -384,6 +386,7 @@ function RecordedSettings({
           <table
             className="recorded-roles select-text"
             aria-label={ko ? "기록된 설정" : "Recorded settings"}
+            aria-describedby={unavailable ? guidance : undefined}
           >
             <thead>
               <tr>
@@ -420,6 +423,13 @@ function RecordedSettings({
               })}
             </tbody>
           </table>
+          {unavailable && (
+            <p className="hint" id={guidance}>
+              {ko
+                ? "사용 불가: 이 연결의 모델 목록에 없습니다. OMP에서 같은 범위의 역할에 다른 후보를 지정한 뒤 다시 연결해 확인하세요. 대화 모델을 바꿔도 역할은 유지됩니다."
+                : "Unavailable: not listed for this connection. In OMP, choose another model for the same role and scope. Reconnect and check roles again. Changing the chat model does not change roles."}
+            </p>
+          )}
           <p className="hint">
             {ko
               ? "연결 정책: 계획 모드 자동 시작 안 함 · Advisor 꺼짐"

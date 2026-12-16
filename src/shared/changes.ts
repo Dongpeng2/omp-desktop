@@ -26,7 +26,7 @@ const listing = z.union([
 export type GitListing = z.infer<typeof listing>
 const side = z.enum(["staged", "unstaged", "untracked"])
 export type GitSide = z.infer<typeof side>
-const selection = z.strictObject({ link, revision: id, id, side })
+export const selection = z.strictObject({ link, revision: id, id, side })
 export type GitSelection = z.infer<typeof selection>
 const version = z
   .strictObject({ text: z.string().max(1024 * 1024), mode: z.enum(["100644", "100755"]) })
@@ -39,7 +39,17 @@ const diff = z.strictObject({
   blocks: z.array(z.strictObject({ id, before: span, after: span })).max(50_000),
 })
 export type GitDiff = z.infer<typeof diff>
+const picked = {
+  action: z.enum(["stage", "unstage"]),
+  selection: z.union([z.literal("all"), z.array(id).min(1).max(50_000)]),
+}
+const previewRequest = selection.extend({ comparisonId: id, ...picked })
+const limited = z.strictObject({ limit: z.enum(["size", "lines"]) })
+const preview = z.strictObject({ path: entry.shape.path, ...picked, result: version })
+export type GitPreviewRequest = z.infer<typeof previewRequest>
+export type GitPreview = z.infer<typeof preview>
 export const changesApi = {
   list: operation("changes:list", z.strictObject({ link }), listing),
   diff: operation("changes:diff", selection, diff),
+  preview: operation("changes:preview", previewRequest, z.union([preview, limited])),
 }

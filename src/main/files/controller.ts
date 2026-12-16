@@ -22,10 +22,12 @@ import { DraftEncryption } from "./draft-encryption"
 import { EditorDrafts } from "./drafts"
 import { inspectEditor, openEditor } from "./external"
 import { retained, reviewDraft } from "./retained"
+import { selectedCode, type TextRange } from "./selection"
 
 type Scan = FileTarget & { scanId: string; cursor?: string }
 type Active = {
   ctx: WorkspaceContext
+  selectionGeneration: string
   document: Awaited<ReturnType<typeof openDocument>>
   handle: string
   revision: number
@@ -114,6 +116,7 @@ export class Files {
   }
   private async read(file: FileTarget & { path: string }) {
     if (this.current) throw new DesktopError("busy")
+    const selectionGeneration = this.generation
     const ctx = this.context(file, randomUUID())
     const document = await openDocument(ctx, this.drafts, file.path)
     const view = document.view()
@@ -138,7 +141,8 @@ export class Files {
     if (pending.some((row) => String(row.relativePath).toUpperCase() === pathKey))
       throw new DesktopError("conflict")
     ctx.db.prepare("INSERT INTO openEditor VALUES (?,?)").run(ctx.root.identity, pathKey)
-    this.current = { ctx, document, handle: view.handle, revision: view.revision }
+    const { handle, revision } = view
+    this.current = { ctx, selectionGeneration, document, handle, revision }
     return view
   }
   private field(ctx: WorkspaceContext, view: DocumentView) {
@@ -148,6 +152,24 @@ export class Files {
       code: true,
     }
   }
+  selection(key: EditorKey, range: TextRange) {
+    return this.exclusive(async () => {
+      const item = this.require(key)
+      const check = () => {
+        if (
+          this.win.isDestroyed() ||
+          item.selectionGeneration !== this.generation ||
+          item !== this.current
+        )
+          throw new DesktopError("stale")
+      }
+      check()
+      const raw = await item.document.text(item.revision)
+      check()
+      return selectedCode(item.document.view().relativePath, raw, range)
+    })
+  }
+
   review(
     request: Pick<RetainedDraft, "draftId" | "revision">,
     requireOwner: (w: FileTarget) => void,

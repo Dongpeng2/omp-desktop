@@ -1,8 +1,12 @@
 import { ChartNoAxesColumn, RefreshCw } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { ModelChoice } from "../shared/chat"
+import type { Project } from "../shared/runtime"
+
 import type { Snapshot } from "../shared/session"
 import type { GroupUsage, LiveUsage, UsageReport } from "../shared/usage"
+import { displayPath } from "./file-name"
+
 import { Close, Modal } from "./Palette"
 import "./usage.css"
 
@@ -125,6 +129,31 @@ function UsageRow({ ko, title, item }: { ko: boolean; title: string; item: Group
   )
 }
 
+function projectLabels(projects: Project[]) {
+  const labels = new Map<string, string>()
+  const trusted = projects.filter((project) => project.trusted)
+  const visible = (name: string) => name.trim().replace(/ +/g, " ")
+  const byName = Map.groupBy(trusted, (project) => visible(project.name))
+  const candidates = Map.groupBy(trusted, (project) => {
+    const name = visible(project.name)
+    if (byName.get(name)?.length === 1) return name
+    const parent = project.displayPath.split("\\").at(-2)
+    return parent ? `${name} · ${visible(parent)}` : project.displayPath
+  })
+  for (const [label, group] of candidates) {
+    for (const project of group) {
+      const title =
+        label === visible(project.name)
+          ? project.name
+          : group.length > 1
+            ? project.displayPath
+            : label
+      labels.set(project.projectId, displayPath(title))
+    }
+  }
+  return labels
+}
+
 function Breakdown({
   ko,
   data,
@@ -132,7 +161,7 @@ function Breakdown({
 }: {
   ko: boolean
   data: UsageReport
-  projects: Map<string, string>
+  projects: Project[]
 }) {
   const [dimension, setDimension] = useState<"providers" | "projects" | "sessions">("providers")
   const { totals, sources } = data
@@ -141,10 +170,17 @@ function Breakdown({
     projects: ko ? "프로젝트" : "Project",
     sessions: ko ? "세션" : "Session",
   }
-  const titles = new Map(
-    sources.map((s) => [s.sessionId, s.title || (ko ? "새 세션" : "New session")]),
-  )
   const stale = sources.filter((s) => s.stale)
+  const labels = dimension === "projects" ? projectLabels(projects) : undefined
+  const titles = new Map<string, string>()
+  if (dimension === "sessions" || stale.length) {
+    for (const [prefix, group] of Map.groupBy(sources, (s) => s.sessionId.slice(0, 8))) {
+      for (const { sessionId, title } of group) {
+        const name = title || (ko ? "새 세션" : "New session")
+        titles.set(sessionId, `${displayPath(name)} · ${group.length === 1 ? prefix : sessionId}`)
+      }
+    }
+  }
   const times = sources.flatMap((s) => (s.readAt === null ? [] : [s.readAt]))
   return (
     <>
@@ -183,9 +219,9 @@ function Breakdown({
                     : item.provider
               const title =
                 "projectId" in item
-                  ? projects.get(item.projectId)
+                  ? labels?.get(item.projectId)
                   : "sessionId" in item
-                    ? `${titles.get(item.sessionId)} · ${item.sessionId.slice(0, 8)}`
+                    ? titles.get(item.sessionId)
                     : item.provider
               return (
                 <UsageRow
@@ -244,7 +280,7 @@ export function UsageDialog({
   active: Snapshot
   connected: boolean
   value?: LiveUsage | null
-  projects: Map<string, string>
+  projects: Project[]
   onClose: () => void
 }) {
   const [result, setResult] = useState<UsageReport>()

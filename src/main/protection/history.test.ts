@@ -3,7 +3,7 @@ import { hash, randomUUID } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
+import { beforeAll, describe, expect, onTestFinished, test } from "vitest"
 import { openDatabase } from "../database"
 import { gitCommand } from "../git/command"
 import { DesktopError } from "../ipc"
@@ -11,7 +11,12 @@ import { RulePreview } from "../omp/project-rules"
 import { inspectRoot } from "../paths"
 import { compareBlocks, restoreBlocks } from "./blocks"
 import { history } from "./history"
-import { objectHelper as helper } from "./object-helper.fixture"
+import {
+  afterMutations,
+  type Defer,
+  objectHelper as helper,
+  testMutation,
+} from "./object-helper.fixture"
 import { Objects, safeFile } from "./objects"
 import { type Context, saveRef, type Write } from "./records"
 import { Recovery } from "./recovery"
@@ -20,7 +25,7 @@ import { publish } from "./writer"
 
 let suite: string
 
-function setup() {
+function setup(defer: Defer = onTestFinished) {
   const base = mkdtempSync(join(suite, "case-"))
   const cwd = join(base, "작업")
   const data = join(base, "data")
@@ -28,7 +33,7 @@ function setup() {
   mkdirSync(data)
   const root = inspectRoot(cwd)
   const db = openDatabase(data)
-  onTestFinished(() => db.close())
+  defer(() => db.close())
   db.prepare(`INSERT INTO projects(id,rootKey,displayPath,name,trustedIdentity,sortOrder)
     VALUES('p',?,?,'fixture',?,0)`).run(root.rootKey, cwd, root.identity)
   db.prepare(`INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
@@ -89,7 +94,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   beforeAll(() => {
     suite = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-history-")))
   })
-  afterAll(() => rmSync(suite, { recursive: true, force: true }))
+  afterMutations(() => rmSync(suite, { recursive: true, force: true }))
 
   test("사용자가 확인한 블록만 되돌리고 취소한 결정과 이전 세대 미리보기는 다시 쓰지 않는다", async () => {
     const { ctx, cwd, start } = setup()
@@ -345,77 +350,90 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     }
   })
 
-  test("다른 편집이 같은 내용으로 돌아와도 작업 소유권을 복구하지 않는다", async () => {
-    const { ctx, cwd, start } = setup()
-    writeFileSync(join(cwd, "shared"), "base")
-    const { id, write, finish } = await start()
-    const ai = await write("shared", Buffer.from("same"))
-    const user = { kind: "editor-save" as const, draftId: "edit", revision: 1 }
-    const edit = await write("shared", Buffer.from("different"), user)
-    const revert = await write("shared", Buffer.from("same"), { ...user, revision: 2 })
-    await finish()
-    const shared = (await history(ctx, id)).files.find(
-      (file) => file.relativePath === "shared",
-    )?.steps
-    if (!shared) throw new Error("missing change")
-    expect(shared.map((s) => [s.id, s.owned])).toEqual([
-      [ai, true],
-      [edit, false],
-      [revert, false],
-    ])
-    const result = compareBlocks(shared, Buffer.from("same"))
-    expect(result.file || result.blocks.some((b) => b.eligible)).toBe(false)
-  })
+  testMutation(
+    "다른 편집이 같은 내용으로 돌아와도 작업 소유권을 복구하지 않는다",
+    10_000,
+    async (_, defer) => {
+      const { ctx, cwd, start } = setup(defer)
+      writeFileSync(join(cwd, "shared"), "base")
+      const { id, write, finish } = await start()
+      const ai = await write("shared", Buffer.from("same"))
+      const user = { kind: "editor-save" as const, draftId: "edit", revision: 1 }
+      const edit = await write("shared", Buffer.from("different"), user)
+      const revert = await write("shared", Buffer.from("same"), { ...user, revision: 2 })
+      await finish()
+      const shared = (await history(ctx, id)).files.find(
+        (file) => file.relativePath === "shared",
+      )?.steps
+      if (!shared) throw new Error("missing change")
+      expect(shared.map((s) => [s.id, s.owned])).toEqual([
+        [ai, true],
+        [edit, false],
+        [revert, false],
+      ])
+      const result = compareBlocks(shared, Buffer.from("same"))
+      expect(result.file || result.blocks.some((b) => b.eligible)).toBe(false)
+    },
+  )
 
-  test("복원 취소는 적용된 복원의 실제 직전본에 묶이고 미완료·변조·재사용은 거절한다", async () => {
-    const { ctx, cwd, db, start } = setup()
-    const path = join(cwd, "edit")
-    writeFileSync(path, "old\nbase")
-    const { id, write, finish } = await start()
-    await write("edit", Buffer.from("AI\nbase"))
-    await finish()
-    const before = Buffer.from("AI\nuser")
-    const after = Buffer.from("old\nuser")
-    writeFileSync(path, before)
-    const restoreId = randomUUID()
-    const receipt = await write("edit", after, {
-      kind: "restore",
-      checkpointId: id,
-      sourceId: id,
-      restoreId,
-      changeIds: [randomUUID()],
-    })
-    ctx.generation = randomUUID()
-    const result = await history(ctx, restoreId)
-    expect(result).toMatchObject({ checkpointId: id, sourceId: restoreId, runId: "r", undo: true })
-    expect(result.files[0]?.steps).toEqual([{ id: receipt, owned: true, before, after }])
-    expect(restoreBlocks(result.files[0]?.steps ?? [], after, ["file"])).toEqual(before)
-    for (const patch of [
-      "UPDATE restores SET state='pending'",
-      "UPDATE restoreItems SET state='pending'",
-      "UPDATE restoreItems SET expectedHash=preHash",
-      "UPDATE restoreItems SET preRef=expectedHash",
-      "UPDATE mutations SET stagedIdentity=parentIdentity WHERE kind='restore'",
-      "UPDATE mutations SET ordinal=2 WHERE kind='restore'",
-      "UPDATE mutations SET sourceId=restoreId WHERE kind='restore'",
-      "DELETE FROM restoreItems",
-      "DELETE FROM mutations WHERE kind='restore'",
-    ]) {
-      db.exec(`SAVEPOINT damage; ${patch}`)
-      await expect(history(ctx, restoreId), patch).rejects.toBeInstanceOf(DesktopError)
-      db.exec("ROLLBACK TO damage; RELEASE damage")
-    }
-    const undoId = randomUUID()
-    await write("edit", before, {
-      kind: "restore-undo",
-      checkpointId: id,
-      sourceId: restoreId,
-      restoreId: undoId,
-      changeIds: [randomUUID()],
-    })
-    await expect(history(ctx, restoreId)).rejects.toBeInstanceOf(DesktopError)
-    await expect(history(ctx, undoId)).rejects.toBeInstanceOf(DesktopError)
-  })
+  testMutation(
+    "복원 취소는 적용된 복원의 실제 직전본에 묶이고 미완료·변조·재사용은 거절한다",
+    10_000,
+    async (_, defer) => {
+      const { ctx, cwd, db, start } = setup(defer)
+      const path = join(cwd, "edit")
+      writeFileSync(path, "old\nbase")
+      const { id, write, finish } = await start()
+      await write("edit", Buffer.from("AI\nbase"))
+      await finish()
+      const before = Buffer.from("AI\nuser")
+      const after = Buffer.from("old\nuser")
+      writeFileSync(path, before)
+      const restoreId = randomUUID()
+      const receipt = await write("edit", after, {
+        kind: "restore",
+        checkpointId: id,
+        sourceId: id,
+        restoreId,
+        changeIds: [randomUUID()],
+      })
+      ctx.generation = randomUUID()
+      const result = await history(ctx, restoreId)
+      expect(result).toMatchObject({
+        checkpointId: id,
+        sourceId: restoreId,
+        runId: "r",
+        undo: true,
+      })
+      expect(result.files[0]?.steps).toEqual([{ id: receipt, owned: true, before, after }])
+      expect(restoreBlocks(result.files[0]?.steps ?? [], after, ["file"])).toEqual(before)
+      for (const patch of [
+        "UPDATE restores SET state='pending'",
+        "UPDATE restoreItems SET state='pending'",
+        "UPDATE restoreItems SET expectedHash=preHash",
+        "UPDATE restoreItems SET preRef=expectedHash",
+        "UPDATE mutations SET stagedIdentity=parentIdentity WHERE kind='restore'",
+        "UPDATE mutations SET ordinal=2 WHERE kind='restore'",
+        "UPDATE mutations SET sourceId=restoreId WHERE kind='restore'",
+        "DELETE FROM restoreItems",
+        "DELETE FROM mutations WHERE kind='restore'",
+      ]) {
+        db.exec(`SAVEPOINT damage; ${patch}`)
+        await expect(history(ctx, restoreId), patch).rejects.toBeInstanceOf(DesktopError)
+        db.exec("ROLLBACK TO damage; RELEASE damage")
+      }
+      const undoId = randomUUID()
+      await write("edit", before, {
+        kind: "restore-undo",
+        checkpointId: id,
+        sourceId: restoreId,
+        restoreId: undoId,
+        changeIds: [randomUUID()],
+      })
+      await expect(history(ctx, restoreId)).rejects.toBeInstanceOf(DesktopError)
+      await expect(history(ctx, undoId)).rejects.toBeInstanceOf(DesktopError)
+    },
+  )
 
   test("관찰 정체·원본·도구·경로·세대 등 원장 근거가 일치하지 않으면 복원을 열지 않는다", async () => {
     const { ctx, cwd, db, start } = setup()

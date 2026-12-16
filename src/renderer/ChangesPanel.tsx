@@ -1,13 +1,15 @@
 import { ArrowLeft, ChevronLeft, ChevronRight, GitBranch, RefreshCw } from "lucide-react"
 import { Fragment, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react"
-import type { GitDiff, GitEntry, GitLink, GitListing, GitSide } from "../shared/changes"
+import type { GitDiff, GitEntry, GitLink, GitListing, GitPreview, GitSide } from "../shared/changes"
+import type { CodeSelection } from "../shared/files"
 import type { ErrorCode } from "../shared/ipc"
 import { CheckpointPanel } from "./CheckpointPanel"
+import { codeRange } from "./code-range"
 import "./changes.css"
 
-type Props = { ko: boolean; link: GitLink }
+type Props = { ko: boolean; link: GitLink; onComment?: (selection: CodeSelection) => void }
 
-export function ChangesPanel({ ko, link }: Props) {
+export function ChangesPanel({ ko, link, onComment }: Props) {
   const [git, setGit] = useState<{ listing?: GitListing; error?: ErrorCode }>()
   const refresh = ko ? "새로 고침" : "Refresh"
   async function load() {
@@ -55,7 +57,7 @@ export function ChangesPanel({ ko, link }: Props) {
           {ko ? "이 폴더는 Git 저장소가 아닙니다." : "This folder is not a Git repository."}
         </p>
       ) : (
-        <Repository ko={ko} link={link} listing={listing} />
+        <Repository ko={ko} link={link} listing={listing} onComment={onComment} />
       )}
     </div>
   )
@@ -74,6 +76,7 @@ function Problem({ ko, code, file }: { ko: boolean; code: ErrorCode; file?: bool
       : ko
         ? "이 저장소의 형식, 설정 또는 크기를 지원하지 않습니다."
         : "This repository’s format, settings or size are not supported.",
+    invalid: ko ? "선택한 변경 묶음을 확인할 수 없습니다." : "Invalid selection of changes.",
     stale: ko ? "비교 기준이 만료되었습니다." : "The comparison is out of date.",
     conflict: ko ? "저장소나 파일이 바뀌었습니다." : "The repository or file has changed.",
   }
@@ -135,12 +138,22 @@ function Pages({
   )
 }
 
-type Selection = { file: GitEntry; side: GitSide; diff?: GitDiff; error?: ErrorCode }
+type Selection = {
+  file: GitEntry
+  side: GitSide
+  diff?: GitDiff
+  error?: ErrorCode
+  preparing?: boolean
+  preview?: GitPreview
+  limit?: "size" | "lines"
+  unsupportedPreview?: boolean
+}
 
 function Repository({
   ko,
   link,
   listing,
+  onComment,
 }: Props & { listing: Exclude<GitListing, { local: true }> }) {
   const [selected, setSelected] = useState<Selection>()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -167,6 +180,40 @@ function Repository({
     } catch {
       setSelected((current) =>
         current === pending ? { ...pending, error: "disconnected" } : current,
+      )
+    }
+  }
+
+  async function preview(
+    file: GitEntry,
+    side: GitSide,
+    diff: GitDiff,
+    selection: GitPreview["selection"],
+  ) {
+    const pending = { file, side, preparing: true }
+    setSelected(pending)
+    back.current?.focus()
+    try {
+      const reply = await window.desktop.changes.preview({
+        link,
+        revision: listing.revision,
+        id: file.id,
+        side,
+        comparisonId: diff.comparisonId,
+        action: side === "staged" ? "unstage" : "stage",
+        selection,
+      })
+      const result = !reply.ok
+        ? reply.error.code === "unsupported"
+          ? { unsupportedPreview: true }
+          : { error: reply.error.code }
+        : "limit" in reply.data
+          ? reply.data
+          : { diff, preview: reply.data }
+      setSelected((current) => (current === pending ? { file, side, ...result } : current))
+    } catch {
+      setSelected((current) =>
+        current === pending ? { file, side, error: "disconnected" } : current,
       )
     }
   }
@@ -292,8 +339,37 @@ function Repository({
           <h2>
             <bdi>{selected.file.path}</bdi>
           </h2>
-          {selected.diff ? (
-            <Comparison ko={ko} diff={selected.diff} />
+          {selected.diff && selected.preview ? (
+            <IndexResult ko={ko} preview={selected.preview} diff={selected.diff} />
+          ) : selected.diff ? (
+            <Comparison
+              ko={ko}
+              diff={selected.diff}
+              source={{
+                kind: "git",
+                path: selected.file.path,
+                id: selected.file.id,
+                revision: listing.revision,
+                side: selected.side,
+              }}
+              onComment={onComment}
+              onPreview={(source, blocks) => preview(selected.file, selected.side, source, blocks)}
+            />
+          ) : selected.preparing ? (
+            <p role="status">{ko ? "인덱스 결과 확인 중…" : "Checking the index result…"}</p>
+          ) : selected.limit || selected.unsupportedPreview ? (
+            <p role="alert">
+              {selected.limit
+                ? ko
+                  ? `결과가 ${selected.limit === "size" ? "1 MiB" : "50,000줄"} 한도를 넘습니다.`
+                  : `The result exceeds ${selected.limit === "size" ? "1 MiB" : "50,000 lines"}.`
+                : ko
+                  ? "이 선택을 미리 볼 수 없습니다."
+                  : "This selection cannot be previewed."}{" "}
+              {ko
+                ? "파일 목록에서 비교를 다시 열고 더 적은 변경 묶음이나 파일 전체를 선택하세요."
+                : "Reopen the comparison from the file list and select fewer blocks or the whole file."}
+            </p>
           ) : selected.error ? (
             <Problem ko={ko} code={selected.error} file />
           ) : (
@@ -352,7 +428,147 @@ function rows(version: GitDiff["before"]) {
   return result
 }
 
-function Comparison({ ko, diff }: { ko: boolean; diff: GitDiff }) {
+function IndexResult({ ko, preview, diff }: { ko: boolean; preview: GitPreview; diff: GitDiff }) {
+  const title = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => title.current?.focus(), [])
+  const { result, action, selection } = preview
+  const unstage = action === "unstage"
+  const selected = useMemo(() => {
+    if (selection === "all") return null
+    const ids = new Set(selection)
+    return diff.blocks.filter((block) => ids.has(block.id))
+  }, [diff, selection])
+  const lines = useMemo(() => rows(result), [result])
+  return (
+    <>
+      <h3 className="changes-result-title" ref={title} tabIndex={-1}>
+        {unstage
+          ? ko
+            ? "스테이징 해제 후 인덱스"
+            : "Index after Unstage"
+          : ko
+            ? "스테이징 후 인덱스"
+            : "Index after Stage"}
+      </h3>
+      <p>
+        {ko
+          ? "미리보기입니다. 변경 사항을 적용하지 않았습니다."
+          : "Preview only. No changes applied."}
+        {unstage &&
+          selected &&
+          (ko ? " 선택하지 않은 변경은 스테이징에 남습니다." : " Unselected changes stay staged.")}
+      </p>
+      {selected ? (
+        <details>
+          <summary>{scopeLabel(ko, selected.length, diff.blocks.length)}</summary>
+          <Pages ko={ko} count={Math.ceil(selected.length / pageSize)}>
+            {(page) =>
+              selected.slice(page * pageSize, (page + 1) * pageSize).map((block) => (
+                <div className="changes-hunk" key={block.id}>
+                  <code>{hunk(block)}</code>
+                </div>
+              ))
+            }
+          </Pages>
+        </details>
+      ) : null}
+      <div className="changes-result-meta">
+        {!selected && <span>{scopeLabel(ko, 0, diff.blocks.length)}</span>}
+        <span>{result ? ending(result, ko) : ko ? "인덱스에서 삭제" : "Removed from index"}</span>
+        {result && <code>{result.mode}</code>}
+      </div>
+      <Pages ko={ko} count={Math.ceil(lines.length / pageSize)}>
+        {(page) =>
+          lines.slice(page * pageSize, (page + 1) * pageSize).map((text, index) => {
+            const number = page * pageSize + index + 1
+            return (
+              <div className="changes-line" key={number}>
+                <span>{number}</span>
+                <span />
+                <pre>{text.endsWith("\r") ? text.slice(0, -1) : text}</pre>
+              </div>
+            )
+          })
+        }
+      </Pages>
+    </>
+  )
+}
+
+function hunk({ before, after }: Block) {
+  return `@@ -${range(before)} +${range(after)} @@`
+}
+
+function scopeLabel(ko: boolean, count: number, total: number) {
+  if (!count || count === total) return ko ? "파일 전체" : "Whole file"
+  return ko ? `${total}개 중 ${count}개` : `${count} of ${total}`
+}
+
+function commentRange(button: HTMLButtonElement, version: GitDiff["before"], number: number) {
+  const selection = document.getSelection()
+  const row = button.parentElement?.querySelector("pre")
+  if (!row || !version) return
+  let from = number
+  let to = number
+  let left = 0
+  let right = row.textContent.length
+  if (selection && !selection.isCollapsed) {
+    const span = selection.getRangeAt(0)
+    const start = span.startContainer.parentElement
+    const end = span.endContainer.parentElement
+    const area = button.closest(".changes-scroll")
+    if (
+      !start ||
+      !end ||
+      !area?.contains(start) ||
+      !area.contains(end) ||
+      start.dataset.part !== row.dataset.part ||
+      end.dataset.part !== row.dataset.part
+    )
+      return
+    from = Number(start.dataset.line)
+    to = Number(end.dataset.line)
+    if (from > number || to < number) return
+    left = span.startOffset
+    right = span.endOffset
+  }
+  const text = version.text.replace(/\r\n?/g, "\n")
+  let offset = 0
+  for (let n = 1; n < from; n++) offset = text.indexOf("\n", offset) + 1
+  const start = offset + left
+  for (let n = from; n < to; n++) offset = text.indexOf("\n", offset) + 1
+  const end = offset + right
+  if (end > start) return codeRange(text, start, end)
+}
+
+function Comparison({
+  ko,
+  diff,
+  source,
+  onComment,
+  onPreview,
+}: {
+  ko: boolean
+  diff: GitDiff
+  source: Pick<
+    Extract<CodeSelection["source"], { kind: "git" }>,
+    "kind" | "id" | "path" | "revision" | "side"
+  >
+  onComment?: Props["onComment"]
+  onPreview: (diff: GitDiff, selection: GitPreview["selection"]) => void
+}) {
+  const [picked, setPicked] = useState(() => new Set<string>())
+  const { side } = source
+  const [invalidSelection, setInvalidSelection] = useState(false)
+  const partial = diff.blocks.length > 1 && diff.before?.mode === diff.after?.mode
+  const label =
+    side === "staged"
+      ? ko
+        ? "스테이징 해제 미리보기"
+        : "Preview Unstage"
+      : ko
+        ? "스테이징 미리보기"
+        : "Preview Stage"
   const pages = useMemo(() => paginate(diff.blocks), [diff])
   const lines = useMemo(
     () => ({
@@ -375,6 +591,21 @@ function Comparison({ ko, diff }: { ko: boolean; diff: GitDiff }) {
   }
   return (
     <>
+      <div className="changes-preview actions">
+        <button
+          type="button"
+          onClick={() =>
+            onPreview(
+              diff,
+              picked.size && picked.size < diff.blocks.length
+                ? diff.blocks.filter((b) => picked.has(b.id)).map((b) => b.id)
+                : "all",
+            )
+          }
+        >
+          {label} · {scopeLabel(ko, picked.size, diff.blocks.length)}
+        </button>
+      </div>
       <div className="changes-versions">
         {sides.map((side) => {
           const version = diff[side]
@@ -390,6 +621,17 @@ function Comparison({ ko, diff }: { ko: boolean; diff: GitDiff }) {
       {!diff.blocks.length && diff.before && diff.after && (
         <p role="status">{ko ? "파일 모드만 변경되었습니다." : "Only the file mode changed."}</p>
       )}
+      {onComment && (
+        <p role={invalidSelection ? "alert" : undefined}>
+          {invalidSelection
+            ? ko
+              ? "같은 변경 묶음의 한쪽에서만 선택하세요."
+              : "Select code on one side of a single hunk."
+            : ko
+              ? "줄 번호로 해당 줄이나 선택한 코드에 의견을 남기세요."
+              : "Use a line number to comment on that line or a selection."}
+        </p>
+      )}
       <Pages ko={ko} count={pages.length}>
         {(page) =>
           pages[page]?.map(({ block, previous, side, start, end }, index, parts) => {
@@ -397,30 +639,101 @@ function Comparison({ ko, diff }: { ko: boolean; diff: GitDiff }) {
             const first = side === "before" || !before.count
             const last = side === "after" || !after.count
             const prior = after.at - 1
+            const visible = lines[side].slice(start, end)
+            const focusLine = visible.findIndex((line) => line.length && line !== "\r")
             const showEndings = lines.crlf && before.count > 0 && after.count > 0
             return (
               <Fragment key={`${block.id}:${side}`}>
                 {parts[index - 1]?.block !== block && (
                   <div className="changes-hunk">
-                    <code>{`@@ -${range(before)} +${range(after)} @@`}</code>
+                    {partial ? (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={picked.has(block.id)}
+                          onChange={(event) => {
+                            const next = new Set(picked)
+                            if (event.currentTarget.checked) next.add(block.id)
+                            else next.delete(block.id)
+                            setPicked(next)
+                          }}
+                        />
+                        <span className="sr-only">{ko ? "변경 묶음 선택" : "Select hunk"}</span>
+                        <code>{hunk(block)}</code>
+                      </label>
+                    ) : (
+                      <code>{hunk(block)}</code>
+                    )}
                   </div>
                 )}
                 {first &&
                   start === block[side].at &&
                   (!previous || previous.after.at + previous.after.count < prior) &&
                   context(prior)}
-                {lines[side].slice(start, end).map((line, i) => {
+                {visible.map((line, i) => {
                   const cr = line.endsWith("\r")
                   const number = start + i + 1
                   const hasEnding = number < lines[side].length || diff[side]?.text.endsWith("\n")
                   return (
                     <div key={number} className={`changes-line changes-${side}`}>
-                      <span>{number}</span>
+                      {onComment && line && line !== "\r" ? (
+                        <button
+                          type="button"
+                          className="changes-number"
+                          tabIndex={i === focusLine ? 0 : -1}
+                          title={
+                            ko ? "이 줄 또는 선택에 의견 달기" : "Comment on this line or selection"
+                          }
+                          aria-label={
+                            side === "after"
+                              ? ko
+                                ? `추가한 ${number}줄에 의견 달기`
+                                : `Comment on added line ${number}`
+                              : ko
+                                ? `삭제한 ${number}줄에 의견 달기`
+                                : `Comment on removed line ${number}`
+                          }
+                          onMouseDown={(event) => event.preventDefault()}
+                          onKeyDown={(event) => {
+                            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
+                            const buttons = event.currentTarget
+                              .closest(".changes-scroll")
+                              ?.querySelectorAll<HTMLButtonElement>("button.changes-number")
+                            if (!buttons) return
+                            event.preventDefault()
+                            const at = Array.from(buttons).indexOf(event.currentTarget)
+                            buttons[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus()
+                          }}
+                          onClick={(event) => {
+                            const range = commentRange(event.currentTarget, diff[side], number)
+                            setInvalidSelection(!range)
+                            if (range) {
+                              event.currentTarget.focus()
+                              onComment({
+                                source: {
+                                  ...source,
+                                  comparisonId: diff.comparisonId,
+                                  blockId: block.id,
+                                  version: side,
+                                  page,
+                                },
+                                range,
+                              })
+                            }
+                          }}
+                        >
+                          {number}
+                        </button>
+                      ) : (
+                        <span>{number}</span>
+                      )}
                       <span aria-hidden="true">{side === "before" ? "−" : "+"}</span>
                       <span className="sr-only">
                         {side === "before" ? (ko ? "삭제" : "Removed") : ko ? "추가" : "Added"}
                       </span>
-                      <pre>{cr ? line.slice(0, -1) : line}</pre>
+                      <pre data-part={`${block.id}:${side}`} data-line={number}>
+                        {cr ? line.slice(0, -1) : line}
+                      </pre>
                       {showEndings && hasEnding && <span>{cr ? "CRLF" : "LF"}</span>}
                     </div>
                   )

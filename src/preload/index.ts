@@ -63,6 +63,7 @@ const desktop = {
     close: method(rulesApi.close),
   },
   files: {
+    selection: method(filesApi.selection),
     retained: method(filesApi.retained),
     review: method(filesApi.review),
     list: method(filesApi.list),
@@ -124,6 +125,8 @@ const desktop = {
   },
   runtime: {
     inspect: () => call(runtimeApi.inspect, {}),
+    settingsSource: method(runtimeApi.settingsSource),
+    recordedSettings: method(runtimeApi.recordedSettings),
     select: method(runtimeApi.select),
     check: method(runtimeApi.check),
     install: method(runtimeApi.install),
@@ -134,7 +137,11 @@ const desktop = {
     compareAgentDefinition: method(compareAgentDefinitionApi),
     closeAgentDefinitions: method(closeAgentDefinitionsApi),
   },
-  changes: { list: method(changesApi.list), diff: method(changesApi.diff) },
+  changes: {
+    list: method(changesApi.list),
+    diff: method(changesApi.diff),
+    preview: method(changesApi.preview),
+  },
   checkpoint: {
     pending: method(checkpointApi.pending),
     resolve: method(checkpointApi.resolve),

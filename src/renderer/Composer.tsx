@@ -3,6 +3,7 @@ import { memo, type ReactNode, useId, useState } from "react"
 import type { ChatState, Delivery, ModelChoice, Options } from "../shared/chat"
 import type { ApprovalMode } from "../shared/runtime"
 import type { ToolState } from "../shared/tools"
+import type { RenderPalette } from "./Palette"
 import { PermissionOptions } from "./ProjectControls"
 import "./composer.css"
 
@@ -21,6 +22,7 @@ type Props = {
   onPermission: (mode: ApprovalMode) => void
   onTools?: (mode: ToolState["mode"] | null) => void
   activity?: ReactNode
+  palette?: RenderPalette
   onSend: (kind: Delivery) => void
   onStop: () => void
   onRemove: (id: string) => void
@@ -110,6 +112,7 @@ export function Composer({
   onPermission,
   onTools,
   activity,
+  palette,
   chat,
   onStop,
   onRetry,
@@ -159,9 +162,14 @@ export function Composer({
     !options.levels.includes(options.thinking ?? "")
   const ready =
     !blocked && (!active || running) && options?.confirmed && current >= 0 && !needsLevel
+  const confirmModel =
+    options && !options.confirmed && current >= 0 && !needsLevel
+      ? () => onChoose(options.model, options.thinking)
+      : undefined
   const canSend = ready && !composing && /\S/.test(body)
   return (
     <div className="composer">
+      {palette?.(!locked && options ? { options, choose: onChoose, confirmModel } : undefined)}
       <div className="composer-extras">
         {activity}
         {review && (
@@ -187,13 +195,8 @@ export function Composer({
               : ko
                 ? "전송할 모델을 확인하세요."
                 : "Confirm the model before sending."}
-            {current >= 0 && !needsLevel && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={locked}
-                onClick={() => onChoose(options.model, options.thinking)}
-              >
+            {confirmModel && (
+              <button type="button" className="secondary" disabled={locked} onClick={confirmModel}>
                 {ko ? "이 모델 사용" : "Use this model"}
               </button>
             )}

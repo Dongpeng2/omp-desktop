@@ -14,7 +14,7 @@ import {
 } from "lucide-react"
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import type { FileEntry, FileTarget } from "../shared/files"
+import type { CodeSelection, FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode, QuitBlocked } from "../shared/ipc"
 import type { NoticeDisplay } from "../shared/notifications"
 import type { RuntimeStatus } from "../shared/runtime-api"
@@ -25,7 +25,7 @@ import { Catalog } from "./Catalog"
 import { ChangesPanel } from "./ChangesPanel"
 import { FileBrowser } from "./FileBrowser"
 import { InboxButton, InboxDialog, useInbox } from "./Inbox"
-import { Close, Palette } from "./Palette"
+import { Close, Palette, type RenderPalette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
 import { ProjectList, ProjectPermission, useProjects } from "./ProjectControls"
@@ -41,6 +41,7 @@ import { type Meter, UsageDialog, UsageStatus } from "./Usage"
 import { useSessions } from "./useSessions"
 
 const TerminalDeck = lazy(() => import("./TerminalDeck"))
+const OmpSettings = lazy(() => import("./OmpSettings"))
 const FileEditor = lazy(() =>
   import("./FileEditor").then(({ FileEditor }) => ({ default: FileEditor })),
 )
@@ -112,8 +113,13 @@ export function Workspace({
   const flush = useRef<(() => Promise<unknown>) | null>(null)
   const projectState = useProjects(ko, flush)
   const { current, selection } = projectState
-  const sessions = useSessions(ko, projectState, flush)
+  const sessions = useSessions(ko, projectState, flush, modal === "palette")
   const view = sessions.active
+  const [paletteOwner, setPaletteOwner] = useState<string>()
+  const stalePalette = modal === "palette" && paletteOwner !== view?.generation
+  useEffect(() => {
+    if (stalePalette) setModal(null)
+  }, [stalePalette])
   const [todoTarget, setTodoTarget] = useState<HTMLDivElement | null>(null)
   const [editingFile, setDocument] = useState<{ target: FileTarget; entry: FileEntry }>()
   const [epoch, setEpoch] = useState(0)
@@ -165,6 +171,11 @@ export function Workspace({
           generation: view.generation,
         }
       : undefined
+  const comment = useRef<((code: CodeSelection) => void) | null>(null)
+  const onComment =
+    connected && !projectState.pending && !selection.storageReadOnly
+      ? (code: CodeSelection) => comment.current?.(code)
+      : undefined
   const [meter, setMeter] = useState<Meter>()
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
@@ -173,7 +184,7 @@ export function Workspace({
         ? undefined
         : null
   const newTask = ko ? "새 작업" : "New task"
-  const { runtime: setup, catalog, diagnostics } = categoryNames(ko)
+  const { runtime: setup, ompSettings, catalog, diagnostics } = categoryNames(ko)
   const sessionGroups = Map.groupBy(sessions.items, (item) => item.projectId)
   const known = new Map(selection.projects.map((project) => [project.projectId, project.name]))
   const detached = sessions.items.filter((item) => !known.has(item.projectId))
@@ -250,7 +261,10 @@ export function Workspace({
   const names = actionNames(ko)
   const changeLayout = (patch: Partial<Layout>) => onChange({ layout: { ...layout, ...patch } })
   const actions: Record<Action, () => void> = {
-    palette: () => setModal("palette"),
+    palette: () => {
+      setPaletteOwner(view?.generation)
+      setModal("palette")
+    },
     settings: () => setModal("settings"),
     sidebar: () => changeLayout({ left: !layout.left }),
     tools: () => changeLayout({ right: !layout.right }),
@@ -437,7 +451,8 @@ export function Workspace({
           />
         ) : active.id === "changes" && current?.trusted ? (
           <ChangesPanel
-            key={view?.generation ?? current.projectId}
+            onComment={onComment}
+            key={view ? sessions.selectionEpoch : current.projectId}
             ko={ko}
             link={
               view
@@ -466,6 +481,50 @@ export function Workspace({
       </div>
     </section>
   )
+  const paletteItems =
+    sessionList.pending && sessions.paletteItems?.length ? undefined : sessions.paletteItems
+  const palette: RenderPalette | undefined =
+    modal === "palette" && !stalePalette
+      ? (picker) => (
+          <Palette
+            ko={ko}
+            onClose={close}
+            picker={sessions.pending || projectState.pending ? undefined : picker}
+            sessionStatus={
+              paletteItems === null ? "failed" : paletteItems === undefined ? "loading" : undefined
+            }
+            commands={[
+              ...(Object.keys(actions) as Action[])
+                .filter((id) => id !== "palette")
+                .map((id) => ({
+                  title: names[id],
+                  shortcut: shortcuts[id],
+                  run: actions[id],
+                  fixed: true,
+                })),
+              { title: open, run: projectState.open, fixed: true },
+              { title: newTask, run: start, fixed: true },
+              ...(paletteItems ?? []).map((item) => ({
+                key: `session:${item.sessionId}`,
+                title: `${sessionTitle(item, ko)} · ${known.get(item.projectId) ?? "—"} · ${item.kind === "local" ? "Local" : "Worktree"} · ${item.sessionId.slice(0, 8)}`,
+                run: () => sessions.open(item),
+              })),
+              ...selection.projects.map((p) => ({
+                title: `${p.name} · ${p.displayPath}`,
+                run: () => projectState.select(p.projectId),
+              })),
+              { title: setup, run: () => setModal("runtime") },
+              { title: ompSettings, run: () => setModal("ompSettings") },
+              { title: catalog, run: () => setModal("catalog") },
+              ...(!selection.storageReadOnly
+                ? [{ title: ko ? "알림함" : "Notifications", run: openInbox }]
+                : []),
+              ...(view ? [{ title: ko ? "사용량" : "Usage", run: () => setModal("usage") }] : []),
+              { title: diagnostics, run: () => setModal("diagnostics") },
+            ]}
+          />
+        )
+      : undefined
   const terminal = (
     <Suspense
       fallback={
@@ -535,6 +594,7 @@ export function Workspace({
           </div>
           {view ? (
             <SessionView
+              comment={comment}
               key={view.generation}
               ko={ko}
               active={view}
@@ -548,6 +608,7 @@ export function Workspace({
               clearNotice={() => setDisplay(undefined)}
               onMeter={setMeter}
               todoTarget={todoTarget}
+              palette={palette}
               mode={current?.mode ?? "always-ask"}
               onPermission={projectState.permission}
               onTools={sessions.tools}
@@ -657,6 +718,7 @@ export function Workspace({
       {editingFile && (
         <Suspense fallback={<p role="status">{ko ? "파일을 여는 중…" : "Opening file…"}</p>}>
           <FileEditor
+            onComment={onComment}
             ko={ko}
             {...editingFile}
             onClose={() => {
@@ -683,46 +745,13 @@ export function Workspace({
           key={view.generation}
           active={view}
           connected={sessions.connected}
-          projects={known}
+          projects={selection.projects}
           value={shown}
           onClose={close}
           ko={ko}
         />
       )}
-      {modal === "palette" && (
-        <Palette
-          ko={ko}
-          onClose={close}
-          commands={[
-            ...(Object.keys(actions) as Action[])
-              .filter((id) => id !== "palette")
-              .map((id) => ({
-                title: names[id],
-                shortcut: shortcuts[id],
-                run: actions[id],
-              })),
-            { title: open, run: projectState.open },
-            { title: newTask, run: start },
-            ...sessions.items
-              .filter((item) => !sessionList.pending && item.folder === "active")
-              .map((item) => ({
-                title: `${sessionTitle(item, ko)} · ${known.get(item.projectId) ?? "—"} · ${item.kind === "local" ? "Local" : "Worktree"} · ${item.sessionId.slice(0, 8)}`,
-                run: () => sessions.open(item),
-              })),
-            ...selection.projects.map((p) => ({
-              title: `${p.name} · ${p.displayPath}`,
-              run: () => projectState.select(p.projectId),
-            })),
-            { title: setup, run: () => setModal("runtime") },
-            { title: catalog, run: () => setModal("catalog") },
-            ...(!selection.storageReadOnly
-              ? [{ title: ko ? "알림함" : "Notifications", run: openInbox }]
-              : []),
-            ...(view ? [{ title: ko ? "사용량" : "Usage", run: () => setModal("usage") }] : []),
-            { title: diagnostics, run: () => setModal("diagnostics") },
-          ]}
-        />
-      )}
+      {!view && palette?.()}
       {modal && modal !== "palette" && modal !== "usage" && modal !== "inbox" && (
         <SettingsDialog
           ko={ko}
@@ -765,6 +794,23 @@ export function Workspace({
               </p>
             ) : (
               <p role="status">{ko ? "업데이트 상태 확인 중…" : "Reading update status…"}</p>
+            ))}
+          {modal === "ompSettings" &&
+            (storageWarning || (
+              <Suspense
+                fallback={<p role="status">{ko ? "설정 목록 여는 중…" : "Opening settings…"}</p>}
+              >
+                <OmpSettings
+                  key={[runtime.state, current?.revision, view?.generation].join(":")}
+                  target={sessions.pending || projectState.pending ? undefined : target}
+                  ko={ko}
+                  candidateId={
+                    runtime.state === "ready" || runtime.state === "management"
+                      ? runtime.current?.candidateId
+                      : undefined
+                  }
+                />
+              </Suspense>
             ))}
           {modal === "catalog" && (storageWarning || <Catalog ko={ko} session={connected} />)}
           {modal === "rules" &&

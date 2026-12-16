@@ -3,7 +3,7 @@ import { isMap, isScalar, type YAMLMap } from "yaml"
 import { catalogSchema, type Model } from "../../shared/catalog"
 import type { ModelChoice } from "../../shared/chat"
 import { DesktopError } from "../ipc"
-import { parseConfig, readProfile } from "./profile"
+import { parseConfig, readRecordedProfile } from "./profile"
 
 const roles = ["default", "smol", "slow", "plan", "advisor"] as const
 const selector = /^([\w.-]+)\/([\w.-]+(?:\/[\w.-]+)*)(:low)?$/
@@ -51,16 +51,12 @@ export function readRecordedRoles(
   models: readonly Model[],
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const recorded: Partial<Record<keyof Layers, unknown>> = {}
-  const profile = readProfile(cwd, env, recorded)
-  if (profile.fingerprint !== expectedFingerprint) throw new DesktopError("conflict")
-
-  function layer(map: unknown) {
+  return readRecordedProfile(cwd, expectedFingerprint, env, (file) => {
     if (!models.length) return project(models)
+    const map = file?.doc.get("modelRoles")
     if (map === undefined) return project(models, () => undefined)
     return isMap(map) ? project(models, (role) => map.get(role)) : project(models)
-  }
-  return { global: layer(recorded.global), project: layer(recorded.project) }
+  })
 }
 
 function record(value: unknown): value is Record<string, unknown> {
