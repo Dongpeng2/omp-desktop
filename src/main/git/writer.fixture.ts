@@ -3,11 +3,18 @@ import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { aroundEach, type TestContext } from "vitest"
 
-const scope = new AsyncLocalStorage<TestContext>()
+type WriterScope = Pick<TestContext, "signal" | "onTestFailed" | "onTestFinished"> & {
+  expires: number
+}
+const scope = new AsyncLocalStorage<WriterScope>()
 const closing = new Set<Promise<unknown>>()
 
-// 시간 초과 뒤 재개된 준비는 다음 시험이 아니라 원래 시험의 취소 신호에 속한다.
-aroundEach((run, context) => scope.run(context, run))
+// 동기 재판독이 길어지면 기한이 지난 뒤에야 원래 시험의 취소가 전달된다.
+aroundEach((run, context) => {
+  const { task, signal, onTestFailed, onTestFinished } = context
+  const expires = task.timeout > 0 ? performance.now() + task.timeout : Infinity
+  return scope.run({ signal, onTestFailed, onTestFinished, expires }, run)
+})
 
 export async function waitForWriters() {
   await Promise.all(closing)
@@ -17,9 +24,14 @@ export async function waitForWriters() {
 export async function startWriter(cwd: string, program: string, arg: string, bodyMs: number) {
   const context = scope.getStore()
   if (!context) throw new Error("시험 밖의 작성자 실행")
-  const { signal, onTestFailed, onTestFinished } = context
-  signal.throwIfAborted()
-  const started = performance.now()
+  const { signal, onTestFailed, onTestFinished, expires } = context
+  function activeTime() {
+    signal.throwIfAborted()
+    const now = performance.now()
+    if (now >= expires) throw new Error("작성자 바깥 기한 초과")
+    return now
+  }
+  const started = activeTime()
   const parent = spawn(process.execPath, ["--input-type=module", "-e", program, arg], {
     cwd,
     env: { SystemRoot: process.env.SystemRoot, TEMP: cwd, TMP: cwd },
@@ -80,14 +92,14 @@ export async function startWriter(cwd: string, program: string, arg: string, bod
   const lines = createInterface({ input: parent.stdout })[Symbol.asyncIterator]()
   try {
     const boot = await lines.next()
-    signal.throwIfAborted()
-    if (guard.aborted || performance.now() >= deadline) throw new Error("작성자 준비 기한 초과")
+    if (activeTime() >= deadline || guard.aborted) throw new Error("작성자 준비 기한 초과")
     if (boot.value !== "BOOT" || closedAt) throw new Error("작성자 준비 신호 없음")
     guard.removeEventListener("abort", stop)
     stage = "본문"
     deadline = performance.now() + bodyMs
     guard = AbortSignal.timeout(bodyMs)
     guard.addEventListener("abort", stop, { once: true })
+    activeTime()
     parent.stdin.write("START\n")
     return { parent, closed, lines, finish }
   } catch (error) {
