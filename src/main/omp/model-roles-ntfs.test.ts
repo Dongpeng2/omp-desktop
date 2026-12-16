@@ -23,7 +23,7 @@ import { beforeAll, expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { type Mutation, mutate, type Phase } from "../protection/mutation"
-import { compileWitness } from "../protection/ntfs-witness.fixture"
+import { compileWitness, witnessEnv } from "../protection/ntfs-witness.fixture"
 import { afterMutations, mutationWork, objectHelper } from "../protection/object-helper.fixture"
 import { modelRoleCandidate, readRecordedRoles } from "./model-roles"
 import { readProfile } from "./profile"
@@ -59,11 +59,10 @@ async function observe(
   kind: "plain" | "hidden" | "explicit" | "protected",
   attempt: () => Promise<void>,
 ) {
-  const windows = process.env.SystemRoot as string
   const started = performance.now()
   const child = spawn(observer, [], {
     cwd: dir,
-    env: { SystemRoot: windows, TEMP: dir, TMP: dir, TARGET: target, CASE: kind },
+    env: { ...witnessEnv(dir), TARGET: target, CASE: kind },
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
     timeout: 10_000,

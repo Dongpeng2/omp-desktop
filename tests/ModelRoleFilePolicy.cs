@@ -10,6 +10,17 @@ static class ModelRoleFilePolicy
     {
         try
         {
+            var cwd = Directory.GetCurrentDirectory();
+            bool isolated = String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HOMEDRIVE")) &&
+                String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HOMEPATH"));
+            foreach (var key in new[] { "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP" })
+                isolated &= String.Equals(Environment.GetEnvironmentVariable(key), cwd, StringComparison.OrdinalIgnoreCase);
+            if (!isolated)
+            {
+                // 대상 부재(응답 없는 종료)와 구별한다.
+                Console.WriteLine(false);
+                return 1;
+            }
             string path = Environment.GetEnvironmentVariable("TARGET");
             string kind = Environment.GetEnvironmentVariable("CASE");
             var sid = typeof(SecurityIdentifier);
