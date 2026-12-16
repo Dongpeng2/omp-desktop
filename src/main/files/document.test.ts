@@ -21,7 +21,11 @@ import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { Projects } from "../projects"
-import { objectHelper as helper, testMutation } from "../protection/object-helper.fixture"
+import {
+  type Defer,
+  objectHelper as helper,
+  testMutation,
+} from "../protection/object-helper.fixture"
 import { inspectFile, Objects } from "../protection/objects"
 import type { WorkspaceContext } from "../protection/records"
 import { idle } from "../updates/startup"
@@ -33,14 +37,14 @@ import { EditorDrafts } from "./drafts"
 const relativePath = "글.txt"
 const original = "원본\r\n둘\n"
 
-function setup() {
+function setup(defer: Defer = onTestFinished) {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-document-")))
   const cwd = join(dir, "작업")
   const data = join(dir, "private")
   mkdirSync(cwd)
   mkdirSync(data)
   const db = openDatabase(data)
-  onTestFinished(() => {
+  defer(() => {
     db.close()
     rmSync(dir, { recursive: true, force: true })
   })
@@ -330,8 +334,8 @@ test("R08-AC3 승인 중 같은 바이트의 인덱스로 교체해도 보호 �
 testMutation(
   "R08-AC3 다른 파일을 스테이징해도 복구·외부 열기가 가능하고 승인 중 변경은 재승인한다",
   undefined,
-  async () => {
-    const { ctx, open, cwd, file, objects } = setup()
+  async (_, defer) => {
+    const { ctx, open, cwd, file, objects } = setup(defer)
     const git = (...args: string[]) =>
       execFileSync("C:\\Program Files\\Git\\cmd\\git.exe", args, {
         cwd,
