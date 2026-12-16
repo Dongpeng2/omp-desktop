@@ -33,7 +33,7 @@ import { confirmIndexIntent, indexIntent } from "./index-intent"
 import { source as gitSource, Review } from "./review"
 import { prepareStaging, reopenStaging, stagingRecord } from "./staging-owner"
 import { stagingReceipt } from "./staging-receipt"
-import { startWriter } from "./writer.fixture"
+import { startWriter, waitForWriters } from "./writer.fixture"
 
 let base: string
 let indexProbe: { path: string; sha256: string }
@@ -50,7 +50,8 @@ beforeAll(() => {
   )
   indexProbe = { path: join(output, "mutation.exe"), sha256 }
 })
-afterAll(() => {
+afterAll(async () => {
+  await waitForWriters()
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
 })
 

@@ -1,12 +1,23 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
-import { TestRunner } from "vitest"
+import { aroundEach, type TestContext } from "vitest"
+
+const scope = new AsyncLocalStorage<TestContext>()
+const closing = new Set<Promise<unknown>>()
+
+// 시간 초과 뒤 재개된 준비는 다음 시험이 아니라 원래 시험의 취소 신호에 속한다.
+aroundEach((run, context) => scope.run(context, run))
+
+export async function waitForWriters() {
+  await Promise.all(closing)
+}
 
 // DB가 열리기 전까지만 준비로 센다. 본문 중간 응답은 실행 기한을 갱신하지 않는다.
 export async function startWriter(cwd: string, program: string, arg: string, bodyMs: number) {
-  const test = TestRunner.getCurrentTest()
-  if (!test) throw new Error("시험 밖의 작성자 실행")
-  const { signal, onTestFailed, onTestFinished } = test.context
+  const context = scope.getStore()
+  if (!context) throw new Error("시험 밖의 작성자 실행")
+  const { signal, onTestFailed, onTestFinished } = context
   signal.throwIfAborted()
   const started = performance.now()
   const parent = spawn(process.execPath, ["--input-type=module", "-e", program, arg], {
@@ -27,6 +38,7 @@ export async function startWriter(cwd: string, program: string, arg: string, bod
   }
   const closed = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
     parent.once("close", (code, reason) => {
+      closing.delete(closed)
       closedAt = performance.now()
       expired = guard.aborted || closedAt >= deadline
       guard.removeEventListener("abort", stop)
@@ -34,6 +46,7 @@ export async function startWriter(cwd: string, program: string, arg: string, bod
       resolve([code, reason])
     })
   })
+  closing.add(closed)
   parent.on("error", (error) => {
     childError ??= error
   })

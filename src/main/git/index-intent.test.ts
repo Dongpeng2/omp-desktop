@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { expect, onTestFinished, test } from "vitest"
+import { expect, test } from "vitest"
 import { bindIndexLock, confirmIndexIntent, indexIntent } from "./index-intent"
 import { startWriter } from "./writer.fixture"
 
@@ -196,7 +196,8 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
     const home = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-index-intent-"))
     const path = join(home, "intent.db")
     const args = JSON.stringify([approved, current, candidate.toString("hex")])
-    onTestFinished(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
+    using cleanup = new DisposableStack()
+    cleanup.defer(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
     const { parent, closed, lines, finish } = await startWriter(home, writer, args, 4000)
     try {
       expect((await lines.next()).value).toBe("CREATE")
