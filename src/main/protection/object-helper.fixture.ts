@@ -7,9 +7,13 @@ import { afterAll, beforeAll, onTestFinished, test } from "vitest"
 import type { Helper } from "./mutation"
 
 // setup이 첫 await 전에 DB 정리를 등록한다. 역순 정리에서 진행 중인 작업부터 기다린다.
-export function testMutation(name: string, timeout: number, run: () => Promise<void>) {
-  test(name, { timeout }, () => {
-    const work = run()
+export function testMutation(
+  name: string,
+  timeout: number | undefined,
+  run: (signal: AbortSignal) => Promise<void>,
+) {
+  test(name, { timeout }, ({ signal }) => {
+    const work = run(signal)
     onTestFinished(async () => {
       await Promise.allSettled([work])
     })

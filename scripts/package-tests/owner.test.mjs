@@ -17,6 +17,8 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { after, before, test } from "node:test"
 import headers from "node-api-headers"
+import { failurePhases } from "../../tests/fixtures/failure-phases.ts"
+
 import { buildOwner } from "../build-owner.mjs"
 
 const build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp owner-"))
@@ -37,8 +39,15 @@ function compile(file, args) {
 }
 
 before(async () => {
-  assert.equal(await buildOwner(build), addon)
-  copyFileSync(process.execPath, host)
+  const time = failurePhases("build")
+  try {
+    assert.equal(await buildOwner(build), addon)
+    time.next("copy")
+    copyFileSync(process.execPath, host)
+  } catch (error) {
+    time.report()
+    throw error
+  }
 })
 
 after(() => rmSync(build, { recursive: true, force: true, maxRetries: 3 }))
