@@ -18,10 +18,15 @@ export function bindWindow(
   win.once("closed", () => {
     for (const channel of channels) ipcMain.removeHandler(channel)
   })
-  return function handle<I, O>(op: Operation<I, O>, run: (input: I) => O | Promise<O>) {
+  return function handle<I, O>(
+    op: Operation<I, O>,
+    run: (input: I) => O | Promise<O>,
+    rejected?: (input: I) => void,
+  ) {
     ipcMain.handle(op.channel, async (event, input: unknown) => {
       const request = op.request.safeParse(input)
       const requestId = request.success ? request.data.requestId : randomUUID()
+      let verified = false
       try {
         if (
           win.isDestroyed() ||
@@ -33,6 +38,7 @@ export function bindWindow(
           throw new DesktopError("denied")
         }
         if (!request.success) throw new DesktopError("invalid")
+        verified = true
         const leave = enter?.(op.channel)
         try {
           const data = await run(request.data.input)
@@ -41,6 +47,7 @@ export function bindWindow(
           leave?.()
         }
       } catch (error) {
+        if (verified && request.success) rejected?.(request.data.input)
         const code =
           error instanceof Error && "code" in error
             ? (errorCode.safeParse(error.code).data ?? "io")

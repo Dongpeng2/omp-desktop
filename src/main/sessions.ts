@@ -10,6 +10,7 @@ import { appendComment, codeLocation } from "../shared/code-comment"
 import { type CodeRequest, type CodeResult, filesApi } from "../shared/files"
 import { type NoticeDisplay, notificationApi } from "../shared/notifications"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
+import { rulesApi } from "../shared/rules"
 import type { ApprovalMode } from "../shared/runtime"
 import {
   type Edit,
@@ -32,6 +33,7 @@ import { history } from "./omp/history"
 import { readRecordedRoles } from "./omp/model-roles"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
+import type { Application } from "./omp/project-rules"
 import { type Rpc, RpcError } from "./omp/rpc"
 import { readRecordedSettings } from "./omp/settings-boolean"
 import { readResult } from "./omp/transcript"
@@ -959,8 +961,18 @@ export class Sessions {
     })
   }
 
+  private writeRule(action: "apply" | "create", request: Application) {
+    // 조회 완료를 기다리는 사이에 같은 비교로 두 번째 승인이 시작되지 않게 한다.
+    if (this.reads.size || this.sending.size) throw new DesktopError("busy")
+    this.requireIdle()
+    return this.change(() => this.files.writeRule(action, request))
+  }
+
   bind(handle: ReturnType<typeof bindWindow>) {
     this.files.bind(handle)
+    const rejectRule = (request: Application) => this.files.rejectRule(request)
+    handle(rulesApi.apply, (request) => this.writeRule("apply", request), rejectRule)
+    handle(rulesApi.create, (request) => this.writeRule("create", request), rejectRule)
     handle(filesApi.selection, (input) => this.selection(input))
     handle(filesApi.review, (request) =>
       this.change(() =>

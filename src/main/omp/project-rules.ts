@@ -21,7 +21,7 @@ import { captureProjectDocuments } from "./project-documents"
 import { previewProjectTemplates, siblings, type TemplateLanguage } from "./project-templates"
 
 type Request = FileTarget & { reviewId: string }
-type Application = Request & { planId: string; document: RuleDocument }
+export type Application = Request & { planId: string; document: RuleDocument }
 type Confirm = (ctx: WorkspaceContext, document: RuleDocument, suggestion: string) => Promise<void>
 type Guard = (ctx: WorkspaceContext, document: RuleDocument) => void
 type PlannedChange = Extract<RuleChange, { kind: "create" | "append" }> & {
@@ -95,6 +95,19 @@ export class RulePreview {
       this.slot.plan = undefined
     }
     this.slot = undefined
+  }
+
+  reject({ projectId, workspaceId, reviewId, planId }: Application) {
+    const slot = this.slot
+    // 진행 중인 승인은 이미 plan을 꺼냈다. 뒤늦게 거절된 중복 요청으로 닫지 않는다.
+    if (
+      slot?.plan &&
+      slot.reviewId === reviewId &&
+      slot.planId === planId &&
+      slot.target.projectId === projectId &&
+      slot.target.workspaceId === workspaceId
+    )
+      this.reset()
   }
 
   close(reviewId: string, planId?: string) {

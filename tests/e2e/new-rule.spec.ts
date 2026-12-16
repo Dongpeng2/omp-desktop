@@ -111,6 +111,7 @@ test("R12-AC9 새 규칙 문서 하나를 별도로 승인하고 다른 파일�
     expect(app.windows()).toHaveLength(1)
     await editor.getByRole("button", { name: "닫기", exact: true }).click()
     await expect(editor).toHaveCount(0)
+    expect(await create(blocked)).toMatchObject({ ok: false, error: { code: "stale" } })
     await page.screenshot({
       path: info.outputPath("create-owner.png"),
       mask: [page.getByText(folder, { exact: true })],
@@ -118,6 +119,7 @@ test("R12-AC9 새 규칙 문서 하나를 별도로 승인하고 다른 파일�
     const plan = await prepare()
     const result = create(plan)
     const panel = await prompt(app, "새 규칙 문서를 만들까요?")
+    expect(await create(plan)).toMatchObject({ ok: false, error: { code: "busy" } })
     await expect(field(panel, "파일")).toHaveText(file)
     for (const text of [
       "원본이 없습니다",

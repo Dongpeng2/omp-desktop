@@ -15,14 +15,14 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
-import { expect, onTestFinished, test } from "vitest"
+import { describe, expect } from "vitest"
 import { openDatabase } from "../database"
 import { RulePreview } from "../omp/project-rules"
 import { inspectRoot } from "../paths"
 import { acknowledge, inspectInterruption } from "./interrupted"
 import { recoveryList } from "./list"
 import type { Helper, Phase } from "./mutation"
-import { objectHelper } from "./object-helper.fixture"
+import { type Defer, objectHelper, testMutation } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { expected, readRef, type WorkspaceContext } from "./records"
 import { fileRef, indexRef } from "./types"
@@ -32,9 +32,9 @@ const runner = `
 const {createJiti} = require("node:module").createRequire(require.resolve("vite"))("jiti")
 createJiti(process.argv[1], {fsCache:false}).import(process.argv[1])`
 
-function setup() {
+function setup(defer: Defer) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "rule-stop-")))
-  onTestFinished(() => rmSync(base, { recursive: true, force: true, maxRetries: 4 }))
+  defer(() => rmSync(base, { recursive: true, force: true, maxRetries: 4 }))
   const data = join(base, "data")
   const work = join(base, "work")
   mkdirSync(data)
@@ -142,10 +142,13 @@ async function interrupt(fixture: Fixture, victim: string, phase: Phase) {
   }
 }
 
-function reopen({ data, work, projectId, workspaceId, helper }: Fixture): WorkspaceContext {
+function reopen(
+  { data, work, projectId, workspaceId, helper }: Fixture,
+  defer: Defer,
+): WorkspaceContext {
   const root = inspectRoot(work)
   const db = openDatabase(data)
-  onTestFinished(() => {
+  defer(() => {
     if (db.isOpen) db.close()
   })
   return {
@@ -183,103 +186,103 @@ async function checkLocked(ctx: WorkspaceContext, bytes: Buffer) {
   expect(result.status).toBe("uncertain")
 }
 
-test.runIf(process.platform === "win32" && process.arch === "x64").each(trials)(
-  "R12-AC9·10 규칙 최초 생성 $victim 강제 종료 · $phase",
-  async ({ victim, phase }) => {
-    const fixture = setup()
-    const { work, data, workspaceId } = fixture
-    const { bytes, sha256, row } = await interrupt(fixture, victim, phase)
-    const { id, stagedIdentity, stagedName, preRef, expectedRef, indexRef: index } = row
-    const blocked = phase === "ready"
-    const applied = phase === "published"
-    const state = blocked ? "conflict" : applied ? "after" : "before"
-    const name = "AGENTS.md"
-    const revision = { sha256, size: bytes.length }
-    const ctx = reopen(fixture)
-    expect(row).toMatchObject({
-      workspaceId,
-      sessionId: null,
-      kind: "editor-save",
-      generation: "creating",
-      relativePath: name,
-      rootIdentity: ctx.root.identity,
-      parentIdentity: ctx.root.identity,
-      stagedName: `.omp-desktop-${id}.stage`,
-      detachedName: `.omp-desktop-${id}.held`,
-      observedRef: null,
-      state: phase,
-    })
-    expect(await readRef(ctx, preRef, fileRef)).toEqual({ exists: false })
-    expect(await readRef(ctx, expectedRef, expected)).toEqual({ exists: true, ...revision })
-    expect(await readRef(ctx, index, indexRef)).toMatchObject({
-      git: true,
-      index: { exists: false },
-      entries: [],
-    })
-    const cas = join(data, "checkpoint-objects")
-    const keys = [sha256, preRef, expectedRef, index]
-    function verify(connection: WorkspaceContext, confirmed: boolean) {
-      const remaining = blocked || !confirmed
-      const leaf = applied ? name : remaining ? stagedName : null
-      expect(readdirSync(work).sort()).toEqual(leaf ? [".git", leaf].sort() : [".git"])
-      if (leaf) {
-        const file = join(work, leaf)
-        const stat = lstatSync(file, { bigint: true })
-        expect(`${stat.dev}:${stat.ino}`).toBe(stagedIdentity)
-        expect(readFileSync(file)).toEqual(blocked ? Buffer.alloc(0) : bytes)
+describe.runIf(process.platform === "win32" && process.arch === "x64")("R12-AC9·10", () => {
+  for (const { victim, phase } of trials) {
+    testMutation(`규칙 최초 생성 ${victim} 강제 종료 · ${phase}`, 15_000, async (_, defer) => {
+      const fixture = setup(defer)
+      const { work, data, workspaceId } = fixture
+      const { bytes, sha256, row } = await interrupt(fixture, victim, phase)
+      const { id, stagedIdentity, stagedName, preRef, expectedRef, indexRef: index } = row
+      const blocked = phase === "ready"
+      const applied = phase === "published"
+      const state = blocked ? "conflict" : applied ? "after" : "before"
+      const name = "AGENTS.md"
+      const revision = { sha256, size: bytes.length }
+      const ctx = reopen(fixture, defer)
+      expect(row).toMatchObject({
+        workspaceId,
+        sessionId: null,
+        kind: "editor-save",
+        generation: "creating",
+        relativePath: name,
+        rootIdentity: ctx.root.identity,
+        parentIdentity: ctx.root.identity,
+        stagedName: `.omp-desktop-${id}.stage`,
+        detachedName: `.omp-desktop-${id}.held`,
+        observedRef: null,
+        state: phase,
+      })
+      expect(await readRef(ctx, preRef, fileRef)).toEqual({ exists: false })
+      expect(await readRef(ctx, expectedRef, expected)).toEqual({ exists: true, ...revision })
+      expect(await readRef(ctx, index, indexRef)).toMatchObject({
+        git: true,
+        index: { exists: false },
+        entries: [],
+      })
+      const cas = join(data, "checkpoint-objects")
+      const keys = [sha256, preRef, expectedRef, index]
+      function verify(connection: WorkspaceContext, confirmed: boolean) {
+        const remaining = blocked || !confirmed
+        const leaf = applied ? name : remaining ? stagedName : null
+        expect(readdirSync(work).sort()).toEqual(leaf ? [".git", leaf].sort() : [".git"])
+        if (leaf) {
+          const file = join(work, leaf)
+          const stat = lstatSync(file, { bigint: true })
+          expect(`${stat.dev}:${stat.ino}`).toBe(stagedIdentity)
+          expect(readFileSync(file)).toEqual(blocked ? Buffer.alloc(0) : bytes)
+        }
+        expect(readdirSync(join(data, "checkpoint-staging"))).toEqual([])
+        expect(readdirSync(cas).sort()).toEqual([...keys].sort())
+        for (const key of keys) expect(hash("sha256", readFileSync(join(cas, key)))).toBe(key)
+        expect(readFileSync(join(cas, sha256))).toEqual(bytes)
+        return connection.db.prepare("SELECT * FROM mutations").all()
       }
-      expect(readdirSync(join(data, "checkpoint-staging"))).toEqual([])
-      expect(readdirSync(cas).sort()).toEqual([...keys].sort())
-      for (const key of keys) expect(hash("sha256", readFileSync(join(cas, key)))).toBe(key)
-      expect(readFileSync(join(cas, sha256))).toEqual(bytes)
-      return connection.db.prepare("SELECT * FROM mutations").all()
-    }
-    expect(verify(ctx, false)).toEqual([row])
-    const { view, pending } = await recoveryList(ctx)
-    expect(view).toEqual({
-      items: [],
-      interruptions: [
-        {
-          id,
-          path: name,
-          state,
-          before: null,
-          expected: revision,
-          current: applied ? revision : null,
-          unknownResidue: blocked,
-        },
-      ],
+      expect(verify(ctx, false)).toEqual([row])
+      const { view, pending } = await recoveryList(ctx)
+      expect(view).toEqual({
+        items: [],
+        interruptions: [
+          {
+            id,
+            path: name,
+            state,
+            before: null,
+            expected: revision,
+            current: applied ? revision : null,
+            unknownResidue: blocked,
+          },
+        ],
+      })
+      const seen = pending.get(id)
+      if (!seen) throw new Error("작업 위치의 미결 기록 누락")
+      expect(seen.stage).toBe(blocked ? "unknown" : applied ? "none" : "owned")
+      expect(seen.held).toBe("none")
+      await expect(inspectInterruption({ ...ctx, sessionId: "s" }, id)).rejects.toThrow("stale")
+      expect(verify(ctx, false)).toEqual([row])
+      if (blocked) {
+        await expect(acknowledge(ctx, seen)).rejects.toThrow("conflict")
+        await checkLocked(ctx, bytes)
+      } else {
+        await acknowledge(ctx, seen)
+      }
+      await expect(acknowledge(ctx, seen)).rejects.toThrow("stale")
+      const final = ctx.db.prepare("SELECT * FROM mutations").get()
+      if (blocked) expect(final).toEqual(row)
+      else {
+        const observedRef = final?.observedRef
+        if (typeof observedRef !== "string") throw new Error("확인된 결과 누락")
+        expect(await readRef(ctx, observedRef, fileRef)).toEqual(seen.current)
+        if (applied) keys.push(observedRef)
+        else expect(observedRef).toBe(preRef)
+        expect(final).toEqual({ ...row, state: applied ? "completed" : "cancelled", observedRef })
+      }
+      expect(verify(ctx, true)).toEqual([final])
+      ctx.db.close()
+      const again = reopen(fixture, defer)
+      const reopened = await recoveryList(again)
+      expect(reopened.view).toEqual(blocked ? view : { items: [], interruptions: [] })
+      expect(reopened.pending.size).toBe(blocked ? 1 : 0)
+      expect(verify(again, true)).toEqual([final])
     })
-    const seen = pending.get(id)
-    if (!seen) throw new Error("작업 위치의 미결 기록 누락")
-    expect(seen.stage).toBe(blocked ? "unknown" : applied ? "none" : "owned")
-    expect(seen.held).toBe("none")
-    await expect(inspectInterruption({ ...ctx, sessionId: "s" }, id)).rejects.toThrow("stale")
-    expect(verify(ctx, false)).toEqual([row])
-    if (blocked) {
-      await expect(acknowledge(ctx, seen)).rejects.toThrow("conflict")
-      await checkLocked(ctx, bytes)
-    } else {
-      await acknowledge(ctx, seen)
-    }
-    await expect(acknowledge(ctx, seen)).rejects.toThrow("stale")
-    const final = ctx.db.prepare("SELECT * FROM mutations").get()
-    if (blocked) expect(final).toEqual(row)
-    else {
-      const observedRef = final?.observedRef
-      if (typeof observedRef !== "string") throw new Error("확인된 결과 누락")
-      expect(await readRef(ctx, observedRef, fileRef)).toEqual(seen.current)
-      if (applied) keys.push(observedRef)
-      else expect(observedRef).toBe(preRef)
-      expect(final).toEqual({ ...row, state: applied ? "completed" : "cancelled", observedRef })
-    }
-    expect(verify(ctx, true)).toEqual([final])
-    ctx.db.close()
-    const again = reopen(fixture)
-    const reopened = await recoveryList(again)
-    expect(reopened.view).toEqual(blocked ? view : { items: [], interruptions: [] })
-    expect(reopened.pending.size).toBe(blocked ? 1 : 0)
-    expect(verify(again, true)).toEqual([final])
-  },
-  15000,
-)
+  }
+})

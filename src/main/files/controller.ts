@@ -12,7 +12,7 @@ import {
 import { type RuleDocument, rulesApi } from "../../shared/rules"
 import { choose, confirm } from "../dialogs"
 import { type bindWindow, DesktopError } from "../ipc"
-import { RulePreview } from "../omp/project-rules"
+import { type Application, RulePreview } from "../omp/project-rules"
 import { within } from "../paths"
 import type { Helper } from "../protection/mutation"
 import { assertOwner, type WorkspaceContext } from "../protection/records"
@@ -301,7 +301,11 @@ export class Files {
     })
   }
 
-  private writeRule(action: "apply" | "create", request: Parameters<RulePreview["apply"]>[0]) {
+  rejectRule(request: Application) {
+    this.rules.reject(request)
+  }
+
+  writeRule(action: "apply" | "create", request: Application) {
     return this.exclusive(async () => {
       if (this.current) throw new DesktopError("busy")
       return this.rules[action](
@@ -326,8 +330,6 @@ export class Files {
     handle(rulesApi.read, (q) => this.preview.read(q))
     handle(rulesApi.compare, (q) => this.preview.compare(q))
     handle(rulesApi.close, ({ reviewId, planId }) => this.preview.close(reviewId, planId))
-    handle(rulesApi.apply, (request) => this.writeRule("apply", request))
-    handle(rulesApi.create, (request) => this.writeRule("create", request))
     handle(filesApi.list, (q) => this.scan(q))
     handle(filesApi.search, (q) => this.scan(q))
     handle(filesApi.cancel, (q) => {
