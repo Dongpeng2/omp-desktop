@@ -4,7 +4,7 @@
 
 | 필요할 때 | 복사할 블록 |
 | --- | --- |
-| 시작·짧은 통합 | [S01](#s01--끊긴-연결로-세션을-열지-않기--t03) 연결 종료 → S02 Worktree → S03 Skill 조회 → S04 복구 후보 |
+| 시작·짧은 통합 | [S01](#s01--끊긴-연결로-세션을-열지-않기--t03) 연결 종료 → S02 Worktree → S03 프로젝트 Skill 폴더 → S04 Portable 후보 |
 | 실패 경로 조사·PR 한 건 재개 | [S05](#s05--여러-터미널-탭-종료--t14)–S07 |
 | 제품 기능별 남은 작업 | [S08](#s08--프로젝트와-앱-설정--t01t03t15)–S12 작업 공간·대화·Git / [S13](#s13--코드-의견터미널-공유--t08)–S20 공유·설정·에이전트·알림·확장·복구 |
 | 전수 검증·출시 판단 | [S21](#s21--제품-전체-잔여-인수--t01t15)–S24 |
@@ -67,19 +67,19 @@ test/t08-worktree-editor-shell (dcf627f)의 시험과 증거를 확인하라. �
 완료·차단 시 근거와 다음 번호를 남기고 멈춰라. 다른 번호를 시작하지 마라.
 ```
 
-### S03 · Skill 조회 · T12
+### S03 · 작업 위치의 Skill 폴더 확인 · T12
 
 ```text
 OMP Desktop v1.0의 S03 항목만 진행하라. AGENTS.md와 docs/README.md를 먼저 읽고, 최신 main의 docs/development/session-prompts.md에서 공통 절차와 S03 항목을 적용하라. 구버전이면 원격 확인 후 git fetch origin main과 git show origin/main:docs/development/session-prompts.md를 사용하라.
-feat/t12-skills-inspection (bd8d901)의 읽기 전용 범위만 검토하고 통합하라. 전역과 현재 작업 위치의 목록·세부 정보, 지원하지 않는 경우의 안내와 언어 전환을 확인하라. 설치·활성화·실행과 MCP 호출은 하지 마라.
+feat/t12-skills-inspection (bd8d901)에서 신뢰한 현재 작업 위치의 Skill 폴더를 사용자가 직접 확인하는 동작만 통합하라. 폴더 이름·시각·표시 제외 건수, 필터와 재확인 실패 시 이전 목록 제거를 검증하라. 프로필·전역 목록·문서 본문은 읽지 말고 설치·활성화·MCP 호출도 하지 마라. 전역 검색과 상세 확인은 S18의 별도 범위다.
 완료·차단 시 근거와 다음 번호를 남기고 멈춰라. 다른 번호를 시작하지 마라.
 ```
 
-### S04 · 복구 후보 실패 시 보존 · T09
+### S04 · Portable 예비 기동 실패와 후보 재사용 방지 · T17
 
 ```text
 OMP Desktop v1.0의 S04 항목만 진행하라. AGENTS.md와 docs/README.md를 먼저 읽고, 최신 main의 docs/development/session-prompts.md에서 공통 절차와 S04 항목을 적용하라. 구버전이면 원격 확인 후 git fetch origin main과 git show origin/main:docs/development/session-prompts.md를 사용하라.
-test/t09-keep-failed-candidates (0c0a45b)의 최신 차이와 인계 조건을 확인하라. 새 후보 실패 시 기존 선택과 두 사본을 보존하는 범위만 검증·통합하라. 실제 사용자 저장소나 보류 중인 Stage·복원 시험을 실행하지 마라.
+test/t09-keep-failed-candidates (0c0a45b)는 브랜치 이름과 달리 T17/R17-AC3의 Portable 런처 시험이다. scripts/package-tests/switch.test.mjs에서 예비 기동이 실패할 때마다 새 후보를 할당하고 원래 선택으로 복귀하며 앞선 실패 후보를 보존하는 범위만 통합하라. 시험 키·합성 앱 근거를 실제 설치본 인수로 세지 말고 후보 삭제·등록·배포를 하지 마라.
 완료·차단 시 근거와 다음 번호를 남기고 멈춰라. 다른 번호를 시작하지 마라.
 ```
 
@@ -191,7 +191,7 @@ AT07에서 동명 세션으로의 복귀·알림함과 OS 알림·소리, 사용
 
 ```text
 OMP Desktop v1.0의 S18 항목만 진행하라. AGENTS.md와 docs/README.md를 먼저 읽고, 최신 main의 docs/development/session-prompts.md에서 공통 절차와 S18 항목을 적용하라. 구버전이면 원격 확인 후 git fetch origin main과 git show origin/main:docs/development/session-prompts.md를 사용하라.
-AT12에서 읽기와 변경을 분리하라. 규칙 초기화와 취소, Skill 설치·편집·업데이트·활성화·제거·실행, MCP 등록·인증·연결·실패 진단 중 한 동작만 검증하라. #23 보류와 프로젝트 신뢰·실행 권한을 지키고 목록 조회나 선언 분석을 실제 연결로 세지 마라.
+AT12에서 읽기와 변경을 분리하라. 규칙 초기화와 취소, 승인된 범위의 전역·프로젝트 Skill 검색과 상세 확인, Skill 설치·편집·업데이트·활성화·제거·실행, MCP 등록·인증·연결·실패 진단 중 한 동작만 검증하라. #23 보류와 프로젝트 신뢰·실행 권한을 지키고 목록 조회나 선언 분석을 실제 연결로 세지 마라.
 완료·차단 시 근거와 다음 번호를 남기고 멈춰라. 다른 번호를 시작하지 마라.
 ```
 
