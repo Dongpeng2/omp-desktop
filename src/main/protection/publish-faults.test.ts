@@ -16,9 +16,10 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join, resolve, sep } from "node:path"
+import { basename, join, sep } from "node:path"
 import { createInterface } from "node:readline"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
+import { compileWitness } from "./ntfs-witness.fixture"
 
 let base: string
 let helper: string
@@ -50,33 +51,7 @@ const altered = ["objects", "staging", "file", "protected", "mixed"] as const
 type Inheritance = "legacy" | (typeof altered)[number]
 
 function prepareInheritance() {
-  const SystemRoot = process.env.SystemRoot as string
-  const compiler = join(SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
-  const helper = join(base, "publication-inheritance.exe")
-  const options = {
-    cwd: base,
-    env: { SystemRoot, TEMP: base, TMP: base },
-    windowsHide: true,
-    encoding: "utf8" as const,
-  }
-  const start = performance.now()
-  const compiled = spawnSync(
-    compiler,
-    [
-      "/nologo",
-      "/noconfig",
-      "/platform:x64",
-      "/codepage:65001",
-      `/out:${helper}`,
-      resolve("tests/PublicationInheritance.cs"),
-    ],
-    { ...options, timeout: 30000 },
-  )
-  const compileMs = Math.ceil(performance.now() - start)
-  if (compiled.error || compiled.status !== 0 || compileMs >= 30000) {
-    const code = compiled.stdout?.match(/\bCS\d{4}\b/)?.[0] ?? "unknown"
-    throw new Error(`게시 권한 준비 컴파일 실패 (${code}, ${compileMs}ms)`)
-  }
+  const { helper, options, start, compileMs } = compileWitness(base, "PublicationInheritance")
 
   const result = spawnSync(helper, [], { ...options, timeout: 30000 - compileMs })
   const totalMs = Math.ceil(performance.now() - start)
