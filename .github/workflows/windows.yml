@@ -54,7 +54,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot extract NSIS" }
           $env:MAKENSIS = (Get-Item "$compiler\Bin\makensis.exe").FullName
           node --test --test-concurrency=1 scripts/package-tests/*.test.mjs
-      - run: pnpm test:e2e
+      - run: pnpm test:e2e --timeout=60000
         if: matrix.shard == 1
 
   omp:

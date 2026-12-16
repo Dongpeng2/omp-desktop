@@ -27,7 +27,7 @@
 - **연동:** 같은 프로젝트·설치본·프로필의 실제 OMP 설정과 인증을 쓴다. 별도 비밀 저장소를 만들지 않는다. 세션은 이름이 아니라 프로젝트·작업 위치·세션 ID와 연결 세대로 구분한다. CLI의 기존 `/resume` 목록 가져오기는 [v1.1 후속 #42](https://github.com/Dongpeng2/omp-desktop/pull/42)이다. 공유 설정·OAuth는 v1.0이다.
 - **권한:** 개발 저장소는 공개지만 설치본·배포 채널의 공개나 외부 발행은 별개다. 로그·스크린샷·시험에 개인 경로, 실제 대화, 계정, 토큰을 넣지 않는다. 개발 도구 설치 허용은 결제·서비스 가입·새 로그인·실계정 변경·사용자 자료 폐기·공개 범위 변경·외부 배포·사설 러너 등록 승인이 아니다. 기존 OpenAI의 저비용 `gpt-6-luna`도 AT11-기존 인증의 단일 계정·모델·비용·무전환 조건이 확인된 범위에서만 허용한다. 다른 제공자나 모델로 대체하지 않는다.
 - **작업 위치:** 이 PC에서는 큰 별도 작업은 D, 짧은 격리 시험은 C SSD 사용 가능. 새 격리 경로의 소유권과 종료가 확실한 이번 시험 부산물만 정리한다. 경로 이름만 보고 지우지 않는다. 중단한 실제 프로필과 출처 불명 폴더는 보존한다.
-- **CI:** GitHub 호스팅 Windows의 Desktop 2분할과 OMP 2분할이다. OMP 두 작업은 19.6.0 하나를 나눈 것이지 19.6.1까지 확인한 것이 아니다. Desktop의 Vitest 작업자 1개·기본 20초는 Playwright의 앱 종료 30초와 별개다. [#41](https://github.com/Dongpeng2/omp-desktop/pull/41)의 조정, [#43](https://github.com/Dongpeng2/omp-desktop/pull/43)의 단계 기록, [#44](https://github.com/Dongpeng2/omp-desktop/pull/44)의 별도 복원 준비는 과거 실패의 일괄 해제 근거가 아니다.
+- **CI:** GitHub 호스팅 Windows의 Desktop 2분할과 OMP 2분할이다. OMP 두 작업은 19.6.0 하나를 나눈 것이지 19.6.1까지 확인한 것이 아니다. [Desktop 기한](../testing/test-strategy.md#명령과-실행-환경)은 Vitest 작업자 1개·기본 20초, 일반 화면 전체 기본 60초이며 앱 종료 이벤트 30초와 별개다. [#41](https://github.com/Dongpeng2/omp-desktop/pull/41)의 조정, [#43](https://github.com/Dongpeng2/omp-desktop/pull/43)의 단계 기록, [#44](https://github.com/Dongpeng2/omp-desktop/pull/44)의 별도 복원 준비는 과거 실패의 일괄 해제 근거가 아니다.
 
 ## 인계 기준과 보류표
 

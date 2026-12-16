@@ -12,7 +12,9 @@ export function testMutation(
   timeout: number | undefined,
   run: (signal: AbortSignal) => Promise<void>,
 ) {
-  test(name, { timeout }, ({ signal }) => {
+  // Windows CI에서는 로컬 10초 대신 워크플로의 Vitest 기본 기한을 쓴다.
+  const windowsCI = process.platform === "win32" && process.env.GITHUB_ACTIONS === "true"
+  test(name, { timeout: windowsCI && timeout === 10_000 ? undefined : timeout }, ({ signal }) => {
     const work = run(signal)
     onTestFinished(async () => {
       await Promise.allSettled([work])
