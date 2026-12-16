@@ -11,6 +11,7 @@ import { type CodeRequest, type CodeResult, filesApi } from "../shared/files"
 import { type NoticeDisplay, notificationApi } from "../shared/notifications"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
+import type { SettingVersion } from "../shared/runtime-api"
 import {
   type Edit,
   type Page,
@@ -33,7 +34,7 @@ import { readRecordedRoles } from "./omp/model-roles"
 import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import { type Rpc, RpcError } from "./omp/rpc"
-import { readRecordedSettings } from "./omp/settings-boolean"
+import { readRecordedSettings, readSettingRecord } from "./omp/settings-boolean"
 import { readResult } from "./omp/transcript"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
@@ -909,13 +910,23 @@ export class Sessions {
   }
 
   recordedSettings(target: Location) {
+    return this.readSettings(target, readRecordedSettings)
+  }
+
+  settingRecord(target: Location, version: SettingVersion, id: string) {
+    return this.readSettings(target, (cwd, fingerprint) =>
+      readSettingRecord(cwd, fingerprint, version, id),
+    )
+  }
+
+  private readSettings<T>(target: Location, read: (cwd: string, fingerprint: string) => T) {
     const assertAccess = this.workspaceAccess(target)
     const readPath = () => {
       assertAccess()
       return this.trees.require(target.projectId, target.workspaceId).displayPath
     }
     const cwd = readPath()
-    const records = readRecordedSettings(cwd, readProfile(cwd).fingerprint)
+    const records = read(cwd, readProfile(cwd).fingerprint)
     if (readPath() !== cwd) throw new DesktopError("stale")
     return records
   }
