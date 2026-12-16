@@ -21,7 +21,7 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
   workspace,
   launch,
   ompEnv,
-}, info) => {
+}) => {
   test.setTimeout(180000)
   const folder = join(workspace, "source")
   await mkdir(folder)
@@ -46,6 +46,7 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
   git("add", "hello.txt")
   git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
   const initial = git("rev-parse", "HEAD")
+  const indexEntry = git("ls-files", "--stage", "--", "hello.txt")
   const app = await launch("ko", { ...ompEnv, ProgramFiles })
   const page = await connect(app, folder)
   const main = page.getByRole("main")
@@ -134,7 +135,6 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
       .poll(() => readFile(join(target, file), "utf8").catch(() => undefined))
       .toBe(`${marker}\r\n`)
     await expect(rows).toContainText(file)
-    await page.screenshot({ path: info.outputPath(`${marker}-active.png`) })
     await page.keyboard.press("Control+Backquote")
     await expect(panel).toBeHidden()
   }
@@ -157,7 +157,6 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
       await expect(rows).not.toContainText(other.marker)
       await expect(stat(join(target, other.file))).rejects.toMatchObject({ code: "ENOENT" })
     }
-    await page.screenshot({ path: info.outputPath(`${marker}-restored.png`) })
     await panel.getByRole("button", { name: "탭 닫기", exact: true }).click()
     await answer(await prompt(app, "터미널을 닫을까요?"), "탭 닫기")
     await expect(tabs).toHaveCount(0)
@@ -167,7 +166,7 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     await expect(stat(join(folder, file))).rejects.toMatchObject({ code: "ENOENT" })
   }
   expect(await readFile(join(folder, "hello.txt"), "utf8")).toBe("BASE")
-  expect(git("show", ":hello.txt")).toBe("BASE")
+  expect(git("ls-files", "--stage", "--", "hello.txt")).toBe(indexEntry)
   expect(git("rev-parse", "HEAD")).toBe(initial)
   expect(git("branch", "--show-current")).toBe("main")
 })
