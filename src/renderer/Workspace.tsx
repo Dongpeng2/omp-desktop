@@ -739,7 +739,7 @@ export function Workspace({
           key={view.generation}
           active={view}
           connected={sessions.connected}
-          projects={known}
+          projects={selection.projects}
           value={shown}
           onClose={close}
           ko={ko}
