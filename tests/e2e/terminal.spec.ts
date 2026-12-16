@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process"
 import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
@@ -255,6 +256,20 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
   await answer(await prompt(app, "실행 중인 터미널을 닫을까요?"), "터미널 닫기", false)
   await expect(page.getByRole("button", { name: "신뢰 철회" })).toBeEnabled()
   await expect(tabs).toHaveCount(2)
+  // 수신 확인이나 재확인 없이 이 창에 전달되는 종료 결과만 센다.
+  const exits = await page.evaluateHandle(() => {
+    const counts = { exitsClosed: 0, exitsLost: 0, exitsPending: 0 }
+    const stop = window.desktop.terminal.onOutput((event) => {
+      if (event.type !== "exit") return
+      if (event.delivery === "pending") counts.exitsPending++
+      else if (event.delivery === "lost") counts.exitsLost++
+      else counts.exitsClosed++
+    })
+    return () => {
+      stop()
+      return counts
+    }
+  })
   const main = await app.browserWindow(page)
   await main.evaluate((w) => w.close())
   await expect.poll(() => main.evaluate((w) => w.isVisible())).toBe(false)
@@ -267,10 +282,112 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
   await answer(closing, "터미널 닫기", false)
   await expect(tabs).toHaveCount(2)
   await expect.poll(() => main.evaluate((w) => w.isVisible())).toBe(true)
-  await app.evaluate(({ app }) => app.quit())
+  const child = app.process()
+  // 두 탭 결합 이후의 도우미만 관찰한다. 별도 프로세스나 재확인을 시작하지 않는다.
+  const replies = await app.evaluateHandle(({ app }) => {
+    const counts = { observers: 0, empty: 0, held: 0, incomplete: 0, reasons: [] as number[] }
+    const channel = process.getBuiltinModule("node:diagnostics_channel").channel("child_process")
+    function observe(value: unknown) {
+      const { process: child } = value as { process: ChildProcess }
+      child.once("spawn", () => {
+        if (!child.spawnfile.endsWith("\\terminal-job.exe")) return
+        counts.observers++
+        let reply = ""
+        let invalid = false
+        let reason = ""
+        child.stderr?.on("data", (part: Buffer) => {
+          if (reason.length + part.length > 3) invalid = true
+          else reason += part.toString("latin1")
+        })
+        child.stdout?.on("data", (part) => {
+          if (invalid) return
+          const prefix = reply + part
+          if ("EMPTY\n".startsWith(prefix) || "HELD\n".startsWith(prefix)) reply = prefix
+          else invalid = true
+        })
+        child.once("close", (code) => {
+          if (reason && !/^([13567]|[24][12][1-5])$/.test(reason)) invalid = true
+          if (!invalid && code === 0 && !reason && reply === "EMPTY\n") counts.empty++
+          else if (!invalid && code === 0 && reply === "HELD\n") {
+            counts.held++
+            counts.reasons.push(Number(reason))
+          } else counts.incomplete++
+        })
+      })
+    }
+    channel.subscribe(observe)
+    app.quit()
+    return () => {
+      channel.unsubscribe(observe)
+      return counts
+    }
+  })
   const exit = app.waitForEvent("close")
   await answer(await prompt(app, "실행 중인 터미널을 닫을까요?"), "터미널 닫기")
-  await exit
+  try {
+    await exit
+  } catch (error) {
+    try {
+      const state = {
+        windows: app.windows().length,
+        exitCodePresent: Number(child.exitCode !== null),
+        signalPresent: Number(child.signalCode !== null),
+        pageClosed: Number(page.isClosed()),
+        tabs: -1,
+        warning: -1,
+        exitsClosed: -1,
+        exitsLost: -1,
+        exitsPending: -1,
+        observers: -1,
+        empty: -1,
+        held: -1,
+        incomplete: -1,
+      }
+      if (!state.pageClosed) {
+        const visible = page.locator(
+          ".term-tabs [role=tab]:visible, .persistence-warning[role=alert]:visible",
+        )
+        const probe = visible.evaluateAll((items) => {
+          // -1: 확인 불가, 0: 경고 없음, 1–3: system, save, busy
+          const messages = [
+            "저장하지 않은 작업이 있어 Windows 종료를 보류했습니다. 작업을 확인한 뒤 트레이에서 종료하세요.",
+            "창 위치를 저장하지 못했습니다. 설정 원본은 유지됩니다. 저장하지 않고 종료하려면 트레이에서 다시 종료하세요.",
+            "작업 정리를 마치지 못했습니다. 입력과 실행 중인 작업을 확인한 뒤 다시 종료하세요.",
+          ]
+          let tabs = 0
+          let warning = 0
+          for (const item of items) {
+            if (item.matches("[role=tab]")) {
+              tabs++
+              continue
+            }
+            const index = messages.indexOf(item.textContent ?? "")
+            if (index >= 0) warning = index + 1
+            else if (!warning) warning = -1
+          }
+          return { tabs, warning }
+        })
+        const timeout = Promise.withResolvers<null>()
+        const timer = setTimeout(timeout.resolve, 250, null)
+        const observations = [
+          probe,
+          exits.evaluate((take) => take()),
+          replies.evaluate((take) => take()),
+        ].map((read) =>
+          read.then(
+            (result) => Object.assign(state, result),
+            () => undefined,
+          ),
+        )
+        await Promise.race([Promise.all(observations), timeout.promise])
+        clearTimeout(timer)
+      }
+      console.error("R14-AC2", state)
+    } catch {
+      // 관측이나 출력 실패로 원래 종료 오류를 가리지 않는다.
+    }
+    throw error
+  }
 })
 
 test("R08-AC4·5 / R14 강제 종료는 셸 자식까지 회수하고 원래 탭과 권한을 복원하지 않는다", async ({

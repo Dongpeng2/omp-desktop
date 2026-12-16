@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createRef, Profiler } from "react"
 import { afterEach, expect, test, vi } from "vitest"
 import type { ChatState, ChatUpdate, Draft, Options, Send } from "../shared/chat"
+import type { CodeSelection } from "../shared/files"
 import type { Snapshot } from "../shared/session"
 import { SessionView } from "./SessionView"
 
@@ -115,6 +116,100 @@ test("R07-AC1 다른 제공자의 같은 이름 모델과 만료된 호출을 �
   emit({ type: "state", chat: { ...idle, phase: "unknown", seq: 2, warning: "disconnected" } })
   expect(onMeter).toHaveBeenLastCalledWith({ generation: link.generation, value: null })
   expect(live).toHaveBeenCalledTimes(2)
+})
+test("R08-AC2 의견 취소와 불명 응답 확인 모두 자동 전송하지 않고 현재 입력에 정확히 한 번만 붙인다", async () => {
+  const { props, send, draft } = setup()
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false
+    },
+  })
+  const choose = createRef<(code: CodeSelection) => void>()
+  const quote: CodeSelection = {
+    source: { kind: "editor", handle: crypto.randomUUID(), path: "src/theme.ts", revision: 5 },
+    range: {
+      start: 2,
+      end: 8,
+      expected: "선택\n두 줄",
+      startLine: 2,
+      startColumn: 1,
+      endLine: 3,
+      endColumn: 4,
+    },
+  }
+  const input = "지켜야 할 글"
+  const added = `${input}\n\nsrc/theme.ts:2:1–3:4\n\`\`\`\n선택\r\n두 줄\n\`\`\`\n줄을 맞춰 주세요.`
+  const selection = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, error: { code: "cancelled" } })
+    .mockRejectedValueOnce(new Error("disconnected"))
+    .mockResolvedValueOnce({ ok: false, error: { code: "conflict" } })
+    .mockResolvedValueOnce(
+      ok({
+        status: "appended",
+        attachmentId: crypto.randomUUID(),
+        draft: { revision: 3, body: added },
+      }),
+    )
+  vi.stubGlobal("desktop", { ...window.desktop, files: { selection } })
+  try {
+    render(
+      <SessionView
+        {...props}
+        active={{ ...active, draft: { revision: 2, body: input } }}
+        comment={choose}
+      />,
+    )
+    await screen.findByRole("combobox", { name: "모델" })
+    const message = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" })
+    act(() => choose.current?.(quote))
+    const review = () => screen.getByRole("button", { name: "초안 검토" })
+    const note = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "수정 요청" })
+    expect(screen.getByText("src/theme.ts:2:1–3:4")).toBeTruthy()
+    fireEvent.change(note, { target: { value: "줄을 맞춰 주세요." } })
+    fireEvent.compositionStart(note)
+    fireEvent.click(review())
+    expect(selection).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(note)
+    fireEvent.click(review())
+    await screen.findByText(/추가하지 않았습니다/)
+    expect(note.value).toBe("줄을 맞춰 주세요.")
+    expect(message.value).toBe(input)
+    fireEvent.click(review())
+    const check = await screen.findByRole("button", { name: "저장 상태 확인" })
+    const pending = screen.getByRole<HTMLDialogElement>("dialog", { name: "코드에 의견 달기" })
+    fireEvent(pending, new Event("cancel", { cancelable: true }))
+    expect(pending.open).toBe(true)
+    expect(message.readOnly).toBe(true)
+    expect(note.readOnly).toBe(true)
+    fireEvent.click(check)
+    await screen.findByText(/저장된 초안과 일치하지 않습니다/)
+    expect(note.readOnly).toBe(true)
+    expect(note.value).toBe("줄을 맞춰 주세요.")
+    expect(message.value).toBe(input)
+    expect(message.readOnly).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "저장 상태 확인" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(message.value).toBe(added.replace("\r\n", "\n"))
+    expect(await props.flush.current?.()).toEqual({ revision: 3, body: added })
+    expect(selection.mock.calls.map(([request]) => request.action)).toEqual([
+      "append",
+      "append",
+      "check",
+      "check",
+    ])
+    expect(selection.mock.calls[2]?.[0].operation).toBe(selection.mock.calls[1]?.[0].operation)
+    expect(selection.mock.calls[3]?.[0]).toEqual(selection.mock.calls[2]?.[0])
+    expect(send).not.toHaveBeenCalled()
+    expect(draft).not.toHaveBeenCalled()
+  } finally {
+    cleanup()
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal")
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "close")
+  }
 })
 test("R04-AC1 한글 입력을 접수할 때까지 기다렸다가 새 편집만 저장한 뒤 전환한다", async () => {
   const { props, send, draft } = setup()
@@ -346,6 +441,37 @@ test("R03-AC8 실행 중 이력을 보존하고 중단 뒤 원본 첫 페이지�
   expect(screen.getAllByText("본문")).toHaveLength(2)
   expect(screen.getAllByText("실제 일부")).toHaveLength(1)
   expect(screen.getByText("다음 답변")).toBeTruthy()
+})
+
+test("R03-AC8 새 이력까지 만료되면 마지막 대화와 초안을 유지하고 사용자가 다시 읽을 수 있다", async () => {
+  const { props, view, history, send } = setup()
+  const page = (text: string, nextCursor?: string) => ({
+    messages: [{ role: "user" as const, text }],
+    totalMessages: nextCursor ? 2 : 1,
+    nextCursor,
+  })
+  const stale = { ok: false, error: { code: "stale" } }
+  view.mockResolvedValueOnce(ok({ chat: { ...idle, phase: "completed", seq: 2, runId }, options }))
+  history
+    .mockResolvedValueOnce(ok(page("처음 읽던 기록", "first")))
+    .mockResolvedValueOnce(stale)
+    .mockResolvedValueOnce(ok(page("두 번째 기록", "second")))
+    .mockResolvedValueOnce(stale)
+    .mockResolvedValueOnce(ok(page("새로 확인한 기록")))
+  const draft = { body: "다음 질문", revision: 2 }
+  render(<SessionView {...props} active={{ ...active, draft, history: page("표시 중인 대화") }} />)
+  const retry = await screen.findByRole("button", { name: "작업 후 이력 다시 읽기" })
+  await screen.findByText("표시 중인 대화")
+  expect(screen.queryByText(/처음 읽던 기록|두 번째 기록|새로 확인한 기록/)).toBeNull()
+  expect(screen.getByRole("button", { name: "전송" })).toHaveProperty("disabled", false)
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  expect(input).toHaveProperty("value", draft.body)
+  fireEvent.click(retry)
+  await screen.findByText("새로 확인한 기록")
+  expect(screen.queryByText("표시 중인 대화")).toBeNull()
+  expect(history).toHaveBeenLastCalledWith(link)
+  expect(input).toHaveProperty("value", draft.body)
+  expect(send).not.toHaveBeenCalled()
 })
 
 test("R04-AC6 전송 응답이 끊기면 원문을 남기고 상태 확인 전 재전송을 차단한다", async () => {

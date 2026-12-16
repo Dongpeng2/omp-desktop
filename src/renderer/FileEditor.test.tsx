@@ -42,7 +42,7 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close")
 })
 
-async function open() {
+async function open(onComment?: (selection: import("../shared/files").CodeSelection) => void) {
   const files = {
     read: vi.fn().mockResolvedValue(ok(opened)),
     draft: vi.fn(),
@@ -54,7 +54,7 @@ async function open() {
   const onClose = vi.fn()
   render(
     <StrictMode>
-      <FileEditor ko target={target} entry={entry} onClose={onClose} />
+      <FileEditor ko target={target} entry={entry} onClose={onClose} onComment={onComment} />
     </StrictMode>,
   )
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "파일 내용" })
@@ -67,6 +67,54 @@ function cancel() {
   expect(event.defaultPrevented).toBe(true)
 }
 
+test("R08-AC2 원문에서 선택한 범위와 현재 편집본만 넘기고 조합·미리 보기에서는 막는다", async () => {
+  const onComment = vi.fn()
+  const { files, input } = await open(onComment)
+  const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "선택에 의견 달기" })
+  input.focus()
+  input.setSelectionRange(6, 10, "backward")
+  fireEvent.select(input)
+  fireEvent.click(button())
+  expect(onComment).toHaveBeenCalledExactlyOnceWith({
+    source: { kind: "editor", path: entry.path, revision: 10, handle: opened.handle },
+    range: {
+      start: 6,
+      end: 10,
+      expected: "기 한글",
+      startLine: 2,
+      startColumn: 2,
+      endLine: 2,
+      endColumn: 6,
+    },
+  })
+  expect(files.draft).not.toHaveBeenCalled()
+  expect(files.save).not.toHaveBeenCalled()
+  fireEvent.compositionStart(input)
+  expect(button().disabled).toBe(true)
+  fireEvent.compositionEnd(input)
+  const storing = Promise.withResolvers<unknown>()
+  files.draft.mockReturnValueOnce(storing.promise)
+  fireEvent.change(input, { target: { value: "새 줄\n다음" } })
+  input.setSelectionRange(4, 6)
+  fireEvent.select(input)
+  expect(button().disabled).toBe(true)
+  await act(async () => storing.resolve(ok(11)))
+  fireEvent.click(button())
+  expect(onComment).toHaveBeenLastCalledWith({
+    source: { kind: "editor", path: entry.path, revision: 11, handle: opened.handle },
+    range: {
+      start: 4,
+      end: 6,
+      expected: "다음",
+      startLine: 2,
+      startColumn: 1,
+      endLine: 2,
+      endColumn: 3,
+    },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "미리 보기" }))
+  expect(screen.queryByRole("button", { name: "선택에 의견 달기" })).toBeNull()
+})
 test("R08-AC1 검색 일치만 선택하고 조합·암호화 실패 때 닫지 않으며 최신 revision을 반납한 뒤에만 닫는다", async () => {
   const { files, input, onClose } = await open()
   expect(files.read).toHaveBeenCalledTimes(1)

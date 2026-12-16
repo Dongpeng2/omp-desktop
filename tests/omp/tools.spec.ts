@@ -485,8 +485,19 @@ test("R08-AC3 · R05-AC2 구현 도구가 닫힌 편집본을 덮지 않고 폐�
   await answer(await prompt(app), "변경 후 연결")
   await expect(permissions).toHaveValue("write")
   await button(page, "Local 세션 시작").click()
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
   const tools = page.getByRole("combobox", { name: "도구 모드" })
-  await tools.selectOption("implement")
+  // 기존 선택 동작의 30초를 공유한다. Playwright에서 timeout 0은 무제한이다.
+  const deadline = performance.now() + 30_000
+  function remaining() {
+    const timeout = Math.floor(deadline - performance.now())
+    if (timeout <= 0) throw new Error("Local 세션 시작 후 도구 모드 선택 기한 초과")
+    return { timeout }
+  }
+  await expect(input, "Local 세션 대화 입력창 표시").toBeVisible(remaining())
+  await expect(tools, "도구 모드 표시").toBeVisible(remaining())
+  await expect(tools, "도구 모드 활성화").toBeEnabled(remaining())
+  await tools.selectOption("implement", remaining())
   await answer(await prompt(app), "구현 도구 켜기")
   await expect(tools).toHaveValue("implement")
   const files = page.getByRole("tab", { name: "파일", exact: true })
@@ -500,7 +511,6 @@ test("R08-AC3 · R05-AC2 구현 도구가 닫힌 편집본을 덮지 않고 폐�
   await editor.getByRole("button", { name: "닫기", exact: true }).click()
   const recover = button(page, "편집본 복구: " + path)
   await expect(recover).toBeVisible()
-  const input = page.getByRole("textbox", { name: "메시지", exact: true })
   async function change(start: number) {
     await input.fill("작업 파일의 내용을 바꿔 주세요")
     await input.press("Enter")

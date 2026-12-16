@@ -3,6 +3,7 @@ import { memo, type ReactNode, useId, useState } from "react"
 import type { ChatState, Delivery, ModelChoice, Options } from "../shared/chat"
 import type { ApprovalMode } from "../shared/runtime"
 import type { ToolState } from "../shared/tools"
+import type { RenderPalette } from "./Palette"
 import { PermissionOptions } from "./ProjectControls"
 import "./composer.css"
 
@@ -21,6 +22,7 @@ type Props = {
   onPermission: (mode: ApprovalMode) => void
   onTools?: (mode: ToolState["mode"] | null) => void
   activity?: ReactNode
+  palette?: RenderPalette
   onSend: (kind: Delivery) => void
   onStop: () => void
   onRemove: (id: string) => void
@@ -110,6 +112,7 @@ export function Composer({
   onPermission,
   onTools,
   activity,
+  palette,
   chat,
   onStop,
   onRetry,
@@ -159,9 +162,14 @@ export function Composer({
     !options.levels.includes(options.thinking ?? "")
   const ready =
     !blocked && (!active || running) && options?.confirmed && current >= 0 && !needsLevel
+  const confirmModel =
+    options && !options.confirmed && current >= 0 && !needsLevel
+      ? () => onChoose(options.model, options.thinking)
+      : undefined
   const canSend = ready && !composing && /\S/.test(body)
   return (
     <div className="composer">
+      {palette?.(!locked && options ? { options, choose: onChoose, confirmModel } : undefined)}
       <div className="composer-extras">
         {activity}
         {review && (
@@ -187,13 +195,8 @@ export function Composer({
               : ko
                 ? "전송할 모델을 확인하세요."
                 : "Confirm the model before sending."}
-            {current >= 0 && !needsLevel && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={locked}
-                onClick={() => onChoose(options.model, options.thinking)}
-              >
+            {confirmModel && (
+              <button type="button" className="secondary" disabled={locked} onClick={confirmModel}>
                 {ko ? "이 모델 사용" : "Use this model"}
               </button>
             )}
@@ -450,8 +453,8 @@ export function Composer({
         {running && (
           <span>
             {ko
-              ? "추가 지시는 현재 작업에, 후속 요청은 작업 뒤에 전달합니다. 종료와 겹치면 즉시 다음 턴으로 전송됩니다."
-              : "Steer the current task or queue a follow-up. If the turn ends now, either may start the next turn immediately."}
+              ? "OMP는 충돌 시 현재 작업의 추가 지시를 우선하라고 모델에 알립니다. 후속 요청은 작업 뒤에 보냅니다. 종료와 겹치면 둘 중 어느 요청이든 즉시 시작될 수 있습니다."
+              : "OMP tells the model to prioritize steering over conflicting instructions. Follow-ups wait until the task ends. If it ends now, either may start immediately."}
           </span>
         )}
       </div>

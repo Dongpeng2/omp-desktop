@@ -3,9 +3,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { type ComponentProps, useState } from "react"
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { ChatState, Options } from "../shared/chat"
+import { defaults } from "../shared/settings"
 import { Composer } from "./Composer"
+import { Palette, type RenderPalette } from "./Palette"
+import { Workspace } from "./Workspace"
 
 afterEach(cleanup)
 
@@ -237,6 +240,35 @@ test("R04-AC6 미확인 입력은 이력과 대조하고 빈 초안에만 가져
   expect(p.onSend).toHaveBeenCalledWith("prompt")
 })
 
+test.each([
+  {
+    ko: true,
+    steer: "추가 지시",
+    follow: "후속 요청",
+    priority: /OMP.*충돌.*추가 지시.*우선.*모델/,
+  },
+  {
+    ko: false,
+    steer: "Steer",
+    follow: "Follow-up",
+    priority: /OMP.*model.*prioritize steering.*conflicting instructions/,
+  },
+])(
+  "R04-AC7 등록 전에만 입력과 두 전송 방식에 우선순위를 알린다: $steer",
+  ({ ko, steer, follow, priority }) => {
+    const p = { ...props(), ko, body: "next" }
+    const view = render(<Composer {...p} />)
+    expect(screen.queryByText(priority)).toBeNull()
+    view.rerender(<Composer {...p} chat={running} />)
+    expect(screen.getByRole("textbox", { description: priority })).toHaveProperty("value", p.body)
+    for (const name of [steer, follow])
+      expect(screen.getByRole("button", { name, description: priority })).toHaveProperty(
+        "disabled",
+        false,
+      )
+  },
+)
+
 test("R04-AC7 실행 중 Enter는 후속 요청이며 지시와 등록순을 구별하고 대기 중인 한 건만 제거한다", async () => {
   const user = userEvent.setup()
   const p = { ...props(), body: "새 내용" }
@@ -270,4 +302,193 @@ test("R04-AC7 실행 중 Enter는 후속 요청이며 지시와 등록순을 구
   await user.click(screen.getByRole("button", { name: "중단" }))
   expect(p.onStop).toHaveBeenCalledOnce()
   expect(p.onSend).toHaveBeenCalledTimes(3)
+})
+
+function setupPalette() {
+  const dialog = HTMLDialogElement.prototype
+  const original = Object.getOwnPropertyDescriptors(dialog)
+  const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView")
+  Object.assign(dialog, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false
+    },
+  })
+  HTMLElement.prototype.scrollIntoView = vi.fn()
+  onTestFinished(() => {
+    cleanup()
+    for (const key of ["showModal", "close"]) {
+      const prior = original[key as keyof typeof original]
+      if (prior) Object.defineProperty(dialog, key, prior)
+      else Reflect.deleteProperty(dialog, key)
+    }
+    if (scroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", scroll)
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView")
+  })
+}
+
+test.each(["loading", "failed"] as const)(
+  "R01-AC5 세션 %s 중 앞선 패널 명령은 실행하고 대체 프로젝트는 선택하지 않는다",
+  async (sessionStatus) => {
+    setupPalette()
+    const panel = vi.fn()
+    const project = vi.fn()
+    render(
+      <Palette
+        ko
+        commands={[
+          { title: "오른쪽 패널", run: panel, fixed: true },
+          { title: "나래", run: project },
+        ]}
+        sessionStatus={sessionStatus}
+        onClose={vi.fn()}
+      />,
+    )
+    const user = userEvent.setup()
+    const search = screen.getByRole("searchbox")
+    await user.type(search, "나래{Enter}")
+    expect(project).not.toHaveBeenCalled()
+    await user.clear(search)
+    await user.type(search, "오른쪽 패널{Enter}")
+    expect(panel).toHaveBeenCalledOnce()
+  },
+)
+
+test.each([
+  ["Sky A", "a"],
+  ["모델 변경 g", "g"],
+  ["CHANGE MODEL g", "g"],
+] as const)("R01-AC5 %s의 한 글자 조건도 모델 선택에 반영한다", async (query, id) => {
+  setupPalette()
+  const choose = vi.fn()
+  const models = ["b", "a", "g"].map((id) => ({
+    id,
+    name: "Sky " + id.toUpperCase(),
+    provider: "vllm",
+    reasoning: false,
+  }))
+  render(
+    <Palette
+      ko
+      commands={[]}
+      picker={{ options: { ...options, models }, choose }}
+      onClose={vi.fn()}
+    />,
+  )
+  await userEvent.type(screen.getByRole("searchbox"), query + "{Enter}")
+  expect(choose).toHaveBeenCalledExactlyOnceWith({ provider: "vllm", id })
+})
+test("R01-AC5 OMP 확인 중 프로젝트를 대신 열지 않고 확인이 끝나면 첫 대화를 연다", async () => {
+  setupPalette()
+  const inspect = Promise.withResolvers<unknown>()
+  const projectId = crypto.randomUUID()
+  const workspaceId = crypto.randomUUID()
+  const key = { projectId, workspaceId, sessionId: crypto.randomUUID() }
+  const project = { projectId, workspaceId, name: "나래", displayPath: "D:/나래", trusted: true }
+  const task = { ...key, kind: "local", folder: "active", state: "idle", title: "배치" }
+  const cancelled = { ok: false, error: { code: "cancelled" } }
+  const select = vi.fn().mockResolvedValue(cancelled)
+  const open = vi.fn().mockResolvedValue(cancelled)
+  vi.stubGlobal("desktop", {
+    project: {
+      list: async () => ({ ok: true, data: { projects: [project], storageReadOnly: false } }),
+      select,
+    },
+    session: { list: async () => ({ ok: true, data: [task] }), onDisconnect: vi.fn(), open },
+    runtime: { inspect: () => inspect.promise },
+    app: { onQuitBlocked: vi.fn() },
+    chat: { onFlush: vi.fn(), onUpdate: vi.fn() },
+    notifications: {
+      list: async () => ({ ok: true, data: { items: [], unread: 0 } }),
+      onOpen: vi.fn(),
+      onChanged: () => vi.fn(),
+    },
+    desktopUpdate: { state: async () => cancelled, onChanged: vi.fn() },
+  })
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
+  render(
+    <Workspace ko settings={defaults} readOnly={false} onChange={vi.fn()} onTransfer={vi.fn()} />,
+  )
+  const user = userEvent.setup()
+  await screen.findByText("배치")
+  await user.click(screen.getByRole("button", { name: "검색" }))
+  await user.type(screen.getByRole("searchbox", { name: "명령 검색" }), "나래{Enter}")
+  expect(select).not.toHaveBeenCalled()
+  expect(screen.getByText("세션 확인 중…")).not.toBeNull()
+  inspect.resolve({ ok: true, data: { state: "ready", candidates: [] } })
+  await screen.findByRole("button", { name: /배치 · 나래/ })
+  await user.keyboard("{Enter}")
+  expect(open).toHaveBeenCalledExactlyOnceWith(key)
+  expect(select).not.toHaveBeenCalled()
+})
+test("R01-AC5 같은 이름의 모델은 제공자로 구별하고 실행·연결 변경 뒤에는 다른 명령을 고르지 않는다", async () => {
+  setupPalette()
+  const p = props()
+  const named = {
+    ...p.options,
+    models: [
+      { provider: "one", id: "alias", name: "Night sky", reasoning: false },
+      { provider: "two", id: "alias", name: "Night sky", reasoning: false },
+    ],
+  }
+  const close = vi.fn()
+  const palette: RenderPalette = (picker) => (
+    <Palette ko picker={picker} commands={[]} onClose={close} />
+  )
+  const renderRow = (props: Partial<ComponentProps<typeof Composer>>) => (
+    <Composer {...p} palette={palette} options={named} {...props} />
+  )
+  const view = render(renderRow({}))
+  const search = screen.getByRole("searchbox")
+  const user = userEvent.setup()
+  await user.type(search, "Night sky")
+  expect(screen.getByRole("button", { name: /one\/alias/ })).not.toBeNull()
+  await user.keyboard("{ArrowDown}{Enter}")
+  expect(p.onChoose).toHaveBeenCalledExactlyOnceWith({ provider: "two", id: "alias" })
+  const other = {
+    ...named,
+    models: named.models.map((m) => (m.provider === "two" ? { ...m, provider: "three" } : m)),
+  }
+  view.rerender(renderRow({ options: other }))
+  await user.keyboard("{Enter}")
+  expect(p.onChoose).toHaveBeenCalledTimes(1)
+  for (const restricted of [
+    { connected: false },
+    { pending: true },
+    { locked: true },
+    { chat: { ...chat, phase: "running" as const } },
+    { chat: { ...chat, phase: "unknown" as const } },
+  ]) {
+    view.rerender(renderRow(restricted))
+    expect(screen.queryByRole("button", { name: /\/alias/ })).toBeNull()
+  }
+  const many = Array.from({ length: 34 }, (_, i) => ({
+    provider: "next",
+    id: "alias-" + i,
+    name: "Night sky",
+    reasoning: false,
+  }))
+  view.rerender(renderRow({ options: { ...named, models: many } }))
+  expect(screen.queryByRole("button", { name: /next\/alias-33/ })).toBeNull()
+  await user.click(screen.getByRole("button", { name: "모델 더 보기" }))
+  await user.click(screen.getByRole("button", { name: /next\/alias-33/ }))
+  expect(p.onChoose).toHaveBeenLastCalledWith({ provider: "next", id: "alias-33" })
+  view.rerender(renderRow({ options: { ...options, confirmed: false } }))
+  await user.clear(search)
+  await user.type(search, "gamma{Enter}")
+  expect(p.onChoose).toHaveBeenLastCalledWith(options.model, "low")
+  await user.clear(search)
+  await user.type(search, "Change model Gamma")
+  expect(screen.getByRole("button", { name: /vllm\/gamma/ })).not.toBeNull()
+  const choices = p.onChoose.mock.calls.length
+  for (const value of [options, { ...options, confirmed: false, thinking: undefined }]) {
+    view.rerender(renderRow({ options: value }))
+    await user.keyboard("{Enter}")
+    expect(p.onChoose).toHaveBeenCalledTimes(choices)
+  }
+  expect(p.onSend).not.toHaveBeenCalled()
 })

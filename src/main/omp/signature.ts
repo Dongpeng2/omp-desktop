@@ -8,7 +8,10 @@ const check = String.raw`
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1"
 $s = Get-AuthenticodeSignature -LiteralPath $env:DESKTOP_EXE
-if ($s.Status -ne 'Valid' -or $s.SignatureType -ne 'Authenticode' -or
+# 일반 실행 오류와 서명 조회 결과를 구별한다. 모두 승인하지 않는다.
+if ($s.Status -eq 'NotSigned') { exit 23 }
+if ($s.Status -ne 'Valid') { exit 24 }
+if ($s.SignatureType -ne 'Authenticode' -or
     $s.SignerCertificate.GetNameInfo(0, $false) -cne 'Stencil Labs, Inc.' -or
     $s.SignerCertificate.Subject -cnotmatch '(?:^|, )O="Stencil Labs, Inc\."(?:, |$)') { exit 1 }
 $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:DESKTOP_EXE)

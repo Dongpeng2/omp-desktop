@@ -1,12 +1,13 @@
-import { randomUUID } from "node:crypto"
+import { hash, randomUUID } from "node:crypto"
 import { lstatSync } from "node:fs"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
-import { app, type BrowserWindow } from "electron"
+import { app, type BrowserWindow, type WebFrameMain } from "electron"
 import { recordedRolesApi } from "../shared/catalog"
 import { changesApi, type GitLink } from "../shared/changes"
 import { chatApi, type Receipt, type SessionKey } from "../shared/chat"
-import { filesApi } from "../shared/files"
+import { appendComment, codeLocation } from "../shared/code-comment"
+import { type CodeRequest, type CodeResult, filesApi } from "../shared/files"
 import { type NoticeDisplay, notificationApi } from "../shared/notifications"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import type { ApprovalMode } from "../shared/runtime"
@@ -26,6 +27,7 @@ import { Files } from "./files/controller"
 import { Review, source } from "./git/review"
 import { type bindWindow, DesktopError } from "./ipc"
 import { NotificationStore } from "./notifications/store"
+import { checkInput } from "./omp/chat-options"
 import { readDefinitions } from "./omp/definition-summary"
 import { history } from "./omp/history"
 import { readRecordedRoles } from "./omp/model-roles"
@@ -36,14 +38,20 @@ import { readRecordedSettings, readSettingRecord } from "./omp/settings-boolean"
 import { readResult } from "./omp/transcript"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
-import { Objects } from "./protection/objects"
-import type { Context, OwnerContext, WorkspaceContext } from "./protection/records"
+import { Objects, separate } from "./protection/objects"
+import {
+  assertScope,
+  type Context,
+  type OwnerContext,
+  type WorkspaceContext,
+} from "./protection/records"
 import { Recovery } from "./protection/recovery"
 import { Requests } from "./requests"
 import { checkRestricted, type Runtime } from "./runtime"
 import { SessionIndex } from "./session-index"
 import { ToolChannel } from "./tools/channel"
 import { fileReview, planReview } from "./tools/consent"
+import { shareable } from "./tools/disclosure"
 import { Registry, type ToolMode } from "./tools/registry"
 import type { ChatClient } from "./tools/session"
 import { idle } from "./updates/startup"
@@ -70,6 +78,16 @@ type Connection = Awaited<ReturnType<Runtime["startSession"]>> & {
   original: Awaited<ReturnType<SessionSource["open"]>>
 }
 type Active = Connection & SessionKey & { cursor?: string; control: Chat; page: Page }
+type CodeAttempt = {
+  owner: Active
+  frame: WebFrameMain
+  access: () => void
+  operation: string
+  revision: number
+  digest: string
+  attachmentId?: string
+  cancelled?: true
+}
 
 function sessionName(title: string, ko: boolean) {
   return title || (ko ? "새 세션" : "New session")
@@ -79,6 +97,8 @@ export class Sessions {
   private readonly index: SessionIndex
   private readonly trees: Worktrees
   private current?: Active
+  private attempt?: CodeAttempt
+  private changes = new Review()
   private readonly recovery: Recovery
   readonly files: Files
   private objects?: Objects
@@ -125,14 +145,20 @@ export class Sessions {
     }
   }
 
-  deselect() {
+  private resetSelections() {
+    this.attempt = undefined
+    this.changes = new Review()
     this.files.reset()
+  }
+
+  deselect() {
+    this.resetSelections()
     this.recovery.clear()
     this.current = undefined
     this.editor = undefined
   }
 
-  private require(s: SessionKey) {
+  private requireOwner(s: SessionKey) {
     const link = this.openSessions.get(s.sessionId)
     if (
       !link ||
@@ -143,6 +169,11 @@ export class Sessions {
       throw new DesktopError("stale")
     this.trees.require(s.projectId, s.workspaceId)
     this.saved(s)
+    return link
+  }
+  private require(s: SessionKey) {
+    const link = this.requireOwner(s)
+    if (link.rpc.disconnected) throw new DesktopError("stale")
     return link
   }
   private async submit<T>(input: SessionKey, start: (owner: Chat) => Promise<T>, queued = false) {
@@ -291,7 +322,8 @@ export class Sessions {
       },
       context: () => ({
         ...this.protection(key, () => {
-          const active = this.require(key)
+          // 끊긴 실행도 같은 소유자일 때만 체크포인트를 정산한다.
+          const active = this.requireOwner(key)
           if (active.rpc !== link.rpc || this.projects.require(key.projectId).mode !== link.mode)
             throw new DesktopError("stale")
         }),
@@ -478,6 +510,13 @@ export class Sessions {
       mutationHelper,
       userData,
     )
+    const reset = () => this.resetSelections()
+    win.on("close", () => {
+      if (this.attempt && !this.attempt.attachmentId) this.attempt.cancelled = true
+    })
+    win.webContents.on("did-start-navigation", reset)
+    win.webContents.on("render-process-gone", reset)
+    win.webContents.once("destroyed", reset)
   }
 
   // Opening chat options and paging a just-finished turn may still be in flight
@@ -621,6 +660,152 @@ export class Sessions {
     if ("sessionId" in link) return this.checkpoint(link, run)
     if (this.current) throw new DesktopError("stale")
     return this.workspaceReview(link, randomUUID(), run)
+  }
+
+  private gitSource(ctx: OwnerContext) {
+    return source(ctx, () => this.projects.require(ctx.projectId).revision)
+  }
+
+  private async selection(request: CodeRequest): Promise<CodeResult> {
+    const { link, revision, operation } = request
+    const owner = this.require(link)
+    const access = this.workspaceAccess(link)
+    const contents = this.win.webContents
+    const frame = contents.mainFrame
+    const url = frame.url
+    let writing = false
+    return this.checkpoint<CodeResult>(link, async (ctx) => {
+      const pending = this.db.prepare(`SELECT 1 FROM requests WHERE sessionId=?
+        UNION ALL SELECT 1 FROM runs WHERE sessionId=? AND endedAt IS NULL`)
+      const current = () => {
+        owner.control.usageOptions()
+        access()
+        assertScope(ctx)
+        separate(ctx.root, ctx.objects.directory)
+        if (
+          this.current !== owner ||
+          this.require(link) !== owner ||
+          owner.workspace.displayPath !== ctx.root.displayPath ||
+          contents.isDestroyed() ||
+          contents !== this.win.webContents ||
+          contents.mainFrame !== frame ||
+          frame.url !== url
+        )
+          throw new DesktopError("stale")
+        if (
+          this.pendingFlush ||
+          this.waiting ||
+          this.sending.has(link.workspaceId) ||
+          owner.control.busy ||
+          pending.get(link.sessionId, link.sessionId)
+        )
+          throw new DesktopError("busy")
+        return this.index.draft(link)
+      }
+      const prior = current()
+      const last = this.attempt
+      if (request.action === "check") {
+        if (
+          last?.operation !== operation ||
+          last.owner !== owner ||
+          last.frame !== frame ||
+          last.revision !== revision
+        )
+          throw new DesktopError("stale")
+        last.access()
+        const { attachmentId } = last
+        if (
+          prior.revision !== revision + (attachmentId ? 1 : 0) ||
+          hash("sha256", prior.body) !== last.digest
+        )
+          throw new DesktopError("conflict")
+        return attachmentId
+          ? { status: "appended", attachmentId, draft: prior }
+          : { status: "unchanged" }
+      }
+      if (last?.operation === operation || prior.revision !== revision)
+        throw new DesktopError("stale")
+      const attempt: CodeAttempt = {
+        owner,
+        frame,
+        access,
+        operation,
+        revision,
+        digest: hash("sha256", prior.body),
+      }
+      this.attempt = attempt
+      const { source, range, comment } = request
+      const prove = () =>
+        source.kind === "editor"
+          ? this.files.selection({ ...link, ...source }, range)
+          : this.changes.selection(this.gitSource(ctx), { ...source, link, range })
+      const original = await prove()
+      const unchanged = (code: typeof original) => {
+        if (attempt.cancelled) throw new DesktopError("cancelled")
+        if (
+          code.path !== source.path ||
+          code.startLine !== range.startLine ||
+          code.startColumn !== range.startColumn ||
+          code.endLine !== range.endLine ||
+          code.endColumn !== range.endColumn
+        )
+          throw new DesktopError("stale")
+        const draft = current()
+        if (
+          this.attempt !== attempt ||
+          draft.revision !== revision ||
+          draft.body !== prior.body ||
+          code.text !== original.text
+        )
+          throw new DesktopError("conflict")
+      }
+      unchanged(original)
+      shareable(original.path, comment)
+      const body = appendComment(prior.body, request, original.text)
+      checkInput(body)
+      const ko = this.korean()
+      await confirm(this.win, ko, {
+        title: ko
+          ? "코드와 의견을 채팅 초안에 추가할까요?"
+          : "Add code and a comment to the chat draft?",
+        fields: [
+          ...this.toolFields(link, owner),
+          {
+            label:
+              source.kind === "editor"
+                ? ko
+                  ? "편집기 · 줄:열"
+                  : "Editor · line:column"
+                : ko
+                  ? "Git 변경 · 줄:열 (− 이전, + 이후)"
+                  : "Git diff · line:column (− before, + after)",
+            value: codeLocation(request),
+            code: true,
+          },
+          { label: ko ? "저장할 초안 전체" : "Full draft to save", value: body, multiline: true },
+        ],
+        notice: ko
+          ? "암호화된 편집본과 달리 채팅 초안은 이 기기에 일반 텍스트로 저장됩니다. 지금은 전송하지 않습니다. 초안을 수정하거나 지운 뒤 별도로 전송할 수 있습니다."
+          : "Unlike encrypted file edits, the chat draft is stored locally as plain text. Nothing is sent now. You can edit or remove the text before sending separately.",
+        action: ko ? "초안에 추가" : "Add to draft",
+      })
+      unchanged(original)
+      const attachmentId = randomUUID()
+      const digest = hash("sha256", body)
+      unchanged(await prove())
+      writing = true
+      const saved = this.index.saveDraft(link, revision, body)
+      if (saved.revision !== revision + 1 || saved.body !== body) throw new DesktopError("io")
+      attempt.attachmentId = attachmentId
+      attempt.digest = digest
+      const draft = this.index.draft(link)
+      if (draft.revision !== saved.revision || draft.body !== body) throw new DesktopError("io")
+      return { status: "appended", attachmentId, draft }
+    }).catch((error) => {
+      // 저장을 시작한 뒤의 실패는 미저장으로 단정하지 않는다. 같은 시도만 다시 대조한다.
+      if (writing) throw new DesktopError("io")
+      throw error
+    })
   }
 
   private usageSession(key: SessionKey) {
@@ -787,6 +972,7 @@ export class Sessions {
 
   bind(handle: ReturnType<typeof bindWindow>) {
     this.files.bind(handle)
+    handle(filesApi.selection, (input) => this.selection(input))
     handle(filesApi.review, (request) =>
       this.change(() =>
         this.files.review(request, ({ projectId, workspaceId }) =>
@@ -814,20 +1000,17 @@ export class Sessions {
       checkSelection()
       return roles
     })
-    const changes = new Review()
-    const gitSource = (ctx: OwnerContext) =>
-      source(ctx, () => this.projects.require(ctx.projectId).revision)
     handle(changesApi.list, ({ link }) =>
       this.gitReview(link, async (ctx) => {
         if (!ctx.repository) return { local: true as const }
-        return changes.list(gitSource(ctx), link)
+        return this.changes.list(this.gitSource(ctx), link)
       }),
     )
     handle(changesApi.diff, (input) =>
-      this.gitReview(input.link, (ctx) => changes.diff(gitSource(ctx), input)),
+      this.gitReview(input.link, (ctx) => this.changes.diff(this.gitSource(ctx), input)),
     )
     handle(changesApi.preview, (input) =>
-      this.gitReview(input.link, (ctx) => changes.preview(gitSource(ctx), input)),
+      this.gitReview(input.link, (ctx) => this.changes.preview(this.gitSource(ctx), input)),
     )
     handle(usageApi.live, async (key) => {
       const { owner, choice, current } = this.usageSession(key)
@@ -1024,6 +1207,7 @@ export class Sessions {
     if (this.openSessions.get(link.sessionId)?.rpc !== link.rpc) return
     this.openSessions.delete(link.sessionId)
     if (this.current === link) {
+      this.resetSelections()
       this.recovery.clear()
       this.current = undefined
     }
@@ -1154,6 +1338,21 @@ export class Sessions {
       const { projectId, workspaceId } = w
       this.trees.require(projectId, workspaceId)
       await link.source.verify(link.original)
+      if (link.rpc.disconnected) throw new DesktopError("disconnected")
+      // 복구가 끝나기 전에는 이전 선택과 보관 상태를 바꾸지 않는다.
+      const makeControl = (sessionId: string) =>
+        this.makeChat({ projectId, workspaceId, sessionId, generation: randomUUID() }, link)
+      let control = existing?.control
+      if (s && !control) {
+        control = makeControl(s.sessionId)
+        await control.reopen(
+          this.requests
+            .interrupted()
+            .filter((x) => x.sessionId === s.sessionId)
+            .map((x) => x.runId),
+        )
+        if (link.rpc.disconnected) throw new DesktopError("disconnected")
+      }
       const { title, model, thinking } = link.original
       const session = restore
         ? this.index.edit(restore, title)
@@ -1162,26 +1361,14 @@ export class Sessions {
           : this.index.add(projectId, workspaceId, link.original)
       if (!session) throw new DesktopError("stale")
       this.recovery.clear()
-      const key = existing?.control.key ?? {
-        projectId,
-        workspaceId,
-        sessionId: session.sessionId,
-        generation: randomUUID(),
-      }
-      const control = existing?.control ?? this.makeChat(key, link)
-      if (!existing)
-        await control.reopen(
-          this.requests
-            .interrupted()
-            .filter((x) => x.sessionId === session.sessionId)
-            .map((x) => x.runId),
-        )
+      control ??= makeControl(session.sessionId)
+      const key = control.key
       if (activation) {
         if (existing || activation.prior !== this.requests.tools(key))
           throw new DesktopError("stale")
         this.requests.setToolMode(key, activation.mode)
       }
-      this.files.reset()
+      this.resetSelections()
       this.current = { ...link, ...key, control, page, cursor: page.nextCursor }
       this.openSessions.set(key.sessionId, this.current)
       this.editor = key

@@ -52,7 +52,7 @@ export async function buildOwner(output) {
         cwd: temp,
         env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: temp, TMP: temp },
         windowsHide: true,
-        timeout: 15000,
+        timeout: 30_000,
       },
     )
     // Publish only a complete module. link, unlike rename, never replaces a raced target.

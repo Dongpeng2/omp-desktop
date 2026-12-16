@@ -112,11 +112,16 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     return { key, worker, job, proof }
   }
 
-  async function observe(key: string, evidence = "0 0 0 0") {
+  async function observe(key: string, evidence = "0 0 0 0", mode = "OBSERVE", reason = "") {
+    let diagnostic = ""
     const probe = start(helper)
-    probe.child.stdin.end(`OBSERVE ${key} ${evidence}\n`)
+    probe.child.stderr.on("data", (part) => {
+      diagnostic += part
+    })
+    probe.child.stdin.end(`${mode} ${key} ${evidence}\n`)
     const result = await probe.line()
     expect(await probe.closed).toBe(0)
+    expect(diagnostic).toBe(reason)
     return result
   }
 
@@ -136,6 +141,14 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     const workerPair = `${worker.child.pid} ${workerTime}`
     const helperPair = `${job.child.pid} ${helperTime}`
     expect(await observe(key)).toBe("HELD")
+    expect(await observe(missing, `${workerPair} ${helperPair}`, "SETTLE", "215")).toBe("HELD")
+    expect(await observe(missing, `${worker.child.pid} 1 ${helperPair}`, "SETTLE", "225")).toBe(
+      "HELD",
+    )
+    expect(await observe(key, `${worker.child.pid} 1 ${job.child.pid} 1`, "SETTLE", "6")).toBe(
+      "HELD",
+    )
+    expect(await observe(missing, "0 0 0 0", "SETTLE", "1")).toBe("HELD")
     expect(await observe(missing, `${workerPair} 0 0`)).toBe("HELD")
     expect(await observe(missing, `0 0 ${helperPair}`)).toBe("HELD")
     expect(await observe(missing, `${worker.child.pid} 1 ${job.child.pid} 1`)).toBe("EMPTY")
@@ -260,7 +273,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     await expect.poll(() => alive(pid)).toBe(false)
   })
 
-  test.each(["job", "process"])(
+  test.each(["job", "process", "transient", "settling"])(
     "종료한 %s의 관찰 핸들만 남았을 때 이름과 점유를 구분한다",
     async (kind) => {
       const source = join(root, "Observe" + kind + ".cs")
@@ -273,12 +286,28 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
       class Observe {
         [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr OpenJobObject(int access,bool inherit,string name);
         [DllImport("kernel32")] static extern IntPtr OpenProcess(int access,bool inherit,int pid);
+        [DllImport("kernel32")] static extern uint WaitForSingleObject(IntPtr process,uint timeout);
+        [DllImport("kernel32")] static extern bool QueryInformationJobObject(IntPtr job,int kind,[Out] byte[] data,int size,IntPtr length);
         static int Main(){
           string id=Console.ReadLine();
-          IntPtr handle=id.Length==64?OpenJobObject(4,false,@"Local\OMPDesktop-Terminal-"+id):OpenProcess(0x1000,false,int.Parse(id));
+          IntPtr handle=id.Length==64?OpenJobObject(4,false,@"Local\OMPDesktop-Terminal-"+id):OpenProcess(0x101000,false,int.Parse(id));
           if(handle==IntPtr.Zero)return 1;
           Console.WriteLine("READY");
-          Console.ReadLine();
+          string action=Console.ReadLine();
+          if(action=="exited"){
+            if(WaitForSingleObject(handle,0)!=0)return 3;
+            Console.WriteLine("SIGNALED");
+            Console.ReadLine();
+          }else if(action=="drain"){
+            var counts=new byte[48];
+            while(true){
+              if(!QueryInformationJobObject(handle,1,counts,counts.Length,IntPtr.Zero))return 2;
+              if(BitConverter.ToUInt32(counts,40)==0)break;
+              System.Threading.Thread.Sleep(10);
+            }
+            Console.WriteLine("DRAINED");
+            Console.ReadLine();
+          }
           return 0;
         }
       }`,
@@ -293,19 +322,40 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
       const [, helperTime, workerTime] = (proof ?? "").split(" ")
       const pairs = [worker.child.pid, workerTime, job.child.pid, helperTime].join(" ")
       const observer = start(exe)
-      observer.child.stdin.write((kind === "job" ? key : String(worker.child.pid)) + "\n")
+      observer.child.stdin.write((kind === "process" ? String(worker.child.pid) : key) + "\n")
       expect(await observer.line()).toBe("READY")
       expect(await observe(key, pairs)).toBe("HELD")
       job.child.stdin.end("CLOSE\n")
+      if (kind === "transient") {
+        observer.child.stdin.write("drain\n")
+        expect(await observer.line()).toBe("DRAINED")
+        expect(await worker.closed).not.toBe(2)
+        expect(await observe(key)).toBe("HELD")
+        expect(job.child.exitCode).toBeNull()
+        observer.child.stdin.end()
+      }
       expect(await job.line()).toBe("EMPTY")
+      if (kind === "process") {
+        observer.child.stdin.write("exited\n")
+        expect(await observer.line()).toBe("SIGNALED")
+      }
       expect(await job.closed).toBe(0)
       expect(await worker.closed).not.toBe(2)
-      const observed = await observe(key, pairs)
-      expect(observed).toBe(kind === "job" ? "HELD" : "EMPTY")
-      observer.child.stdin.end()
+      if (kind === "settling") {
+        expect(await observe(key, pairs)).toBe("HELD")
+        const settling = observe(key, pairs, "SETTLE")
+        expect(await observe(key, pairs)).toBe("HELD")
+        observer.child.stdin.end()
+        expect(await settling).toBe("EMPTY")
+      } else if (kind !== "transient") {
+        expect(await observe(key, pairs)).toBe(kind === "job" ? "HELD" : "EMPTY")
+        if (kind === "job") expect(await observe(key, pairs, "SETTLE", "7")).toBe("HELD")
+        observer.child.stdin.end()
+      }
       expect(await observer.closed).toBe(0)
       expect(await observe(key, pairs)).toBe("EMPTY")
     },
+    20000,
   )
   test("상위 Job 안의 대기자에 SET_QUOTA 권한이 없으면 중첩 결합을 거절한다", async () => {
     // 이 시험 전용 자식만 자신의 ACL에서 SET_QUOTA를 거절한다.

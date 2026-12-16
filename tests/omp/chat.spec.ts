@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { button, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
+import { expectedVersion } from "./environment"
 
 test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분리하고 실제 설정과 입력을 보존한다", async ({
   launch,
@@ -190,7 +191,8 @@ test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 �
   chat,
 }, info) => {
   test.setTimeout(117000)
-  const app = await launch("ko", ompEnv)
+  // 같은 버전의 전후 화면은 같은 배율로 비교한다. CI의 19.6.0은 기본 배율이다.
+  const app = await launch("ko", ompEnv, expectedVersion === "19.6.1" ? 1.5 : undefined)
   const page = await connect(app, workspace)
   await button(page, "Local 세션 시작").click()
   const main = page.getByRole("main")
@@ -232,6 +234,12 @@ test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 �
     })
     await button(page, "Stop").focus()
     await page.screenshot({ path: info.outputPath("dark-english-small.png") })
+    const guidance = main.getByText(/^OMP tells the model to prioritize steering/)
+    await guidance.scrollIntoViewIfNeeded()
+    await expect(guidance).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("dark-english-hint-small.png") })
+    await list.scrollIntoViewIfNeeded()
+    await expect(button(page, "Stop")).toBeFocused()
     await page.keyboard.press("Enter")
     await expect(main.getByRole("list", { name: "Saved inputs" })).toContainText("Next question")
     await expect(button(page, "Move to input")).toBeVisible()
@@ -252,4 +260,75 @@ test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 �
       await expect(button(page, "Send")).toBeVisible()
     }
   }
+})
+
+test("R01-AC5·R04-AC4 현재 대화의 모델을 검색하고 명시적으로 바꿔도 초안과 설정은 보존한다", async ({
+  launch,
+  workspace,
+  agent,
+  ompEnv,
+  chat,
+}, info) => {
+  test.setTimeout(105000)
+  const file = join(agent, "config.yml")
+  const original = await readFile(file)
+  const app = await launch("ko", ompEnv, 1.5)
+  const page = await connect(app, workspace)
+  const main = page.getByRole("main")
+  const dialog = page.getByRole("dialog")
+  const input = main.getByRole("textbox", { name: "메시지", exact: true })
+  const model = main.getByRole("combobox", { name: "모델", exact: true })
+  const search = dialog.getByRole("searchbox")
+  const draft = "한글 초안을 그대로 보관"
+  await button(page, "Local 세션 시작").click()
+  await page.keyboard.press("Control+k")
+  await search.fill("모델 변경")
+  await expect(dialog).not.toBeVisible({ timeout: 30000 })
+  await expect(model).toHaveAttribute("title", "vllm/alpha")
+  await expect(model).toBeEnabled()
+  await input.fill(draft)
+  await input.press("Control+k")
+  await search.fill("모델 변경")
+  await page.screenshot({ path: info.outputPath("model-command-ko.png") })
+  const gamma = dialog.getByRole("button", { name: /vllm\/gamma/ })
+  await expect(gamma).toBeVisible()
+  await expect(dialog.getByRole("button", { name: /vllm\/alpha/ })).toContainText("현재")
+  await search.press("Escape")
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue(draft)
+  await expect(model).toHaveAttribute("title", "vllm/alpha")
+  await input.press("Control+k")
+  await search.fill("VLLM/")
+  await search.press("ArrowDown")
+  await expect(gamma).toHaveAttribute("aria-current", "true")
+  await search.press("Enter")
+  await expect(model).toHaveAttribute("title", "vllm/gamma")
+  await expect(main.getByRole("combobox", { name: "추론 수준" })).toBeVisible()
+  await expect(input).toHaveValue(draft)
+  expect(chat.calls).toHaveLength(0)
+  await page.screenshot({ path: info.outputPath("model-selected-ko.png") })
+  await page.keyboard.press("Control+Comma")
+  await dialog.getByRole("combobox", { name: "테마" }).selectOption("dark")
+  await dialog.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await page.keyboard.press("Escape")
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
+  await page.keyboard.press("Control+k")
+  await search.fill("Change model")
+  await expect(gamma).toContainText("Current")
+  await expect(gamma).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath("model-command-en.png") })
+  await page.emulateMedia({ forcedColors: "active" })
+  await search.fill("Alpha")
+  await expect(gamma).toHaveCount(0)
+  const alpha = dialog.getByRole("button", { name: /vllm\/alpha/ })
+  await expect(alpha).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath("model-command-contrast.png") })
+  await alpha.click()
+  await expect(main.getByRole("combobox", { name: "Model", exact: true })).toHaveAttribute(
+    "title",
+    "vllm/alpha",
+  )
+  await expect(main.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(draft)
+  expect(chat.calls).toHaveLength(0)
+  expect(await readFile(file)).toEqual(original)
 })
