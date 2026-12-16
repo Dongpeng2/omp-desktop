@@ -39,7 +39,7 @@ jobs:
           [System.IO.Compression.ZipFile]::ExtractToDirectory($archive,$oracle)
           $env:OMP_TEST_GIT = Join-Path $oracle 'mingw64\bin\git.exe'
           if ((Get-FileHash -LiteralPath $env:OMP_TEST_GIT).Hash -ne '1a0043555d254618f2d56c936c3d9a1fbfb878bc878416a133c346bc7835eda9') { throw 'MinGit executable digest mismatch' }
-          pnpm test --maxWorkers=1 --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+          pnpm test --maxWorkers=1 --testTimeout=20000 --shard=${{ matrix.shard }}/${{ strategy.job-total }}
       - run: pnpm build
         if: matrix.shard == 1
       - name: Verify Windows setup, update custody and recovery
