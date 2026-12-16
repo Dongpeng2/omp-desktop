@@ -12,7 +12,7 @@ export type Tab = {
   ready: Promise<void>
   ended: Promise<Result>
   send(command: Extract<WorkerCommand, { type: "input" | "resize" | "ack" }>): void
-  close(): Promise<Result>
+  close(reason?: "confirmed"): Promise<Result>
 }
 
 export function startTab(opts: {
@@ -34,6 +34,7 @@ export function startTab(opts: {
   let seq = 0
   let ack = 0
   let code: number | undefined
+  let confirmed = false
   let clean = false
   let empty = false
   let exited = false
@@ -162,7 +163,8 @@ export function startTab(opts: {
         clearTimeout(timer)
         if (!exited) return result
       }
-      if (!(await released(helper, lease.jobKey, job?.proof))) return result
+      const mode = confirmed && cleared ? "SETTLE" : "OBSERVE"
+      if (!(await released(helper, lease.jobKey, job?.proof, mode))) return result
       leases.clear(lease)
       result.released = true
       if (clean) {
@@ -196,7 +198,8 @@ export function startTab(opts: {
         throw new DesktopError("io")
       }
     },
-    close() {
+    close(reason) {
+      if (phase === "open" && reason === "confirmed") confirmed = true
       if (phase !== "draining") stop(new DesktopError("cancelled"))
       return ended
     },
