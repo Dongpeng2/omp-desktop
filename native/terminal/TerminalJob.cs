@@ -180,24 +180,38 @@ internal static class TerminalJob
         return Gone(parts[2], parts[3]) && Gone(parts[4], parts[5]);
     }
 
+    // Numbers are fixed failure categories, never process identifiers or raw errors.
+    static bool Held(int category)
+    {
+        Console.Error.Write(category);
+        return false;
+    }
+
     static bool Released(string name, string[] parts)
     {
         bool settle = parts[0] == "SETTLE";
         int start = Environment.TickCount;
-        if (settle && (parts[2] == "0" || parts[4] == "0" || !OwnersGone(parts))) return false;
+        if (settle && (parts[2] == "0" || parts[4] == "0")) return Held(1);
+        if (settle && !OwnersGone(parts)) return Held(2);
         for (;;)
         {
             using (var job = OpenJobObjectW(4, false, name)) // JOB_OBJECT_QUERY
             {
                 int error = Marshal.GetLastWin32Error();
                 if (job.IsInvalid)
-                    return error == 2 && OwnersGone(parts) && // ERROR_FILE_NOT_FOUND
-                        (!settle || unchecked((uint)(Environment.TickCount - start)) < 3000);
-                if (!settle || Active(job) != 0) return false;
+                {
+                    if (!settle) return error == 2 && OwnersGone(parts); // ERROR_FILE_NOT_FOUND
+                    if (error != 2) return Held(3);
+                    if (!OwnersGone(parts)) return Held(4);
+                    if (unchecked((uint)(Environment.TickCount - start)) >= 3000) return Held(5);
+                    return true;
+                }
+                if (!settle) return false;
+                if (Active(job) != 0) return Held(6);
             }
             // The observer must not keep an empty Job alive between queries.
             uint elapsed = unchecked((uint)(Environment.TickCount - start));
-            if (elapsed >= 3000) return false;
+            if (elapsed >= 3000) return Held(7);
             Thread.Sleep(Math.Min(250, 3000 - (int)elapsed));
         }
     }
