@@ -1,31 +1,26 @@
-import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { compile, compiler, run } from "./native.mjs"
 
-const compiler = String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
 const source = fileURLToPath(new URL("../../native/package/Child.cs", import.meta.url))
 let build
 let exe
-
-function run(file, args, cwd) {
-  const result = spawnSync(file, args, { cwd, encoding: "utf8", windowsHide: true, timeout: 9000 })
-  assert.ifError(result.error)
-  assert.equal(result.status, 0, result.stdout + result.stderr)
-}
 
 before(() => {
   build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp child build-"))
   exe = join(build, "Fixture app.exe")
   writeFileSync(join(build, "Fixture.cs"), harness())
-  run(
-    compiler,
-    ["/nologo", "/optimize+", "/platform:x64", `/out:${exe}`, source, "Fixture.cs"],
-    build,
-  )
+  compile(build, compiler, [
+    "/nologo",
+    "/optimize+",
+    "/platform:x64",
+    `/out:${exe}`,
+    source,
+    "Fixture.cs",
+  ])
 })
 
 after(() => rmSync(build, { recursive: true, force: true, maxRetries: 3 }))
@@ -33,7 +28,7 @@ after(() => rmSync(build, { recursive: true, force: true, maxRetries: 3 }))
 function fixture(mode) {
   const cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "omp child-"))
   try {
-    run(exe, [mode], cwd)
+    run(exe, [mode], cwd, 9000)
   } finally {
     rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
   }
