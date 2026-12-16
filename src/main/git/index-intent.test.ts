@@ -1,12 +1,11 @@
-import { spawn } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
-import { expect, test } from "vitest"
+import { expect, onTestFinished, test } from "vitest"
 import { bindIndexLock, confirmIndexIntent, indexIntent } from "./index-intent"
+import { startWriter } from "./writer.fixture"
 
 const original = Buffer.alloc(64, 3)
 const candidate = Buffer.alloc(64, 7)
@@ -197,38 +196,9 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
     const home = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-index-intent-"))
     const path = join(home, "intent.db")
     const args = JSON.stringify([approved, current, candidate.toString("hex")])
-    const parent = spawn(process.execPath, ["--input-type=module", "-e", writer, args], {
-      cwd: home,
-      env: { SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home },
-      windowsHide: true,
-    })
-    function stop() {
-      // 신호 전달이 실패해도 다음 입력을 기다리는 작성자를 남기지 않는다.
-      parent.stdin.destroy()
-      parent.kill()
-    }
-    let stage = "준비"
-    let deadline = performance.now() + 8000
-    let guard = AbortSignal.timeout(8000)
-    guard.addEventListener("abort", stop, { once: true })
-    const closed = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
-      parent.once("close", (code, signal) => resolve([code, signal]))
-    })
-    let childError: Error | undefined
-    parent.on("error", (error) => {
-      childError ??= error
-    })
-    const lines = createInterface({ input: parent.stdout })[Symbol.asyncIterator]()
+    onTestFinished(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
+    const { parent, closed, lines, finish } = await startWriter(home, writer, args, 4000)
     try {
-      const boot = await lines.next()
-      expect(guard.aborted || performance.now() >= deadline, "작성자 준비 기한 초과").toBe(false)
-      expect(boot.value).toBe("BOOT")
-      guard.removeEventListener("abort", stop)
-      stage = "본문"
-      deadline = performance.now() + 4000
-      guard = AbortSignal.timeout(4000)
-      guard.addEventListener("abort", stop, { once: true })
-      parent.stdin.write("START\n")
       expect((await lines.next()).value).toBe("CREATE")
       expect(reopen(path)).toStrictEqual({ ...approved, lockIdentity: null })
       const lock = { identity: after.identity, bytes: Buffer.alloc(0), mtime: "" }
@@ -276,14 +246,8 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
           : { index: "original", lock: "unverified" },
       )
     } finally {
-      guard.removeEventListener("abort", stop)
-      const late = guard.aborted || performance.now() >= deadline
-      if (parent.exitCode === null && !parent.signalCode) stop()
-      await closed
-      rmSync(home, { recursive: true, force: true, maxRetries: 3 })
-      expect(childError).toBeUndefined()
-      // 중단 예정인 사례도 감시 만료에 의한 SIGTERM으로 통과할 수 없다.
-      expect(late, `작성자 ${stage} 기한 초과`).toBe(false)
+      // 합성 인덱스는 다시 연 원장의 판독까지 4초 안에 확인한다.
+      await finish(performance.now())
     }
   },
 )
