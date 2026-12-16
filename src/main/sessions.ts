@@ -163,7 +163,8 @@ export class Sessions {
       !link ||
       s.projectId !== link.projectId ||
       s.workspaceId !== link.workspaceId ||
-      s.generation !== link.generation
+      s.generation !== link.generation ||
+      link.rpc.disconnected
     )
       throw new DesktopError("stale")
     this.trees.require(s.projectId, s.workspaceId)
