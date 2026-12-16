@@ -475,6 +475,8 @@ export function Workspace({
       </div>
     </section>
   )
+  const paletteItems =
+    sessionList.pending && sessions.paletteItems?.length ? undefined : sessions.paletteItems
   const palette: RenderPalette | undefined =
     modal === "palette" && !stalePalette
       ? (picker) => (
@@ -483,11 +485,7 @@ export function Workspace({
             onClose={close}
             picker={sessions.pending || projectState.pending ? undefined : picker}
             sessionStatus={
-              sessions.paletteItems === null
-                ? "failed"
-                : sessions.paletteItems === undefined
-                  ? "loading"
-                  : undefined
+              paletteItems === null ? "failed" : paletteItems === undefined ? "loading" : undefined
             }
             commands={[
               ...(Object.keys(actions) as Action[])
@@ -500,7 +498,7 @@ export function Workspace({
                 })),
               { title: open, run: projectState.open, fixed: true },
               { title: newTask, run: start, fixed: true },
-              ...(sessionList.pending ? [] : (sessions.paletteItems ?? [])).map((item) => ({
+              ...(paletteItems ?? []).map((item) => ({
                 key: `session:${item.sessionId}`,
                 title: `${sessionTitle(item, ko)} · ${known.get(item.projectId) ?? "—"} · ${item.kind === "local" ? "Local" : "Worktree"} · ${item.sessionId.slice(0, 8)}`,
                 run: () => sessions.open(item),
