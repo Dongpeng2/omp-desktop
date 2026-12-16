@@ -1,7 +1,7 @@
 import { hash } from "node:crypto"
 import { subscribe } from "node:diagnostics_channel"
 import { once } from "node:events"
-import { lstatSync, readFileSync, realpathSync } from "node:fs"
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { basename, dirname, join } from "node:path"
 
@@ -27,9 +27,31 @@ const compiled = join(dirname(base), helper, "recovery.mjs")
 const file = lstatSync(compiled, { bigint: true })
 if (!file.isFile() || file.nlink !== 1n || realpathSync.native(compiled) !== compiled)
   throw new Error("복구 시험 모듈 정체 불일치")
-const source = readFileSync(compiled)
-if (proof !== `${file.dev}:${file.ino}:${hash("sha256", source)}`)
-  throw new Error("복구 시험 모듈 불일치")
+const fd = openSync(compiled, "r")
+let source
+try {
+  const opened = fstatSync(fd, { bigint: true })
+  const identity = `${opened.dev}:${opened.ino}:${opened.size}:`
+  if (
+    opened.dev !== file.dev ||
+    opened.ino !== file.ino ||
+    opened.nlink !== 1n ||
+    !proof?.startsWith(identity)
+  )
+    throw new Error("복구 시험 모듈 교체")
+  source = readFileSync(fd)
+  const after = lstatSync(compiled, { bigint: true })
+  if (
+    after.dev !== opened.dev ||
+    after.ino !== opened.ino ||
+    after.nlink !== 1n ||
+    after.ctimeNs !== opened.ctimeNs ||
+    proof !== identity + hash("sha256", source)
+  )
+    throw new Error("복구 시험 모듈 불일치")
+} finally {
+  closeSync(fd)
+}
 
 // 외부 의존성은 원본 URL 기준으로 해석하고 검증한 바이트만 실행한다.
 const entry = new URL("./model-roles-recovery.fixture.ts", import.meta.url).href

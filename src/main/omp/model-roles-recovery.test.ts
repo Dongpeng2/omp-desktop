@@ -4,6 +4,7 @@ import { once } from "node:events"
 import {
   closeSync,
   existsSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -305,9 +306,14 @@ beforeAll(async () => {
   )
     throw new Error("독립된 복구 시험 모듈이 아닙니다.")
   const path = join(dirname(dirname(objectHelper.path)), "recovery.mjs")
-  writeFileSync(path, chunk.code, { flag: "wx" })
-  const { dev, ino } = lstatSync(path, { bigint: true })
-  moduleProof = `${dev}:${ino}:${hash("sha256", chunk.code)}`
+  const fd = openSync(path, "wx")
+  try {
+    writeFileSync(fd, chunk.code)
+    const { dev, ino, size } = fstatSync(fd, { bigint: true })
+    moduleProof = `${dev}:${ino}:${size}:${hash("sha256", chunk.code)}`
+  } finally {
+    closeSync(fd)
+  }
 }, 30_000)
 
 async function runChild(base: string, identity: string, phase: string, scope: string) {
