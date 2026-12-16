@@ -97,15 +97,16 @@ export function bindReports(
   let preview: { reportId: string; report: string } | undefined
   handle(diagnosticsApi, async (input) => {
     if (input.action === "view") {
-      const { current, state } = runtime.status
-      const report = await diagnostics.report(
-        app.getVersion(),
-        { version: current?.version, protocol: current?.protocol, state },
-        runtime.pids,
-      )
-      const owned = runtime.pids
-      report.processes = report.processes.filter((p) => owned.includes(p.pid))
-      preview = { reportId: randomUUID(), report: format(report, korean(), current?.management) }
+      let management: NonNullable<RuntimeStatus["current"]>["management"]
+      const report = await diagnostics.report(app.getVersion(), () => {
+        const { current, state } = runtime.status
+        management = current?.management
+        return {
+          runtime: { version: current?.version, protocol: current?.protocol, state },
+          processes: runtime.reportProcesses,
+        }
+      })
+      preview = { reportId: randomUUID(), report: format(report, korean(), management) }
       return { ...preview, saved: false }
     }
     const snapshot = preview
