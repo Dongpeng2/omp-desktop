@@ -36,8 +36,11 @@ export function testPreparedRecovery<T>(
   name: string,
   prepare: (defer: Defer, time: RecoveryPhases) => Promise<T>,
   verify: (sample: T, time: RecoveryPhases) => Promise<void>,
+  timeout?: number,
 ) {
-  test(name, { timeout: windowsCI ? 50_000 : undefined }, ({ signal }) => {
+  const prepareMs = 30_000
+  const verifyMs = timeout ?? 20_000
+  test(name, { timeout: windowsCI ? prepareMs + verifyMs : timeout }, ({ signal }) => {
     const time = failurePhases("prepare", signal)
     onTestFailed(time.report)
     const expired = windowsCI ? Promise.withResolvers<never>() : undefined
@@ -60,9 +63,9 @@ export function testPreparedRecovery<T>(
     }
     const work = mutationWork(async (defer) => {
       try {
-        const sample = await within(30_000, "복구 준비 기한 초과", () => prepare(defer, time))
+        const sample = await within(prepareMs, "복구 준비 기한 초과", () => prepare(defer, time))
         signal.throwIfAborted()
-        await within(20_000, "복구 검증 기한 초과", () => verify(sample, time))
+        await within(verifyMs, "복구 검증 기한 초과", () => verify(sample, time))
       } finally {
         time.finish()
       }
