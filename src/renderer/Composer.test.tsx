@@ -325,6 +325,25 @@ test.each(["loading", "failed"] as const)(
   },
 )
 
+test.each([
+  ["Sky A", "a"],
+  ["모델 변경 g", "g"],
+  ["CHANGE MODEL g", "g"],
+] as const)("R01-AC5 %s의 한 글자 조건도 모델 선택에 반영한다", async (query, id) => {
+  setupPalette()
+  const choose = vi.fn()
+  const models = ["b", "a", "g"].map((id) => ({
+    id,
+    name: "Sky " + id.toUpperCase(),
+    provider: "vllm",
+    reasoning: false,
+  }))
+  render(
+    <Palette ko commands={[]} picker={{ options: { ...options, models }, choose }} onClose={vi.fn()} />,
+  )
+  await userEvent.type(screen.getByRole("searchbox"), query + "{Enter}")
+  expect(choose).toHaveBeenCalledExactlyOnceWith({ provider: "vllm", id })
+})
 test("R01-AC5 같은 이름의 모델은 제공자로 구별하고 실행·연결 변경 뒤에는 다른 명령을 고르지 않는다", async () => {
   setupPalette()
   const p = props()
