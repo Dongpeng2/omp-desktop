@@ -321,12 +321,17 @@ beforeAll(async () => {
   }
 }, 30_000)
 
-async function runChild(base: string, identity: string, phase: string, scope: string) {
+async function runChild(
+  base: string,
+  identity: string,
+  phase: string,
+  scope: string,
+  deadline?: number,
+) {
   const helper = basename(dirname(dirname(objectHelper.path)))
   const home = join(base, "합성 홈")
   const args = [childFile, identity, phase, helper, objectHelper.sha256, scope, moduleProof]
-  const started = performance.now()
-  const child = spawn(process.execPath, args, {
+  const options = {
     cwd: base,
     env: {
       SystemDrive: process.env.SystemDrive,
@@ -342,7 +347,10 @@ async function runChild(base: string, identity: string, phase: string, scope: st
     },
     windowsHide: true,
     timeout: 4000,
-  })
+  }
+  if (deadline !== undefined && performance.now() >= deadline) throw new Error("판정 기한 초과")
+  const started = performance.now()
+  const child = spawn(process.execPath, args, options)
   const closed = once(child, "close")
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   let error = false
@@ -437,7 +445,7 @@ for (const [stop, last] of [
             next.bytes.length,
           ]
           checkTime()
-          const { child, verifyStarted } = startHelper(helper, parentIdentity)
+          const { child, verifyStarted } = startHelper(helper, parentIdentity, deadline)
           const closed = new Promise<void>((resolve) => {
             child.once("close", (code, reason) => {
               exit = [code, reason]
@@ -522,7 +530,9 @@ for (const [stop, last] of [
         const paths = [database, target, stage, held, other]
         const before = paths.map(stamp)
         checkTime()
-        expect(await runChild(root.displayPath, root.identity, "reopen", "project")).toBe("review")
+        expect(await runChild(root.displayPath, root.identity, "reopen", "project", deadline)).toBe(
+          "review",
+        )
         checkTime()
         expect(fixture.access()).toStrictEqual(blocked)
         expect(paths.map(stamp)).toStrictEqual(before)
