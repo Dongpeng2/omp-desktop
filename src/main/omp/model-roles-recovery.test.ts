@@ -25,7 +25,12 @@ import { fileURLToPath } from "node:url"
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest"
 import { inspectRoot, within } from "../paths"
 import { type mutate, startHelper } from "../protection/mutation"
-import { type Defer, objectHelper, testMutation } from "../protection/object-helper.fixture"
+import {
+  type Defer,
+  mutationWork,
+  objectHelper,
+  testMutation,
+} from "../protection/object-helper.fixture"
 import type { Runtime } from "../runtime"
 import { accepted, original, reopen, stamp, trial } from "./model-roles-recovery.fixture"
 import { Rpc } from "./rpc"
@@ -390,104 +395,138 @@ for (const [phase, state, scope] of [...crashCases, ["pending", "review", "proje
   )
 }
 
-test.each([
+for (const [stop, last] of [
   ["ready", "pending"],
   ["prepared", "ready"],
   ["detached", "prepared"],
   ["published", "detached"],
-] as const)(
-  "R11-AC5 %s 보고 뒤 도우미 자체를 강제 종료하면 %s 원장과 실물을 보존한다",
-  async (stop, last) => {
-    const fixture = setup()
-    const { database, db, stage, held, target, other, previous, parent, id } = fixture
-    const sibling = stamp(other)
-    const root = inspectRoot(dirname(database))
-    let stagedId = ""
-    let exit: unknown
-    const write: typeof mutate = async (helper, request, advance) => {
-      const { root, relativePath, rootIdentity, parentIdentity, next } = request
-      if (!next) throw new Error("게시할 설정 누락")
-      const command = [
-        "M1",
-        "write",
-        id,
-        Buffer.from(root).toString("base64"),
-        Buffer.from(relativePath).toString("base64"),
-        rootIdentity,
-        parentIdentity,
-        previous.identity,
-        previous.sha256,
-        next.sha256,
-        next.bytes.length,
-      ]
-      const { child, verifyStarted } = startHelper(helper, parentIdentity)
-      const closed = once(child, "close")
-      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-      onTestFinished(async () => {
-        if (child.exitCode === null && !child.signalCode) child.kill()
-        await closed
-      })
-      verifyStarted()
-      child.stdin.write(`${command.join(" ")}\n`)
-      for (const phase of ["ready", "prepared", "detached", "published"] as const) {
-        const { value, done } = await lines.next()
-        if (done) throw new Error(`${phase} 보고 전 종료`)
-        if (phase === "ready") {
-          expect(value).toMatch(/^READY \d+:[1-9]\d*$/)
-          stagedId = value.slice("READY ".length)
-          expect(stagedId).not.toBe(previous.identity)
+] as const) {
+  test(
+    `R11-AC5 ${stop} 보고 뒤 도우미 자체를 강제 종료하면 ${last} 원장과 실물을 보존한다`,
+    { timeout: 10_000 },
+    ({ signal }) =>
+      mutationWork(async (defer) => {
+        const fixture = setup("project", defer)
+        const { database, db, stage, held, target, other, previous, parent, id } = fixture
+        const sibling = stamp(other)
+        const root = inspectRoot(dirname(database))
+        let stagedId = ""
+        let exit: unknown
+        let failed = false
+        const write: typeof mutate = async (helper, request, advance) => {
+          const { root, relativePath, rootIdentity, parentIdentity, next } = request
+          if (!next) throw new Error("게시할 설정 누락")
+          const command = [
+            "M1",
+            "write",
+            id,
+            Buffer.from(root).toString("base64"),
+            Buffer.from(relativePath).toString("base64"),
+            rootIdentity,
+            parentIdentity,
+            previous.identity,
+            previous.sha256,
+            next.sha256,
+            next.bytes.length,
+          ]
+          signal.throwIfAborted()
+          const { child, verifyStarted } = startHelper(helper, parentIdentity)
+          const closed = new Promise<void>((resolve) => {
+            child.once("close", (code, reason) => {
+              exit = [code, reason]
+              resolve()
+            })
+          })
+          const terminate = () => {
+            if (child.pid && child.exitCode === null && !child.signalCode) child.kill()
+          }
+          const fail = () => {
+            failed = true
+            terminate()
+          }
+          child.on("error", fail)
+          child.stdin.on("error", fail)
+          signal.addEventListener("abort", terminate)
+          try {
+            const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+            verifyStarted()
+            child.stdin.write(`${command.join(" ")}\n`)
+            for (const phase of ["ready", "prepared", "detached", "published"] as const) {
+              const { value, done } = await lines.next()
+              signal.throwIfAborted()
+              if (done) throw new Error(`${phase} 보고 전 종료`)
+              if (phase === "ready") {
+                expect(value).toMatch(/^READY \d+:[1-9]\d*$/)
+                stagedId = value.slice("READY ".length)
+                expect(stagedId).not.toBe(previous.identity)
+              }
+              const file = phase === "ready" || phase === "published"
+              expect(value).toBe(phase.toUpperCase() + (file ? ` ${stagedId}` : ""))
+              if (phase === stop) {
+                expect(child.kill()).toBe(true)
+                await closed
+                expect((await lines.next()).done).toBe(true)
+              }
+              // 종료 지점에서는 기존 영수증 직전 중단 경로가 기록과 다음 승인을 모두 막는다.
+              signal.throwIfAborted()
+              await advance(phase, file ? stagedId : undefined)
+              signal.throwIfAborted()
+              if (phase === "ready") {
+                child.stdin.write("DATA\n")
+                child.stdin.write(next.bytes)
+              } else child.stdin.write("GO\n")
+            }
+          } finally {
+            signal.removeEventListener("abort", terminate)
+            terminate()
+            await closed
+          }
         }
-        const file = phase === "ready" || phase === "published"
-        expect(value).toBe(phase.toUpperCase() + (file ? ` ${stagedId}` : ""))
-        if (phase === stop) {
-          expect(child.kill()).toBe(true)
-          exit = await closed
-          expect((await lines.next()).done).toBe(true)
+        await expect(fixture.interrupt(stop, true, undefined, write)).rejects.toMatchObject({
+          code: "cancelled",
+        })
+        signal.throwIfAborted()
+        expect(failed).toBe(false)
+        expect(exit).toStrictEqual([null, "SIGTERM"])
+        expect(db.prepare("SELECT * FROM roleIntents").all()).toEqual([
+          expect.objectContaining({
+            id,
+            phase: last,
+            stagedId: stop === "ready" ? null : stagedId,
+            completion: null,
+            done: 0,
+            verifiedHash: null,
+          }),
+        ])
+        const staged = {
+          identity: stagedId,
+          sha256: hash("sha256", stop === "ready" ? "" : accepted),
         }
-        // 종료 지점에서는 기존 영수증 직전 중단 경로가 기록과 다음 승인을 모두 막는다.
-        await advance(phase, file ? stagedId : undefined)
-        if (phase === "ready") {
-          child.stdin.write("DATA\n")
-          child.stdin.write(next.bytes)
-        } else child.stdin.write("GO\n")
-      }
-    }
-    await expect(fixture.interrupt(stop, true, undefined, write)).rejects.toMatchObject({
-      code: "cancelled",
-    })
-    expect(exit).toStrictEqual([null, "SIGTERM"])
-    expect(db.prepare("SELECT * FROM roleIntents").all()).toEqual([
-      expect.objectContaining({
-        id,
-        phase: last,
-        stagedId: stop === "ready" ? null : stagedId,
-        completion: null,
-        done: 0,
-        verifiedHash: null,
+        const detached = stop === "detached" || stop === "published"
+        expect(stamp(held)).toStrictEqual(detached ? previous : null)
+        expect(stamp(target)).toStrictEqual(
+          stop === "published" ? staged : detached ? null : previous,
+        )
+        expect(stamp(stage)).toStrictEqual(stop === "published" ? null : staged)
+        expect(stamp(other)).toStrictEqual(sibling)
+        db.close()
+        const paths = [database, target, stage, held, other]
+        const before = paths.map(stamp)
+        signal.throwIfAborted()
+        expect(await runChild(root.displayPath, root.identity, "reopen", "project")).toBe("review")
+        signal.throwIfAborted()
+        expect(fixture.access()).toStrictEqual(blocked)
+        expect(paths.map(stamp)).toStrictEqual(before)
+        expect(readdirSync(parent).sort()).toStrictEqual(
+          [target, stage, held]
+            .filter(existsSync)
+            .map((path) => basename(path))
+            .sort(),
+        )
+        expect(readdirSync(dirname(other))).toStrictEqual(["config.yml"])
       }),
-    ])
-    const staged = { identity: stagedId, sha256: hash("sha256", stop === "ready" ? "" : accepted) }
-    const detached = stop === "detached" || stop === "published"
-    expect(stamp(held)).toStrictEqual(detached ? previous : null)
-    expect(stamp(target)).toStrictEqual(stop === "published" ? staged : detached ? null : previous)
-    expect(stamp(stage)).toStrictEqual(stop === "published" ? null : staged)
-    expect(stamp(other)).toStrictEqual(sibling)
-    db.close()
-    const paths = [database, target, stage, held, other]
-    const before = paths.map(stamp)
-    expect(await runChild(root.displayPath, root.identity, "reopen", "project")).toBe("review")
-    expect(fixture.access()).toStrictEqual(blocked)
-    expect(paths.map(stamp)).toStrictEqual(before)
-    expect(readdirSync(parent).sort()).toStrictEqual(
-      [target, stage, held]
-        .filter(existsSync)
-        .map((path) => basename(path))
-        .sort(),
-    )
-    expect(readdirSync(dirname(other))).toStrictEqual(["config.yml"])
-  },
-  10000,
-)
+  )
+}
 
 test.each(["ready", "prepared", "detached", "published"] as const)(
   "R11-AC5 %s 영수증 직전 중단되면 원장만 믿고 파일을 정리하거나 재시도하지 않는다",
