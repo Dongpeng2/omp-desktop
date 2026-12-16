@@ -329,7 +329,7 @@ test("R08-AC3 승인 중 같은 바이트의 인덱스로 교체해도 보호 �
 
 testMutation(
   "R08-AC3 다른 파일을 스테이징해도 복구·외부 열기가 가능하고 승인 중 변경은 재승인한다",
-  10_000,
+  undefined,
   async () => {
     const { ctx, open, cwd, file, objects } = setup()
     const git = (...args: string[]) =>

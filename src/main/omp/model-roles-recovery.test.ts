@@ -328,7 +328,7 @@ async function runChild(base: string, identity: string, phase: string, scope: st
 for (const [phase, state, scope] of [...crashCases, ["pending", "review", "project"] as const]) {
   testMutation(
     `R11-AC5 ${phase}에서 저장 프로세스를 강제 종료하고 별도 프로세스에서 ${state} 판정만 한다 (${scope})`,
-    10_000,
+    undefined,
     async () => {
       const { displayPath: base, identity } = sandbox()
       await runChild(base, identity, phase, scope)
