@@ -504,10 +504,10 @@ function scopeLabel(ko: boolean, count: number, total: number) {
   return ko ? `${total}개 중 ${count}개` : `${count} of ${total}`
 }
 
-function commentRange(button: HTMLButtonElement, lines: string[], number: number) {
+function commentRange(button: HTMLButtonElement, version: GitDiff["before"], number: number) {
   const selection = document.getSelection()
   const row = button.parentElement?.querySelector("pre")
-  if (!row) return
+  if (!row || !version) return
   let from = number
   let to = number
   let left = 0
@@ -518,10 +518,12 @@ function commentRange(button: HTMLButtonElement, lines: string[], number: number
     const end = span.endContainer.parentElement
     const area = button.closest(".changes-scroll")
     if (
+      !start ||
+      !end ||
       !area?.contains(start) ||
       !area.contains(end) ||
-      start?.dataset.part !== row.dataset.part ||
-      end?.dataset.part !== row.dataset.part
+      start.dataset.part !== row.dataset.part ||
+      end.dataset.part !== row.dataset.part
     )
       return
     from = Number(start.dataset.line)
@@ -530,7 +532,7 @@ function commentRange(button: HTMLButtonElement, lines: string[], number: number
     left = span.startOffset
     right = span.endOffset
   }
-  const text = lines.join("\n").replace(/\r\n?/g, "\n")
+  const text = version.text.replace(/\r\n?/g, "\n")
   let offset = 0
   for (let n = 1; n < from; n++) offset = text.indexOf("\n", offset) + 1
   const start = offset + left
@@ -703,7 +705,7 @@ function Comparison({
                             buttons[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus()
                           }}
                           onClick={(event) => {
-                            const range = commentRange(event.currentTarget, lines[side], number)
+                            const range = commentRange(event.currentTarget, diff[side], number)
                             setInvalidSelection(!range)
                             if (range) {
                               event.currentTarget.focus()

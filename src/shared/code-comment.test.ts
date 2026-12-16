@@ -21,7 +21,7 @@ test("R08-AC2 원래 초안과 의견을 그대로 구별하고 선택문 안의
   const quote = "가\r\n```"
   const actual = appendComment(original, feedback, quote)
   expect(actual).toBe(
-    original + "\n\nsrc/제목.md:2:1–3:4\n````\n가\r\n```\n````\n" + feedback.comment,
+    `${original}\n\nsrc/제목.md:2:1–3:4\n\`\`\`\`\n가\r\n\`\`\`\n\`\`\`\`\n${feedback.comment}`,
   )
   expect(commentMatches(original, feedback, actual)).toBe(true)
   expect(commentMatches(original, feedback, actual.replace("가", "나"))).toBe(false)

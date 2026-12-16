@@ -30,7 +30,7 @@ export function appendComment(
   text = feedback.range.expected,
 ) {
   const { open, close } = delimiters(feedback)
-  return (body ? body + "\n\n" : "") + open + text + close
+  return (body ? `${body}\n\n` : "") + open + text + close
 }
 
 // LF로 표시한 선택 안에서만 원문 개행이 다를 수 있다. 기존 입력과 의견은 그대로여야 한다.
