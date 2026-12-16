@@ -6,6 +6,7 @@
 
 1. [현재 상태와 다음 작업](docs/README.md)을 읽는다. 현재 사용자 요청을 우선하고, 이어서 하는 작업이라면 연결된 명세와 마지막 작업 기록을 확인한다.
    - 전체 개발 또는 재개 시 [자율 개발 규칙](docs/development/autonomous-development.md)과 [작업 추적표](docs/development/task-tracker.md)를 따른다. [v1.0](docs/product/PRD.md)은 MVP가 아니다.
+   - 사용자가 [세션별 지시](docs/development/session-prompts.md)의 번호를 지정하면 공통 절차와 그 번호의 첫 미완료 단위만 진행한다. 완료·차단 시 근거와 다음 번호를 남기고 멈춘다.
 2. 변경할 동작과 관련된 코드, 테스트, 기존 결정을 확인한다. 기록과 실제 동작이 다르면 차이를 확인하고 해당 문서를 바로잡는다.
 3. **UI 생성·수정·리뷰 시** 메인과 위임받은 모든 에이전트는 [Q19 이미지](docs/design/assets/q19.png)를 직접 보고 [화면 명세](docs/design/screen-specifications.md)·[원칙](docs/design/design-principles.md)·[규격](docs/design/design-system.md)·[패턴](docs/design/ui-patterns.md)·[UI 검수표](docs/design/ui-checklist.md)를 먼저 읽고 준수한다. 실제 Electron 화면과 전후 캡처를 직접 비교한다. 코드·자동 시험만으로 시각 검수를 통과시키지 않는다.
 
