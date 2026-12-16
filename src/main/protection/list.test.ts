@@ -22,9 +22,8 @@ import {
   afterMutations,
   type Defer,
   objectHelper as helper,
-  mutationWork,
   testMutation,
-  windowsCI,
+  testPreparedRecovery,
 } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import type { Context, OwnerContext, Write } from "./records"
@@ -112,64 +111,36 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   })
   afterMutations(() => rmSync(suite, { recursive: true, force: true }))
 
-  test("같은 폴더의 다른 세션과 준비 중 지점은 제외하고 중단·빈 작업도 세대가 바뀌어도 남긴다", {
-    timeout: windowsCI ? 50_000 : undefined,
-  }, ({ signal }) => {
-    const time = failurePhases("prepare", signal)
-    onTestFailed(time.report)
-    const expired = windowsCI ? Promise.withResolvers<never>() : undefined
-    async function within<T>(ms: number, name: string, run: () => Promise<T>) {
-      if (!expired) return run()
-      const deadline = performance.now() + ms
-      const timer = AbortSignal.timeout(ms)
-      const fail = () => {
-        time.finish()
-        expired.reject(new Error(name))
-      }
-      timer.addEventListener("abort", fail, { once: true })
-      try {
-        const value = await run()
-        if (timer.aborted || performance.now() >= deadline) throw new Error(name)
-        return value
-      } finally {
-        timer.removeEventListener("abort", fail)
-      }
-    }
-    const work = mutationWork(async (defer) => {
-      try {
-        const { ctx, db, latest, first } = await within(30_000, "지점 준비 기한 초과", async () => {
-          const { ctx, db, work, start } = setup(defer, time)
-          const first = await (await start()).finish(1)
-          const changed = await start()
-          writeFileSync(join(work, "추가"), "")
-          const second = await changed.finish(3, true)
-          const third = await (await start()).finish(3)
-          await (await start({ ...ctx, sessionId: "other" })).finish(4)
-          await start()
-          const latest = [
-            { id: second, kind: "checkpoint", createdAt: 3, interrupted: true, files: 1 },
-            { id: third, kind: "checkpoint", createdAt: 3, interrupted: false, files: 0 },
-          ].sort((a, b) => a.id.localeCompare(b.id))
-          return { ctx, db, latest, first }
-        })
-        time.next("lookup")
-        await within(20_000, "목록 확인 기한 초과", async () => {
-          ctx.generation = randomUUID()
-          db.exec("PRAGMA query_only=ON")
-          expect((await recoveryList(ctx)).view).toEqual({
-            items: [
-              ...latest,
-              { id: first, kind: "checkpoint", createdAt: 1, interrupted: false, files: 0 },
-            ],
-            interruptions: [],
-          })
-        })
-      } finally {
-        time.finish()
-      }
-    })
-    return expired ? Promise.race([work, expired.promise]) : work
-  })
+  testPreparedRecovery(
+    "같은 폴더의 다른 세션과 준비 중 지점은 제외하고 중단·빈 작업도 세대가 바뀌어도 남긴다",
+    async (defer, time) => {
+      const { ctx, db, work, start } = setup(defer, time)
+      const first = await (await start()).finish(1)
+      const changed = await start()
+      writeFileSync(join(work, "추가"), "")
+      const second = await changed.finish(3, true)
+      const third = await (await start()).finish(3)
+      await (await start({ ...ctx, sessionId: "other" })).finish(4)
+      await start()
+      const latest = [
+        { id: second, kind: "checkpoint", createdAt: 3, interrupted: true, files: 1 },
+        { id: third, kind: "checkpoint", createdAt: 3, interrupted: false, files: 0 },
+      ].sort((a, b) => a.id.localeCompare(b.id))
+      return { ctx, db, latest, first }
+    },
+    async ({ ctx, db, latest, first }, time) => {
+      time.next("lookup")
+      ctx.generation = randomUUID()
+      db.exec("PRAGMA query_only=ON")
+      expect((await recoveryList(ctx)).view).toEqual({
+        items: [
+          ...latest,
+          { id: first, kind: "checkpoint", createdAt: 1, interrupted: false, files: 0 },
+        ],
+        interruptions: [],
+      })
+    },
+  )
 
   test("명세를 읽는 동안 바뀐 세대나 실행 소유권을 이전 목록과 섞지 않는다", async () => {
     const { ctx, db, start } = setup()
