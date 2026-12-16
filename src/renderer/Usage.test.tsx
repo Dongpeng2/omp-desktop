@@ -102,6 +102,18 @@ test("R07-AC2 이름과 짧은 ID가 같은 세션의 이전 합계를 확인 �
   await user.click(screen.getByRole("button", { name: "프로젝트" }))
   expect(screen.getByRole("rowheader", { name: displayPath })).toBeDefined()
   expect(screen.queryByRole("rowheader", { name: projects[1]!.displayPath })).toBeNull()
+  const peer = { ...projects[1]!, displayPath: "D:\\beta\\desk" }
+  rerender(report([projects[0]!, peer]))
+  expect(screen.getByRole("rowheader", { name: "desk · shared" })).toBeDefined()
+  const literal = {
+    ...peer,
+    projectId: crypto.randomUUID(),
+    workspaceId: crypto.randomUUID(),
+    name: "desk · shared",
+    displayPath: "D:\\beta\\desk · shared",
+  }
+  rerender(report([projects[0]!, peer, literal]))
+  expect(screen.getByRole("rowheader", { name: displayPath })).toBeDefined()
   rerender(report([projects[0]!, { ...projects[1]!, trusted: false }]))
   expect(screen.getByRole("rowheader", { name: "desk" })).toBeDefined()
   expect(screen.queryByText(displayPath)).toBeNull()

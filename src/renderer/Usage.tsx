@@ -132,17 +132,16 @@ function UsageRow({ ko, title, item }: { ko: boolean; title: string; item: Group
 function projectLabels(projects: Project[]) {
   const labels = new Map<string, string>()
   const trusted = projects.filter((project) => project.trusted)
-  for (const [name, group] of Map.groupBy(trusted, (project) => project.name)) {
-    if (group.length === 1) {
-      labels.set(group[0]!.projectId, displayPath(name))
-      continue
-    }
-    const parents = Map.groupBy(group, (project) => project.displayPath.split("\\").at(-2))
-    for (const [parent, peers] of parents) {
-      for (const project of peers) {
-        const label = parent && peers.length === 1 ? `${name} · ${parent}` : project.displayPath
-        labels.set(project.projectId, displayPath(label))
-      }
+  const byName = Map.groupBy(trusted, (project) => project.name)
+  const candidates = Map.groupBy(trusted, (project) => {
+    if (byName.get(project.name)?.length === 1) return project.name
+    const parent = project.displayPath.split("\\").at(-2)
+    return parent ? `${project.name} · ${parent}` : project.displayPath
+  })
+  for (const [label, group] of candidates) {
+    for (const project of group) {
+      const conflict = group.length > 1 && label !== project.name
+      labels.set(project.projectId, displayPath(conflict ? project.displayPath : label))
     }
   }
   return labels
