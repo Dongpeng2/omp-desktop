@@ -74,10 +74,12 @@ function modelResults(
 ) {
   const matches: Command[] = []
   const command = ko ? "모델 변경" : "Change model"
-  const terms = query.split(/\s+/).filter((term) => !"모델 변경 · change model".includes(term))
+  const terms = /^(모델|변경|change|model)$/.test(query)
+    ? null
+    : query.replace(/^(모델\s+변경|change\s+model)(?=\s|$)/, "").match(/\S+/g)
   for (const { provider, id, name } of options.models) {
     const label = `${provider}/${id}`
-    if (terms.length) {
+    if (terms) {
       const text = `${label} ${name}`.toLowerCase()
       if (!terms.every((term) => text.includes(term))) continue
     }
