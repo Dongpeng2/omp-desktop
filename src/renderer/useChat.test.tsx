@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createRef, Profiler } from "react"
 import { afterEach, expect, test, vi } from "vitest"
 import type { ChatState, ChatUpdate, Draft, Options, Send } from "../shared/chat"
+import type { CodeSelection } from "../shared/files"
 import type { Snapshot } from "../shared/session"
 import { SessionView } from "./SessionView"
 
@@ -115,6 +116,91 @@ test("R07-AC1 다른 제공자의 같은 이름 모델과 만료된 호출을 �
   emit({ type: "state", chat: { ...idle, phase: "unknown", seq: 2, warning: "disconnected" } })
   expect(onMeter).toHaveBeenLastCalledWith({ generation: link.generation, value: null })
   expect(live).toHaveBeenCalledTimes(2)
+})
+test("R08-AC2 의견 취소와 불명 응답 확인 모두 자동 전송하지 않고 현재 입력에 정확히 한 번만 붙인다", async () => {
+  const { props, send, draft } = setup()
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false
+    },
+  })
+  const choose = createRef<(code: CodeSelection) => void>()
+  const quote: CodeSelection = {
+    source: { kind: "editor", handle: crypto.randomUUID(), path: "src/theme.ts", revision: 5 },
+    range: {
+      start: 2,
+      end: 8,
+      expected: "선택\n두 줄",
+      startLine: 2,
+      startColumn: 1,
+      endLine: 3,
+      endColumn: 4,
+    },
+  }
+  const input = "지켜야 할 글"
+  const added = input + "\n\nsrc/theme.ts:2:1–3:4\n```\n선택\r\n두 줄\n```\n줄을 맞춰 주세요."
+  const selection = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, error: { code: "cancelled" } })
+    .mockRejectedValueOnce(new Error("disconnected"))
+    .mockResolvedValueOnce(
+      ok({
+        status: "appended",
+        attachmentId: crypto.randomUUID(),
+        draft: { revision: 3, body: added },
+      }),
+    )
+  vi.stubGlobal("desktop", { ...window.desktop, files: { selection } })
+  try {
+    render(
+      <SessionView
+        {...props}
+        active={{ ...active, draft: { revision: 2, body: input } }}
+        comment={choose}
+      />,
+    )
+    await screen.findByRole("combobox", { name: "모델" })
+    const message = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" })
+    act(() => choose.current?.(quote))
+    const review = () => screen.getByRole("button", { name: "초안 검토" })
+    const note = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "수정 요청" })
+    expect(screen.getByText("src/theme.ts:2:1–3:4")).toBeTruthy()
+    fireEvent.change(note, { target: { value: "줄을 맞춰 주세요." } })
+    fireEvent.compositionStart(note)
+    fireEvent.click(review())
+    expect(selection).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(note)
+    fireEvent.click(review())
+    await screen.findByText(/추가하지 않았습니다/)
+    expect(note.value).toBe("줄을 맞춰 주세요.")
+    expect(message.value).toBe(input)
+    fireEvent.click(review())
+    const check = await screen.findByRole("button", { name: "저장 상태 확인" })
+    const pending = screen.getByRole<HTMLDialogElement>("dialog", { name: "코드에 의견 달기" })
+    fireEvent(pending, new Event("cancel", { cancelable: true }))
+    expect(pending.open).toBe(true)
+    expect(message.readOnly).toBe(true)
+    expect(note.readOnly).toBe(true)
+    fireEvent.click(check)
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(message.value).toBe(added.replace("\r\n", "\n"))
+    expect(await props.flush.current?.()).toEqual({ revision: 3, body: added })
+    expect(selection.mock.calls.map(([request]) => request.action)).toEqual([
+      "append",
+      "append",
+      "check",
+    ])
+    expect(selection.mock.calls[2]?.[0].operation).toBe(selection.mock.calls[1]?.[0].operation)
+    expect(send).not.toHaveBeenCalled()
+    expect(draft).not.toHaveBeenCalled()
+  } finally {
+    cleanup()
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal")
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "close")
+  }
 })
 test("R04-AC1 한글 입력을 접수할 때까지 기다렸다가 새 편집만 저장한 뒤 전환한다", async () => {
   const { props, send, draft } = setup()
