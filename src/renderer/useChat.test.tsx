@@ -141,7 +141,7 @@ test("R08-AC2 의견 취소와 불명 응답 확인 모두 자동 전송하지 �
     },
   }
   const input = "지켜야 할 글"
-  const added = input + "\n\nsrc/theme.ts:2:1–3:4\n```\n선택\r\n두 줄\n```\n줄을 맞춰 주세요."
+  const added = `${input}\n\nsrc/theme.ts:2:1–3:4\n\`\`\`\n선택\r\n두 줄\n\`\`\`\n줄을 맞춰 주세요.`
   const selection = vi
     .fn()
     .mockResolvedValueOnce({ ok: false, error: { code: "cancelled" } })

@@ -137,7 +137,7 @@ test("R08-AC2 응답이 끊기면 같은 시도의 읽기 확인만 허용하고
   selection
     .mockRejectedValueOnce(new Error("연결 예외 원문"))
     .mockResolvedValueOnce(appended({ ...attached, revision: 6 }))
-    .mockResolvedValueOnce(appended({ ...attached, body: attached.body + "!" }))
+    .mockResolvedValueOnce(appended({ ...attached, body: `${attached.body}!` }))
     .mockReturnValueOnce(checking.promise)
   const input = structuredClone(feedback)
   await act(async () => {
