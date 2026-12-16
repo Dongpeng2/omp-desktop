@@ -5,32 +5,46 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  promises,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { open } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { type BrowserWindow, type IpcMainInvokeEvent, ipcMain } from "electron"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { recordedRolesApi } from "../shared/catalog"
 import { changesApi } from "../shared/changes"
 import { chatApi } from "../shared/chat"
 import { filesApi } from "../shared/files"
+import type { Operation } from "../shared/ipc"
+import { projectApi } from "../shared/runtime-api"
 import { sessionApi } from "../shared/session"
+import { Chat } from "./chat"
 import { openDatabase } from "./database"
 import * as dialogs from "./dialogs"
 import { gitCommand } from "./git/command"
 import { bindWindow, DesktopError } from "./ipc"
 import { readProfile } from "./omp/profile"
 import type { Rpc } from "./omp/rpc"
+import { bindProjects } from "./project-actions"
 import { Projects } from "./projects"
+import * as mutation from "./protection/mutation"
+import { objectHelper } from "./protection/object-helper.fixture"
 import { Requests } from "./requests"
 import { Runtime } from "./runtime"
 import { Sessions } from "./sessions"
+import { ask } from "./tools/ask.fixture"
 import { OmpUpdates } from "./updates/omp"
+
+vi.mock(import("node:fs/promises"), async (original) => {
+  const fs = await original()
+  return { ...fs, open: vi.fn(fs.open) }
+})
 
 vi.mock("electron", () => ({
   app: { isPackaged: false },
@@ -54,6 +68,7 @@ async function connected(models = [model]) {
   onTestFinished(() => {
     process.env = env
     vi.mocked(ipcMain.handle).mockClear()
+    vi.mocked(open).mockReset()
     db.close()
     rmSync(home, { recursive: true, force: true })
   })
@@ -72,7 +87,11 @@ async function connected(models = [model]) {
   const project = projects.accept(projects.candidate(cwd).candidateId)
   const { projectId, workspaceId } = project
   const mainFrame = { url: "app://fixture" }
-  const sender = Object.assign(new EventEmitter(), { mainFrame, isDestroyed: () => false })
+  const sender = Object.assign(new EventEmitter(), {
+    mainFrame,
+    isDestroyed: () => false,
+    send: vi.fn(),
+  })
   const win = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     webContents: sender,
@@ -80,7 +99,9 @@ async function connected(models = [model]) {
   const runtime = new Runtime(win, db, data, () => true, new OmpUpdates(vi.fn()))
   const sessions = new Sessions(win, db, projects, runtime, () => true, data)
   const log = vi.fn()
-  sessions.bind(bindWindow(win, mainFrame.url, log))
+  const handle = bindWindow(win, mainFrame.url, log)
+  sessions.bind(handle)
+  bindProjects(handle, win, db, projects, runtime, () => true, sessions)
   const invoke = (name: string, input: unknown) => {
     const handle = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === name)?.[1]
     if (!handle) throw new Error(`Missing handler: ${name}`)
@@ -88,73 +109,173 @@ async function connected(models = [model]) {
     return handle(event, { requestId: randomUUID(), input })
   }
 
-  // 새 연결과 대화 선택기 준비까지 합성 응답을 재생한다. 이후 조회는 RPC를 쓰면 안 된다.
-  let sessionId = ""
-  const request = vi.fn(async (command: string) => {
-    if (command === "new_session") {
-      sessionId = randomUUID()
-      const slot = JSON.stringify({ type: "title", v: 1, title: "", updatedAt: "", pad: "" })
-      const header = JSON.stringify({ type: "session", version: 3, id: sessionId, cwd })
-      writeFileSync(join(store, `${sessionId}.jsonl`), `${slot.padEnd(255)}\n${header}\n`)
-      return { cancelled: false }
-    }
-    if (command === "get_state")
-      return {
-        sessionId,
-        sessionFile: join(store, `${sessionId}.jsonl`),
-        messageCount: 0,
-        model: { ...model, api: "openai-completions" },
-        thinkingLevels: ["low"],
-        dumpTools: [],
-        goal: null,
-        autoCompactionEnabled: false,
-        interruptMode: "wait",
-        steeringMode: "one-at-a-time",
-        followUpMode: "one-at-a-time",
-        isSettled: true,
-        isStreaming: false,
-        isCompacting: false,
-        hasPendingAsyncWork: false,
-        queuedMessageCount: 0,
-        queuedMessages: { steering: [], followUp: [], liveSteered: 0 },
-      }
-    if (command === "get_messages_page") return { messages: [], totalMessages: 0 }
-    if (command === "set_interrupt_mode") return
-    if (command === "get_available_models") return { models }
-    if (command === "get_available_thinking_levels") return { levels: ["low"] }
-    throw new Error(command)
-  })
+  async function ok<I, O>(op: Operation<I, O>, input: I) {
+    const result = op.response.parse(await invoke(op.channel, input))
+    if (!result.ok) throw new Error(`${op.channel}: ${result.error.code}`)
+    return result.data
+  }
+
+  const request = vi.fn()
+  const cut: {
+    afterHistory?: "state" | "file"
+    nextState?: boolean
+    delayExit?: boolean
+    notify?: () => void
+  } = {}
+  let latest: Rpc
+  let firstFile = ""
   const { agent, fingerprint } = readProfile(cwd)
   function verify() {
     if (readProfile(cwd).fingerprint !== fingerprint) throw new DesktopError("conflict")
   }
   const check = vi.fn(verify)
-  const start = vi.spyOn(runtime, "startSession").mockImplementation(async (_path, _, seed) => {
-    sessionId = seed
-    return {
-      agent,
-      fingerprint,
-      rpc: { request, close: vi.fn() } as unknown as Rpc,
-      chat: { check, paths: [] },
-    }
-  })
-  const opened = sessionApi.create.response.parse(
-    await invoke(sessionApi.create.channel, { projectId, workspaceId }),
-  )
-  if (!opened.ok) throw new Error(opened.error.code)
-  const key = {
-    projectId,
-    workspaceId,
-    sessionId: opened.data.session.sessionId,
-    generation: opened.data.generation,
-  }
+  const start = vi
+    .spyOn(runtime, "startSession")
+    .mockImplementation(async (_path, _, seed, onExit, _frame, mode) => {
+      let sessionId = seed
+      let sessionName = ""
+      let messages: unknown[] = []
+      let dumpTools: unknown[] = mode ? [ask] : []
+      let thinkingLevel: unknown
+      let disconnected = false
+      let readHistory = false
+      const rpc = {
+        get disconnected() {
+          return disconnected
+        },
+        close() {
+          if (disconnected) return
+          disconnected = true
+          if (cut.delayExit) cut.notify = () => onExit(rpc)
+          else onExit(rpc)
+        },
+        async request(command: string, input?: Record<string, unknown>) {
+          request(command)
+          if (disconnected) throw new DesktopError("disconnected")
+          if (command === "get_session_lease") return { held: [], unknown: [] }
+          if (command === "switch_session") {
+            const path = String(input?.sessionPath)
+            sessionId = basename(path, ".jsonl")
+            const [slot, , message] = readFileSync(path, "utf8").split("\n")
+            if (!slot) throw new Error("missing title slot")
+            sessionName = JSON.parse(slot).title
+            messages = message ? [JSON.parse(message).message] : []
+            return { cancelled: false }
+          }
+          if (command === "new_session") {
+            sessionId = randomUUID()
+            const path = join(store, `${sessionId}.jsonl`)
+            firstFile ||= path
+            const slot = JSON.stringify({ type: "title", v: 1, title: "", updatedAt: "", pad: "" })
+            const header = JSON.stringify({ type: "session", version: 3, id: sessionId, cwd })
+            writeFileSync(path, `${slot.padEnd(255)}\n${header}\n`)
+            return { cancelled: false }
+          }
+          if (command === "set_host_tools") {
+            const tools = input?.tools as { name: string; loadMode: string }[]
+            dumpTools = [ask, ...tools.map(({ loadMode, ...tool }) => tool)]
+            return { toolNames: tools.map((tool) => tool.name) }
+          }
+          if (command === "get_state") {
+            const sessionFile = join(store, `${sessionId}.jsonl`)
+            if (cut.nextState || (readHistory && cut.afterHistory === "state")) {
+              cut.nextState = false
+              queueMicrotask(rpc.close)
+            }
+            if (readHistory && cut.afterHistory === "file") {
+              vi.mocked(open).mockImplementationOnce(async (...args) => {
+                const handle = await promises.open(...args)
+                if (args[0] === sessionFile) await rpc.close()
+                return handle
+              })
+            }
+            readHistory = false
+            return {
+              sessionId,
+              sessionName,
+              sessionFile,
+              messageCount: messages.length,
+              model: { ...model, api: "openai-completions" },
+              thinkingLevels: ["low"],
+              thinkingLevel,
+              configuredThinkingLevel: thinkingLevel,
+              dumpTools,
+              todoPhases: [],
+              goal: null,
+              autoCompactionEnabled: false,
+              interruptMode: "wait",
+              steeringMode: "one-at-a-time",
+              followUpMode: "one-at-a-time",
+              isSettled: true,
+              isStreaming: false,
+              isCompacting: false,
+              hasPendingAsyncWork: false,
+              queuedMessageCount: 0,
+              queuedMessages: { steering: [], followUp: [], liveSteered: 0 },
+            }
+          }
+          if (command === "get_messages_page") {
+            readHistory = true
+            return { messages, totalMessages: messages.length }
+          }
+          if (command === "set_thinking_level") {
+            thinkingLevel = input?.level
+            return
+          }
+          if (command === "prompt") return
+          if (command === "set_interrupt_mode") return
+          if (command === "get_available_models") return { models }
+          if (command === "get_available_thinking_levels") return { levels: ["low"] }
+          throw new Error(command)
+        },
+      } as unknown as Rpc
+      latest = rpc
+      return { agent, fingerprint, rpc, chat: { check, paths: [] } }
+    })
+  const where = { projectId, workspaceId }
+  const opened = await ok(sessionApi.create, where)
+  const scope = { ...where, sessionId: opened.session.sessionId }
+  const key = { ...scope, generation: opened.generation }
   const view = chatApi.view.response.parse(await invoke(chatApi.view.channel, key))
   if (!view.ok || !view.data.options) throw new Error("missing choices")
   request.mockClear()
   start.mockClear()
   check.mockClear()
+  function cutOnRecovery() {
+    let interrupted: Chat["key"] | undefined
+    const reopen = Chat.prototype.reopen
+    const spy = vi.spyOn(Chat.prototype, "reopen").mockImplementationOnce(async function (
+      this: Chat,
+      ids,
+    ) {
+      await reopen.call(this, ids)
+      interrupted = this.key
+      await latest.close()
+    })
+    onTestFinished(() => {
+      spy.mockRestore()
+    })
+    return () => {
+      if (!interrupted) throw new Error("복구 경계에 도달하지 않음")
+      return interrupted
+    }
+  }
+  async function selected(sessionId: string) {
+    expect(await ok(projectApi.list, {})).toMatchObject({
+      selectedProjectId: projectId,
+      selectedSessionId: sessionId,
+    })
+  }
   return {
     invoke,
+    ok,
+    where,
+    scope,
+    opened,
+    firstFile,
+    selected,
+    cut,
+    cutOnRecovery,
     key,
     log,
     request,
@@ -171,6 +292,317 @@ async function connected(models = [model]) {
     win,
   }
 }
+
+const dropped = { ok: false, error: { code: "disconnected", retryable: true } }
+const stale = { ok: false, error: { code: "stale" } }
+
+test.each(["state", "file"] as const)(
+  "R03-AC2 원본 확인 중 끊긴 Local을 등록하지 않고 명시적으로 새 대화를 연다 (%s)",
+  async (moment) => {
+    const { invoke, ok, where, scope, key, cut, cwd, selected } = await connected()
+    const draft = await ok(sessionApi.draft, { ...scope, body: "이전 초안", revision: 0 })
+    cut.afterHistory = moment
+    expect(await invoke(sessionApi.create.channel, where)).toMatchObject(dropped)
+    await selected(scope.sessionId)
+    expect(await ok(sessionApi.list, { folder: "active", query: "" })).toMatchObject([scope])
+
+    cut.afterHistory = undefined
+    const created = await ok(sessionApi.create, where)
+    const next = { ...where, sessionId: created.session.sessionId, generation: created.generation }
+    expect(next.sessionId).not.toBe(scope.sessionId)
+    expect(next.generation).not.toBe(key.generation)
+    expect(created).toMatchObject({
+      workspace: { ...where, kind: "local", displayPath: cwd },
+      draft: { body: "", revision: 0 },
+      history: { messages: [], totalMessages: 0 },
+    })
+    await selected(next.sessionId)
+    expect(await ok(sessionApi.list, { folder: "active", query: "" })).toContainEqual(
+      created.session,
+    )
+    expect((await ok(chatApi.view, next)).options?.model).toEqual({ provider: "vllm", id: "alpha" })
+    expect(await ok(sessionApi.history, next)).toEqual(created.history)
+    expect((await ok(sessionApi.open, scope)).draft).toEqual(draft)
+  },
+)
+
+test("R03-AC7 사용 중인 세대도 원본 확인 중 끊기면 다시 선택하지 않는다", async () => {
+  const { invoke, ok, scope, key, cut, selected } = await connected()
+  const draft = await ok(sessionApi.draft, { ...scope, body: "같은 대화", revision: 0 })
+  const before = await ok(sessionApi.list, { folder: "active", query: "" })
+  cut.afterHistory = "file"
+  expect(await invoke(sessionApi.open.channel, scope)).toMatchObject(dropped)
+  await selected(scope.sessionId)
+  expect(await ok(sessionApi.list, { folder: "active", query: "" })).toEqual(before)
+  expect(await invoke(chatApi.view.channel, key)).toMatchObject(stale)
+  cut.afterHistory = undefined
+  const resumed = await ok(sessionApi.open, scope)
+  expect(resumed.generation).not.toBe(key.generation)
+  expect(resumed.draft).toEqual(draft)
+})
+
+test("R03-AC7 종료 알림 전에도 끊긴 세대로 조회하거나 보류 입력을 옮기지 못한다", async () => {
+  const { invoke, ok, scope, key, cut, db, selected } = await connected()
+  const requests = new Requests(db)
+  const id = randomUUID()
+  const runId = randomUUID()
+  const body = "회수한 원래 입력"
+  const saved = await ok(sessionApi.draft, { ...scope, body, revision: 0 })
+  requests.prepare(scope, { ...saved, id, runId, kind: "prompt", anchor: "" })
+  const blank = requests.ack(scope, id)
+  requests.finish(scope, runId, "unknown", [])
+  cut.afterHistory = "file"
+  cut.delayExit = true
+  expect(await invoke(sessionApi.open.channel, scope)).toMatchObject(dropped)
+  if (!cut.notify) throw new Error("종료 알림이 지연되지 않음")
+  const take = { ...key, id, action: "take", revision: blank.revision }
+  expect.soft(await invoke(chatApi.view.channel, key)).toMatchObject(stale)
+  expect.soft(await invoke(chatApi.resolve.channel, take)).toMatchObject(stale)
+  expect(await invoke(sessionApi.tools.channel, { ...key, mode: null })).toMatchObject(stale)
+  await selected(scope.sessionId)
+
+  cut.notify()
+  cut.afterHistory = undefined
+  cut.delayExit = false
+  const resumed = await ok(sessionApi.open, scope)
+  expect(resumed.draft).toEqual(blank)
+  const active = { ...scope, generation: resumed.generation }
+  expect((await ok(chatApi.view, active)).chat.held).toEqual([
+    { id, runId, kind: "prompt", body, reason: "unknown" },
+  ])
+  expect(
+    (await ok(chatApi.resolve, { ...active, id, action: "take", revision: blank.revision })).draft,
+  ).toEqual({ body, revision: blank.revision + 1 })
+})
+
+test("R03-AC7 실행 중 재확인에서 끊기면 체크포인트를 정산하고 입력을 다시 연다", async () => {
+  const { SystemDrive, SystemRoot } = process.env
+  const { ok, invoke, key, scope, sender, cut, db } = await connected()
+  Object.assign(process.env, { SystemDrive, SystemRoot })
+  vi.stubGlobal("__MUTATION_SHA256__", objectHelper.sha256)
+  const start = mutation.startHelper
+  const helper = vi
+    .spyOn(mutation, "startHelper")
+    .mockImplementation((_, parent) => start(objectHelper, parent))
+  const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(undefined)
+  onTestFinished(() => {
+    confirm.mockRestore()
+    helper.mockRestore()
+    vi.unstubAllGlobals()
+  })
+  const enabled = await ok(sessionApi.tools, { ...key, mode: "implement" })
+  const active = { ...scope, generation: enabled.generation }
+  await ok(chatApi.view, active)
+  const choice = { model: { provider: "vllm", id: "alpha" }, thinking: "low" }
+  await ok(chatApi.choose, { ...active, ...choice })
+  const body = "구현 실행 중인 입력"
+  const draft = await ok(sessionApi.draft, { ...scope, body, revision: 0 })
+  const sent = await ok(chatApi.send, {
+    ...active,
+    ...choice,
+    ...draft,
+    kind: "prompt",
+    mode: "always-ask",
+  })
+  const point = db.prepare("SELECT state FROM checkpoints WHERE runId=?")
+  expect(point.get(sent.runId)).toEqual({ state: "ready" })
+  const exit = Promise.withResolvers<void>()
+  sender.send.mockImplementation((channel, event) => {
+    if (channel === "session:disconnected" && event.generation === active.generation) exit.resolve()
+  })
+  cut.nextState = true
+  expect(await invoke(sessionApi.open.channel, scope)).toMatchObject(dropped)
+  await exit.promise
+  expect(point.get(sent.runId)).toEqual({ state: "interrupted" })
+  expect(await invoke(chatApi.view.channel, active)).toMatchObject(stale)
+  const resumed = await ok(sessionApi.open, scope)
+  expect(resumed.generation).not.toBe(active.generation)
+  expect(resumed.draft).toEqual(sent.draft)
+  const { chat } = await ok(chatApi.view, { ...scope, generation: resumed.generation })
+  expect(chat.held).toMatchObject([{ runId: sent.runId, body, reason: "unknown" }])
+})
+
+test.each(["open", "restore"] as const)(
+  "R03-AC6·7 복구 중 단절되면 선택과 목록을 유지하고 재시도에서만 원본을 연다 (%s)",
+  async (action) => {
+    const { invoke, ok, where, scope, key, opened, firstFile, selected, cutOnRecovery } =
+      await connected()
+    const draft = await ok(sessionApi.draft, { ...scope, body: "대상 초안", revision: 0 })
+    const archived = action === "restore"
+    if (archived)
+      await ok(sessionApi.edit, { ...scope, revision: opened.session.revision, action: "archive" })
+    const other = await ok(sessionApi.create, where)
+    const previous = { ...where, sessionId: other.session.sessionId }
+    const previousDraft = await ok(sessionApi.draft, {
+      ...previous,
+      body: "선택한 초안",
+      revision: 0,
+    })
+    const list = () => ok(sessionApi.list, { folder: archived ? "archived" : "active", query: "" })
+    const before = await list()
+    const target = before.find((entry) => entry.sessionId === scope.sessionId)
+    if (!target) throw new Error("missing session")
+
+    // 닫힌 원본에만 제목과 이력을 남겨 색인의 조기 갱신과 다른 세션의 재개를 구별한다.
+    const [, header] = readFileSync(firstFile, "utf8").split("\n")
+    const slot = JSON.stringify({ type: "title", v: 1, title: "Original", updatedAt: "", pad: "" })
+    const row = JSON.stringify({
+      type: "message",
+      id: "a",
+      parentId: null,
+      timestamp: "2026-12-14T00:00:00Z",
+      message: { role: "user", content: "저장된 이력" },
+    })
+    writeFileSync(firstFile, `${slot.padEnd(255)}\n${header}\n${row}\n`)
+    const restore = { ...scope, revision: target.revision, action: "restore" as const }
+    const failed = cutOnRecovery()
+    const reply = archived
+      ? await invoke(sessionApi.edit.channel, restore)
+      : await invoke(sessionApi.open.channel, scope)
+    expect(reply).toMatchObject(dropped)
+    expect(await invoke(chatApi.view.channel, failed())).toMatchObject(stale)
+    await selected(previous.sessionId)
+    expect(await list()).toEqual(before)
+
+    const resumed = archived
+      ? (await ok(sessionApi.edit, restore)).opened
+      : await ok(sessionApi.open, scope)
+    if (!resumed) throw new Error("missing restored session")
+    expect(resumed).toMatchObject({
+      workspace: opened.workspace,
+      session: { ...scope, folder: "active", title: "Original" },
+      model: { provider: "vllm", id: "alpha" },
+      draft,
+      history: { messages: [{ role: "user", text: "저장된 이력" }], totalMessages: 1 },
+    })
+    await selected(scope.sessionId)
+    expect([key.generation, failed().generation]).not.toContain(resumed.generation)
+    expect(await invoke(chatApi.view.channel, key)).toMatchObject(stale)
+    const active = { ...scope, generation: resumed.generation }
+    expect((await ok(chatApi.view, active)).options).toBeDefined()
+    expect(await ok(sessionApi.history, active)).toEqual(resumed.history)
+    expect((await ok(sessionApi.open, previous)).draft).toEqual(previousDraft)
+  },
+)
+
+test("R03-AC7 재연결이 끊겨도 미확인 입력을 순서대로 보관하고 자동 전송하지 않는다", async () => {
+  const { ok, invoke, scope, where, db, request, cutOnRecovery } = await connected()
+  const requests = new Requests(db)
+  const runId = randomUUID()
+  const held = []
+  let revision = 0
+  for (const kind of ["prompt", "steer", "followUp"] as const) {
+    const id = randomUUID()
+    const body = `전달 미확인 ${kind}`
+    const saved = await ok(sessionApi.draft, { ...scope, revision, body })
+    requests.prepare(scope, { ...saved, id, runId, kind, anchor: "" })
+    revision = requests.ack(scope, id).revision
+    held.push({ id, runId, kind, body, reason: "unknown" })
+  }
+  const draft = await ok(sessionApi.draft, { ...scope, revision, body: "다음 초안" })
+  await ok(sessionApi.create, where)
+  cutOnRecovery()
+  expect(await invoke(sessionApi.open.channel, scope)).toMatchObject(dropped)
+  expect(requests.held(scope)).toEqual(held)
+  const resumed = await ok(sessionApi.open, scope)
+  expect(resumed.draft).toEqual(draft)
+  const { chat } = await ok(chatApi.view, { ...scope, generation: resumed.generation })
+  expect(chat.held).toEqual(held)
+  expect(chat.phase).toBe("unknown")
+  expect(request).not.toHaveBeenCalledWith("prompt")
+})
+
+test("R03-AC7 재연결 중 회수한 입력과 별도 초안을 보존하고 만료한 구현 승인을 되살리지 않는다", async () => {
+  const { ok, invoke, key, scope, where, db, request, selected, cutOnRecovery } = await connected()
+  const requests = new Requests(db)
+  const blank = await ok(sessionApi.draft, { ...scope, body: "", revision: 0 })
+  requests.setToolMode(scope, "plan")
+  const id = randomUUID()
+  const runId = randomUUID()
+  const body = "이전에 승인한 입력"
+  const proof = requests.approve(
+    key,
+    {
+      id: randomUUID(),
+      revision: 1,
+      text: body,
+      model: { provider: "vllm", id: "alpha" },
+      mode: "always-ask",
+    },
+    id,
+    blank.revision,
+  )
+  requests.prepare(
+    scope,
+    { id, runId, body, kind: "prompt", anchor: "", revision: proof.draftRevision },
+    "implement",
+    proof,
+  )
+  const draft = await ok(sessionApi.draft, {
+    ...scope,
+    body: "별도 초안",
+    revision: proof.draftRevision,
+  })
+  const other = await ok(sessionApi.create, where)
+  const failed = cutOnRecovery()
+  expect(await invoke(sessionApi.open.channel, scope)).toMatchObject(dropped)
+  await selected(other.session.sessionId)
+  expect(await invoke(chatApi.view.channel, failed())).toMatchObject(stale)
+  const held = [{ id, runId, body, kind: "prompt", reason: "unknown" }]
+  expect(requests.held(scope)).toEqual(held)
+  expect(() => requests.ack(scope, id, proof)).toThrow("denied")
+  expect(requests.ack(scope, id)).toEqual(draft)
+
+  const resumed = await ok(sessionApi.open, scope)
+  expect(resumed.draft).toEqual(draft)
+  const { chat, options } = await ok(chatApi.view, { ...scope, generation: resumed.generation })
+  expect(options).toBeDefined()
+  expect(chat).toMatchObject({
+    phase: "unknown",
+    held,
+    tools: { mode: "plan", remembered: false, requests: [] },
+  })
+  expect(request).not.toHaveBeenCalledWith("prompt")
+})
+
+test.each([null, "implement"] as const)(
+  "R03-AC7 도구 전환 중 단절되면 재개 후에도 원래 모드와 초안이 남는다 (요청: %s)",
+  async (mode) => {
+    const { ok, invoke, key, scope, selected, cutOnRecovery } = await connected()
+    const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(undefined)
+    onTestFinished(() => {
+      confirm.mockRestore()
+    })
+    const draft = await ok(sessionApi.draft, { ...scope, body: "전환 전 입력", revision: 0 })
+    const prior = mode ? undefined : "implement"
+    const current = mode
+      ? key
+      : {
+          ...scope,
+          generation: (await ok(sessionApi.tools, { ...key, mode: "implement" })).generation,
+        }
+    expect((await ok(chatApi.view, current)).chat.tools?.mode).toBe(prior)
+    const before = await ok(sessionApi.list, { folder: "active", query: "" })
+    const failed = cutOnRecovery()
+    expect(await invoke(sessionApi.tools.channel, { ...current, mode })).toMatchObject(dropped)
+    await selected(scope.sessionId)
+    expect(await ok(sessionApi.list, { folder: "active", query: "" })).toEqual(before)
+    for (const old of [current, failed()]) {
+      expect(await invoke(chatApi.view.channel, old)).toMatchObject(stale)
+      expect(await invoke(sessionApi.tools.channel, { ...old, mode })).toMatchObject(stale)
+    }
+    const resumed = await ok(sessionApi.open, scope)
+    const active = { ...scope, generation: resumed.generation }
+    expect(resumed.draft).toEqual(draft)
+    expect((await ok(chatApi.view, active)).chat.tools?.mode).toBe(prior)
+    const switched = await ok(sessionApi.tools, { ...active, mode })
+    expect(switched.generation).not.toBe(active.generation)
+    expect(switched.draft).toEqual(draft)
+    const view = await ok(chatApi.view, { ...scope, generation: switched.generation })
+    expect(view.options).toBeDefined()
+    expect(view.chat.tools?.mode).toBe(mode ?? undefined)
+  },
+)
 
 async function codeEditor() {
   const connection = await connected()
