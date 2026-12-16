@@ -103,7 +103,7 @@ export function bindReports(
         management = current?.management
         return {
           runtime: { version: current?.version, protocol: current?.protocol, state },
-          pids: runtime.pids,
+          processes: runtime.reportProcesses,
         }
       })
       preview = { reportId: randomUUID(), report: format(report, korean(), management) }
