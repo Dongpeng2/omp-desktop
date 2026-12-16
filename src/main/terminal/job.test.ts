@@ -112,11 +112,16 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     return { key, worker, job, proof }
   }
 
-  async function observe(key: string, evidence = "0 0 0 0", mode = "OBSERVE") {
+  async function observe(key: string, evidence = "0 0 0 0", mode = "OBSERVE", reason = "") {
+    let diagnostic = ""
     const probe = start(helper)
+    probe.child.stderr.on("data", (part) => {
+      diagnostic += part
+    })
     probe.child.stdin.end(`${mode} ${key} ${evidence}\n`)
     const result = await probe.line()
     expect(await probe.closed).toBe(0)
+    expect(diagnostic).toBe(reason)
     return result
   }
 
@@ -136,8 +141,11 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     const workerPair = `${worker.child.pid} ${workerTime}`
     const helperPair = `${job.child.pid} ${helperTime}`
     expect(await observe(key)).toBe("HELD")
-    expect(await observe(missing, `${workerPair} ${helperPair}`, "SETTLE")).toBe("HELD")
-    expect(await observe(missing, "0 0 0 0", "SETTLE")).toBe("HELD")
+    expect(await observe(missing, `${workerPair} ${helperPair}`, "SETTLE", "2")).toBe("HELD")
+    expect(await observe(key, `${worker.child.pid} 1 ${job.child.pid} 1`, "SETTLE", "6")).toBe(
+      "HELD",
+    )
+    expect(await observe(missing, "0 0 0 0", "SETTLE", "1")).toBe("HELD")
     expect(await observe(missing, `${workerPair} 0 0`)).toBe("HELD")
     expect(await observe(missing, `0 0 ${helperPair}`)).toBe("HELD")
     expect(await observe(missing, `${worker.child.pid} 1 ${job.child.pid} 1`)).toBe("EMPTY")
@@ -328,7 +336,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
         expect(await settling).toBe("EMPTY")
       } else if (kind !== "transient") {
         expect(await observe(key, pairs)).toBe(kind === "job" ? "HELD" : "EMPTY")
-        if (kind === "job") expect(await observe(key, pairs, "SETTLE")).toBe("HELD")
+        if (kind === "job") expect(await observe(key, pairs, "SETTLE", "7")).toBe("HELD")
         observer.child.stdin.end()
       }
       expect(await observer.closed).toBe(0)
