@@ -128,7 +128,14 @@ measured(
           await expect(rows).toHaveCount(2)
           await expect(rows.filter({ hasText: "113" })).toHaveCount(1)
           await expect(rows.filter({ hasText: "224" })).toHaveCount(1)
+          const alpha = rows.filter({ hasText: "공유 · alpha" })
+          const beta = rows.filter({ hasText: "공유 · beta" })
+          await expect(alpha.getByRole("cell", { name: "113", exact: true })).toBeVisible()
+          await expect(beta.getByRole("cell", { name: "224", exact: true })).toBeVisible()
         }
+        await rows.last().scrollIntoViewIfNeeded()
+        await expect(rows.first()).toBeInViewport({ ratio: 1 })
+        await expect(rows.last()).toBeInViewport({ ratio: 1 })
         await expect(dialog.getByRole("button", { name: ko ? "닫기" : "Close" })).toBeInViewport({
           ratio: 1,
         })

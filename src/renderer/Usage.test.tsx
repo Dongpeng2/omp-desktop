@@ -88,7 +88,10 @@ test("R07-AC2 이름과 짧은 ID가 같은 세션의 이전 합계를 확인 �
     usage: { report: async () => ({ ok: true, data: { sources, totals } }) },
   })
   const user = userEvent.setup()
-  render(<UsageDialog active={active} ko connected projects={projects} onClose={vi.fn()} />)
+  const report = (items: typeof projects) => (
+    <UsageDialog active={active} ko connected projects={items} onClose={vi.fn()} />
+  )
+  const { rerender } = render(report(projects))
   const detail = (await screen.findByText("확인 필요 · 2개 세션")).parentElement!
   const [saved, missing] = within(detail).getAllByText(/오래됨|미확인/)
   expect(saved?.textContent).toContain(sessions[0])
@@ -96,4 +99,10 @@ test("R07-AC2 이름과 짧은 ID가 같은 세션의 이전 합계를 확인 �
   await user.click(screen.getByRole("button", { name: "세션" }))
   expect(screen.getByRole("row", { name: new RegExp(sessions[0]!) }).textContent).toContain("14")
   expect(screen.queryByRole("row", { name: new RegExp(sessions[1]!) })).toBeNull()
+  await user.click(screen.getByRole("button", { name: "프로젝트" }))
+  expect(screen.getByRole("rowheader", { name: displayPath })).toBeDefined()
+  expect(screen.queryByRole("rowheader", { name: projects[1]!.displayPath })).toBeNull()
+  rerender(report([projects[0]!, { ...projects[1]!, trusted: false }]))
+  expect(screen.getByRole("rowheader", { name: "desk" })).toBeDefined()
+  expect(screen.queryByText(displayPath)).toBeNull()
 })
