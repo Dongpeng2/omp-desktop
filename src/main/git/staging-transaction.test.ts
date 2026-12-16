@@ -1,6 +1,5 @@
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import { createHash, hash, randomUUID } from "node:crypto"
-import { once } from "node:events"
 import {
   copyFileSync,
   lstatSync,
@@ -16,11 +15,10 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
-import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
 import { deflateSync, inflateSync } from "node:zlib"
-import { afterAll, beforeAll, expect, test } from "vitest"
+import { afterAll, beforeAll, expect, onTestFailed, test } from "vitest"
 import { openDatabase, validate } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
@@ -35,6 +33,7 @@ import { confirmIndexIntent, indexIntent } from "./index-intent"
 import { source as gitSource, Review } from "./review"
 import { prepareStaging, reopenStaging, stagingRecord } from "./staging-owner"
 import { stagingReceipt } from "./staging-receipt"
+import { startWriter, waitForWriters } from "./writer.fixture"
 
 let base: string
 let indexProbe: { path: string; sha256: string }
@@ -51,7 +50,8 @@ beforeAll(() => {
   )
   indexProbe = { path: join(output, "mutation.exe"), sha256 }
 })
-afterAll(() => {
+afterAll(async () => {
+  await waitForWriters()
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
 })
 
@@ -785,6 +785,8 @@ async function take() {
   assert(!line.done)
   return line.value
 }
+console.log("BOOT")
+assert.equal(await take(), "START")
 const { db, objectRow, current, proposal, o1, i1, source, next, previous, fault, restore } = JSON.parse(await take())
 const journal = new DatabaseSync(db)
 journal.exec("PRAGMA synchronous=FULL")
@@ -956,22 +958,26 @@ function recover(hasObject: boolean, index: string) {
   return index === "original" ? "not-applied" : "unverified"
 }
 
-function launchOwner(timeout = 5000) {
-  const parent = spawn(
-    process.execPath,
-    ["--input-type=module", "-e", owner, join(base, "probe", "mutation.exe")],
-    {
-      cwd: base,
-      timeout,
-      windowsHide: true,
-      env: { SystemRoot: process.env.SystemRoot, TEMP: base, TMP: base },
-    },
+async function launchOwner(timeout = 5000) {
+  const { parent, closed, lines, finish } = await startWriter(
+    base,
+    owner,
+    join(base, "probe", "mutation.exe"),
+    timeout,
   )
-  const closed = once(parent, "close")
-  const lines = createInterface({ input: parent.stdout })[Symbol.asyncIterator]()
-  const readLine = async () => (await lines.next()).value
+  let last = "START"
+  onTestFailed(() => console.error("[transaction]", last))
+  const readLine = async () => {
+    const line = await lines.next()
+    if (line.done) throw new Error(`트랜잭션 응답 중단: ${last} 이후`)
+    last =
+      /^(?:OBJECT|REUSED|CREATED|DONE|VERIFIED|PREPARED|FRESHENED|RECEIVED|RECORDED|INDEX|READY|INDEXED|RESTORE)(?= |$)/.exec(
+        line.value,
+      )?.[0] ?? "응답"
+    return line.value
+  }
   const go = () => parent.stdin.write("GO\n")
-  return { parent, closed, readLine, go }
+  return { parent, closed, readLine, go, finish }
 }
 
 function checkResidue(target: string, temp: string, created: boolean) {
@@ -991,7 +997,7 @@ async function exercise(fault: string, format: Format = "sha1", reuse = false) {
   const sample = await fixture(format, reuse)
   const { db, objectRow, proposal, current, source, next, o1, i1, target, temp, before, index } =
     sample
-  const { parent, closed, readLine, go } = launchOwner()
+  const { parent, closed, readLine, go, finish } = await launchOwner()
   const lock = `${index}.lock`
   const residue = fault.startsWith("O1-")
   const denied = fault === "missing" || fault === "changed"
@@ -1106,8 +1112,7 @@ async function exercise(fault: string, format: Format = "sha1", reuse = false) {
       )
     }
   } finally {
-    if (!parent.signalCode && parent.exitCode === null) parent.kill()
-    await closed
+    await finish()
   }
 }
 
@@ -1357,7 +1362,7 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
   expect(indexIntent(noop, { ...noop, kind: "ordinary", status: "approved" })).toBeNull()
   const source = await readBackup(userData, oid, format, objectRow)
   if (!source?.equals(expected)) throw new Error("선택한 원문 불일치")
-  const { parent, closed, readLine, go } = launchOwner(30_000)
+  const { parent, closed, readLine, go, finish } = await launchOwner(30_000)
   try {
     parent.stdin.write(
       `${JSON.stringify({
@@ -1561,8 +1566,7 @@ async function rehearse(format: Format, action: "stage" | "unstage", fault: stri
       }
     }
   } finally {
-    if (!parent.signalCode && parent.exitCode === null) parent.kill()
-    await closed
+    await finish()
   }
 }
 
@@ -1624,7 +1628,7 @@ async function exerciseFresh(sample: Sample | Guarded, stop: string) {
     configSha256: config.sha256,
   }
   const expected = { ...objectRow, previous, proposal }
-  const { parent, readLine, go, closed } = launchOwner()
+  const { parent, readLine, go, closed, finish } = await launchOwner()
   const lock = index + ".lock"
   async function prune() {
     expect(dirname(root)).toBe(base)
@@ -1761,8 +1765,7 @@ async function exerciseFresh(sample: Sample | Guarded, stop: string) {
     expect(await run(git(root), ["cat-file", "blob", objectRow.oid])).toEqual(work)
     await sample.verifyCopy()
   } finally {
-    if (!parent.signalCode && parent.exitCode === null) parent.kill()
-    await closed
+    await finish()
     expect(sample.checkScope()).toBe(true)
   }
 }
@@ -1858,7 +1861,7 @@ async function proposeRestore(sample: Guarded) {
     if (received !== token || token === objectRow.o1Token) return "blocked"
     const bytes = await available(sample, bound)
     if (!bytes || !isDeepStrictEqual(reopen(db), bound) || !missing()) return "blocked"
-    const { parent, readLine, closed, go } = launchOwner()
+    const { parent, readLine, closed, go, finish } = await launchOwner()
     try {
       const request = {
         db,
@@ -1898,8 +1901,7 @@ async function proposeRestore(sample: Guarded) {
       await sample.verifyCopy()
       return "restored"
     } finally {
-      if (!parent.signalCode && parent.exitCode === null) parent.kill()
-      await closed
+      await finish()
     }
   }
   return { token, confirm }
