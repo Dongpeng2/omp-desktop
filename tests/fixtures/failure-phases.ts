@@ -2,6 +2,8 @@ type Phase =
   | "prepare"
   | "checkpoint"
   | "finish-checkpoint"
+  | "publish"
+  | "acknowledge"
   | "change-owner"
   | "collision"
   | "lookup"

@@ -18,24 +18,22 @@ import { openDatabase } from "../database"
 import { gitCommand } from "../git/command"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
-import { objectHelper } from "./object-helper.fixture"
+import { type Defer, objectHelper, testPreparedRecovery } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { type Context, readRef, saveRef } from "./records"
 import { checkpoint, finishCheckpoint, loadCheckpoint } from "./snapshot"
 import { fileRef, indexRef } from "./types"
 
-function setup() {
+function setup(defer: Defer = onTestFinished) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-snapshot-")))
+  defer(() => rmSync(base, { recursive: true, force: true }))
   const cwd = join(base, "작업")
   const data = join(base, "data")
   mkdirSync(cwd)
   mkdirSync(data)
   const root = inspectRoot(cwd)
   const db = openDatabase(data)
-  onTestFinished(() => {
-    db.close()
-    rmSync(base, { recursive: true, force: true })
-  })
+  defer(() => db.close())
   db.prepare(`INSERT INTO projects(id,rootKey,displayPath,name,trustedIdentity,sortOrder)
     VALUES('p',?,?,'fixture',?,0)`).run(root.rootKey, cwd, root.identity)
   db.prepare(`INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
@@ -329,67 +327,78 @@ test("R10-AC2 작업 파일이 같아도 인덱스만 바뀐 경로의 최초·�
   expect(readFileSync(file, "utf8")).toBe("current")
 })
 
-test("R10-AC1 완료 영수증의 연속성으로만 AI에 귀속하고 중간·최종 외부 편집을 분리한다", async () => {
-  const { ctx, cwd, db } = setup()
-  const files = ["owned", "between", "later"]
-  for (const name of files) writeFileSync(join(cwd, name), "base")
-  const { id: checkpointId, manifest } = await checkpoint(ctx, "r")
-  const index = await saveRef(ctx, manifest.index)
-  async function write(name: string, body: string) {
-    const id = randomUUID()
-    const actor = {
-      kind: "ai-write",
-      checkpointId,
-      runId: "r",
-      toolCallId: randomUUID(),
-      callId: randomUUID(),
-      argsHash: hash("sha256", body),
+testPreparedRecovery(
+  "R10-AC1 완료 영수증의 연속성으로만 AI에 귀속하고 중간·최종 외부 편집을 분리한다",
+  async (defer, time) => {
+    const { ctx, cwd, db } = setup(defer)
+    const files = ["owned", "between", "later"]
+    for (const name of files) writeFileSync(join(cwd, name), "base")
+    time.next("checkpoint")
+    const { id: checkpointId, manifest } = await checkpoint(ctx, "r")
+    time.next("build")
+    const index = await saveRef(ctx, manifest.index)
+    async function write(name: string, body: string) {
+      const id = randomUUID()
+      const actor = {
+        kind: "ai-write",
+        checkpointId,
+        runId: "r",
+        toolCallId: randomUUID(),
+        callId: randomUUID(),
+        argsHash: hash("sha256", body),
+      }
+      const pre = fileRef.parse(await ctx.objects.capture(ctx.root, name))
+      const path = join(cwd, name)
+      const stage = `.omp-desktop-${id}.stage`
+      const held = `.omp-desktop-${id}.held`
+      writeFileSync(join(cwd, stage), body)
+      renameSync(path, join(cwd, held))
+      renameSync(join(cwd, stage), path)
+      rmSync(join(cwd, held))
+      const observed = fileRef.parse(await ctx.objects.capture(ctx.root, name))
+      if (!observed.exists) throw new Error("missing write")
+      const expected = { exists: true, sha256: hash("sha256", body), size: Buffer.byteLength(body) }
+      db.prepare(`INSERT INTO mutations(id,sessionId,workspaceId,kind,checkpointId,runId,generation,toolCallId,
+        ordinal,relativePath,rootIdentity,parentIdentity,indexRef,preRef,expectedRef,observedRef,intent,stagedName,
+        detachedName,stagedIdentity,state,createdAt) VALUES(?,'s','w','ai-write',?,'r','initial',?,0,?,?,?,?,?,?,?,?,?,?,?,'completed',?)`).run(
+        id,
+        checkpointId,
+        actor.toolCallId,
+        name,
+        ctx.root.identity,
+        ctx.root.identity,
+        index,
+        await saveRef(ctx, pre),
+        await saveRef(ctx, expected),
+        await saveRef(ctx, observed),
+        JSON.stringify(actor),
+        stage,
+        held,
+        observed.identity,
+        Date.now(),
+      )
     }
-    const pre = fileRef.parse(await ctx.objects.capture(ctx.root, name))
-    const path = join(cwd, name)
-    const stage = `.omp-desktop-${id}.stage`
-    const held = `.omp-desktop-${id}.held`
-    writeFileSync(join(cwd, stage), body)
-    renameSync(path, join(cwd, held))
-    renameSync(join(cwd, stage), path)
-    rmSync(join(cwd, held))
-    const observed = fileRef.parse(await ctx.objects.capture(ctx.root, name))
-    if (!observed.exists) throw new Error("missing write")
-    const expected = { exists: true, sha256: hash("sha256", body), size: Buffer.byteLength(body) }
-    db.prepare(`INSERT INTO mutations(id,sessionId,workspaceId,kind,checkpointId,runId,generation,toolCallId,
-      ordinal,relativePath,rootIdentity,parentIdentity,indexRef,preRef,expectedRef,observedRef,intent,stagedName,
-      detachedName,stagedIdentity,state,createdAt) VALUES(?,'s','w','ai-write',?,'r','initial',?,0,?,?,?,?,?,?,?,?,?,?,?,'completed',?)`).run(
-      id,
-      checkpointId,
-      actor.toolCallId,
-      name,
-      ctx.root.identity,
-      ctx.root.identity,
-      index,
-      await saveRef(ctx, pre),
-      await saveRef(ctx, expected),
-      await saveRef(ctx, observed),
-      JSON.stringify(actor),
-      stage,
-      held,
-      observed.identity,
-      Date.now(),
-    )
-  }
-  for (const name of files) await write(name, "first")
-  writeFileSync(join(cwd, "between"), "external")
-  for (const name of files) await write(name, "second")
-  writeFileSync(join(cwd, "later"), "external")
-  await finishCheckpoint(ctx, checkpointId, false)
-  expect(
-    db.prepare("SELECT relativePath,attribution FROM changes ORDER BY relativePath").all(),
-  ).toEqual([
-    { relativePath: "between", attribution: "mixed" },
-    { relativePath: "later", attribution: "mixed" },
-    { relativePath: "owned", attribution: "ai" },
-  ])
-  expect(await loadCheckpoint(ctx, checkpointId)).toEqual(manifest)
-  const ref = await saveRef(ctx, { ...manifest, generation: "different" })
-  db.prepare("UPDATE checkpoints SET sourceRef=? WHERE id=?").run(ref, checkpointId)
-  await expect(loadCheckpoint(ctx, checkpointId)).rejects.toThrow("conflict")
-})
+    for (const name of files) await write(name, "first")
+    writeFileSync(join(cwd, "between"), "external")
+    time.next("build")
+    for (const name of files) await write(name, "second")
+    writeFileSync(join(cwd, "later"), "external")
+    return { ctx, db, checkpointId, manifest }
+  },
+  async ({ ctx, db, checkpointId, manifest }, time) => {
+    time.next("finish-checkpoint")
+    await finishCheckpoint(ctx, checkpointId, false)
+    expect(
+      db.prepare("SELECT relativePath,attribution FROM changes ORDER BY relativePath").all(),
+    ).toEqual([
+      { relativePath: "between", attribution: "mixed" },
+      { relativePath: "later", attribution: "mixed" },
+      { relativePath: "owned", attribution: "ai" },
+    ])
+    time.next("verify-original")
+    expect(await loadCheckpoint(ctx, checkpointId)).toEqual(manifest)
+    const ref = await saveRef(ctx, { ...manifest, generation: "different" })
+    db.prepare("UPDATE checkpoints SET sourceRef=? WHERE id=?").run(ref, checkpointId)
+    await expect(loadCheckpoint(ctx, checkpointId)).rejects.toThrow("conflict")
+  },
+)
