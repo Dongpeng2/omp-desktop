@@ -19,11 +19,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { isDeepStrictEqual } from "node:util"
-import { expect, onTestFinished, test } from "vitest"
+import { beforeAll, expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { type Mutation, mutate, type Phase } from "../protection/mutation"
-import { objectHelper } from "../protection/object-helper.fixture"
+import { compileWitness, witnessEnv } from "../protection/ntfs-witness.fixture"
+import { afterMutations, mutationWork, objectHelper } from "../protection/object-helper.fixture"
 import { modelRoleCandidate, readRecordedRoles } from "./model-roles"
 import { readProfile } from "./profile"
 
@@ -42,37 +43,15 @@ function file(path: string) {
   return { identity: `${dev}:${ino}`, bytes: readFileSync(path) }
 }
 
-// 소유자와 DACL은 같은 관찰 프로세스 안에서만 비교하고 참·거짓만 전달한다.
-const observer = `
-$ErrorActionPreference = 'Stop'
-$file = $env:TARGET
-$kind = $env:CASE
-$sid = [Security.Principal.SecurityIdentifier]
-$acl = [IO.File]::GetAccessControl($file)
-if ($kind -eq 'hidden') {
-  [IO.File]::SetAttributes($file, [IO.File]::GetAttributes($file) -bor [IO.FileAttributes]::Hidden)
-}
-if ($kind -eq 'explicit') {
-  $rule = [Security.AccessControl.FileSystemAccessRule]::new($acl.GetOwner($sid), 'ReadAttributes', 'Allow')
-  $acl.AddAccessRule($rule)
-  [IO.File]::SetAccessControl($file, $acl)
-}
-if ($kind -eq 'protected') {
-  $acl.SetAccessRuleProtection($true, $true)
-  [IO.File]::SetAccessControl($file, $acl)
-}
-$before = [IO.File]::GetAccessControl($file)
-$hidden = [IO.File]::GetAttributes($file).HasFlag([IO.FileAttributes]::Hidden)
-$explicit = $before.GetAccessRules($true, $false, $sid).Count -gt 0
-[Console]::WriteLine(($hidden -eq ($kind -eq 'hidden')) -and
-  ($explicit -eq ($kind -in 'explicit','protected')) -and
-  ($before.AreAccessRulesProtected -eq ($kind -eq 'protected')))
-if ([Console]::ReadLine() -ne 'check') { exit 1 }
-$after = [IO.File]::GetAccessControl($file)
-[Console]::WriteLine($before.GetOwner($sid).Equals($after.GetOwner($sid)))
-[Console]::WriteLine($before.GetSecurityDescriptorSddlForm('Access') -ceq $after.GetSecurityDescriptorSddlForm('Access'))
-[Console]::WriteLine($hidden -eq [IO.File]::GetAttributes($file).HasFlag([IO.FileAttributes]::Hidden))
-`
+let tools: string
+let observer: string
+beforeAll(() => {
+  tools = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-role-policy-"))
+  observer = compileWitness(tools, "ModelRoleFilePolicy").helper
+}, 35_000)
+afterMutations(() => {
+  if (tools) rmSync(tools, { recursive: true, force: true, maxRetries: 3 })
+})
 
 async function observe(
   dir: string,
@@ -80,31 +59,14 @@ async function observe(
   kind: "plain" | "hidden" | "explicit" | "protected",
   attempt: () => Promise<void>,
 ) {
-  const windows = process.env.SystemRoot as string
   const started = performance.now()
-  const child = spawn(
-    join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", observer],
-    {
-      cwd: dir,
-      env: {
-        SystemRoot: windows,
-        WINDIR: windows,
-        USERPROFILE: dir,
-        APPDATA: dir,
-        LOCALAPPDATA: dir,
-        HOMEDRIVE: "",
-        HOMEPATH: "",
-        TEMP: dir,
-        TMP: dir,
-        TARGET: target,
-        CASE: kind,
-      },
-      stdio: ["pipe", "pipe", "ignore"],
-      windowsHide: true,
-      timeout: 10_000,
-    },
-  )
+  const child = spawn(observer, [], {
+    cwd: dir,
+    env: { ...witnessEnv(dir), TARGET: target, CASE: kind },
+    stdio: ["pipe", "pipe", "ignore"],
+    windowsHide: true,
+    timeout: 10_000,
+  })
   const closed = Promise.withResolvers<void>()
   let failed = false
   child.once("error", () => {
@@ -123,6 +85,7 @@ async function observe(
     if (line.done) {
       await closed.promise
       if (child.killed) fail(label, "기한 초과")
+      if (child.pid === undefined) fail(label, "기동 실패")
       if (failed || child.exitCode !== 0 || child.signalCode) fail(label, "응답 없이 비정상 종료")
       fail(label, "응답 없음")
     }
@@ -130,11 +93,13 @@ async function observe(
   }
   try {
     await check("시험 조건")
+    if (child.killed || performance.now() - started >= 10_000) fail("시험 조건", "기한 초과")
+    if (failed || child.exitCode !== null || child.signalCode) fail("시험 조건", "관찰자 종료")
     await attempt()
     child.stdin.write("check\n")
     for (const label of ["소유자", "DACL", "숨김 속성"]) await check(label)
     await closed.promise
-    if (child.killed) fail("종료", "기한 초과")
+    if (child.killed || performance.now() - started >= 10_000) fail("종료", "기한 초과")
     if (failed || child.exitCode !== 0 || child.signalCode) fail("종료", "비정상 종료")
   } finally {
     child.stdin.end()
@@ -158,7 +123,8 @@ function isolated() {
     kind: "plain" | "hidden" | "explicit" | "protected",
     attempt: () => Promise<void>,
   ) {
-    const observing = observe(temporary("desktop-observer-"), target, kind, attempt)
+    const dir = temporary("desktop-observer-")
+    const observing = mutationWork(() => observe(dir, target, kind, attempt))
     work.push(observing)
     return observing
   }

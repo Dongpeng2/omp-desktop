@@ -179,7 +179,7 @@ function command(m: Mutation) {
   return `${line}\n`
 }
 
-export function startHelper(helper: Helper, parentIdentity: string) {
+export function startHelper(helper: Helper, parentIdentity: string, deadline?: number) {
   const drive = process.env.SystemDrive
   const windows = `${drive}\\Windows`
   if (
@@ -192,6 +192,7 @@ export function startHelper(helper: Helper, parentIdentity: string) {
     throw new DesktopError("unsupported")
   const { path, sha256 } = helper
   const verifyStarted = verify({ path, sha256 }, parentIdentity)
+  if (deadline !== undefined && performance.now() >= deadline) throw new DesktopError("timeout")
   const child = spawn(path, [], {
     cwd: dirname(path),
     stdio: "pipe",
