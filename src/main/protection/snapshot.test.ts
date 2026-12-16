@@ -199,42 +199,65 @@ test("R10-AC1 실행 중 색인에서 gitlink를 제거해도 최초 제외 경�
   await expect(ctx.objects.get(hash("sha256", "not part of workspace"))).rejects.toThrow("io")
 })
 
-test("R10-AC1 해시가 유효해도 잘못된 소유·상위 경로·별칭·제외 경계의 원본을 신뢰하지 않는다", async () => {
-  const { ctx, db, cwd } = setup()
-  mkdirSync(join(cwd, "dir"))
-  writeFileSync(join(cwd, "dir", "file"), "stored")
-  mkdirSync(join(cwd, "nested"))
-  mkdirSync(join(cwd, "nested", ".git"))
-  const { id, manifest } = await checkpoint(ctx, "r")
-  const { files, excluded } = manifest.tree
-  const item = files[0]
-  if (!item || !excluded[0]) throw new Error("missing fixture")
-  for (const patch of [
-    { sessionId: "other" },
-    { runId: "other" },
-    { rootIdentity: "1:1" },
-    { tree: { ...manifest.tree, files: [{ ...item, relativePath: "../file" }] } },
-    {
-      tree: {
-        ...manifest.tree,
-        files: [{ ...item, relativePath: "/file", parentIdentity: ctx.root.identity }],
-      },
-    },
-    { tree: { ...manifest.tree, files: [{ ...item, parentIdentity: ctx.root.identity }] } },
-    { tree: { ...manifest.tree, files: [item, { ...item, relativePath: "dir/File" }] } },
-    {
-      tree: {
-        ...manifest.tree,
-        files: [{ ...item, relativePath: "nested/file", parentIdentity: excluded[0].identity }],
-      },
-    },
-    { tree: { ...manifest.tree, excluded: [{ ...excluded[0], reason: "reserved" }] } },
-  ]) {
-    const ref = await saveRef(ctx, { ...manifest, ...patch })
+test.each([
+  "다른 세션",
+  "다른 실행",
+  "다른 루트 정체",
+  "상위 경로",
+  "절대 경로",
+  "잘못된 부모 정체",
+  "대소문자 별칭",
+  "중첩 저장소 진입",
+  "제외 사유를 reserved로 변경",
+] as const)(
+  "R10-AC1 해시가 유효해도 잘못된 소유·상위 경로·별칭·제외 경계의 원본을 신뢰하지 않는다: %s",
+  async (cause) => {
+    const { ctx, db, cwd } = setup()
+    mkdirSync(join(cwd, "dir"))
+    writeFileSync(join(cwd, "dir", "file"), "stored")
+    mkdirSync(join(cwd, "nested"))
+    mkdirSync(join(cwd, "nested", ".git"))
+    const { id, manifest } = await checkpoint(ctx, "r")
+    const { files, excluded } = manifest.tree
+    const item = files[0]
+    if (!item || !excluded[0]) throw new Error("missing fixture")
+    switch (cause) {
+      case "다른 세션":
+        manifest.sessionId = "other"
+        break
+      case "다른 실행":
+        manifest.runId = "other"
+        break
+      case "다른 루트 정체":
+        manifest.rootIdentity = "1:1"
+        break
+      case "상위 경로":
+        item.relativePath = "../file"
+        break
+      case "절대 경로":
+        item.relativePath = "/file"
+        item.parentIdentity = ctx.root.identity
+        break
+      case "잘못된 부모 정체":
+        item.parentIdentity = ctx.root.identity
+        break
+      case "대소문자 별칭":
+        files.push({ ...item, relativePath: "dir/File" })
+        break
+      case "중첩 저장소 진입":
+        if (excluded[0].identity === null) throw new Error("missing nested identity")
+        item.relativePath = "nested/file"
+        item.parentIdentity = excluded[0].identity
+        break
+      case "제외 사유를 reserved로 변경":
+        excluded[0].reason = "reserved"
+        break
+    }
+    const ref = await saveRef(ctx, manifest)
     db.prepare("UPDATE checkpoints SET sourceRef=? WHERE id=?").run(ref, id)
     await expect(loadCheckpoint(ctx, id)).rejects.toBeInstanceOf(DesktopError)
-  }
-})
+  },
+)
 
 test("R10-AC1 같은 작업 위치의 다른 세션에 미해결 기록이 있으면 새 실행을 거절한다", async () => {
   const { ctx, db } = setup()
