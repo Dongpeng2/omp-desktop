@@ -436,7 +436,7 @@ class Launcher {
             child.StandardInput.Write("PING");
             child.StandardInput.Flush();
             Mark("ping");
-            if (!child.WaitForExit(5000)) { child.Kill(); child.WaitForExit(); return 20; }
+            if (!child.WaitForExit(5000)) { child.Kill(); return 20; }
             Mark("exit");
             if (child.ExitCode != 0) {
                 Console.Error.Write(child.StandardError.ReadToEnd());
