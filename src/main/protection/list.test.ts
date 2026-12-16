@@ -23,6 +23,7 @@ import {
   type Defer,
   objectHelper as helper,
   testMutation,
+  testPreparedRecovery,
 } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import type { Context, OwnerContext, Write } from "./records"
@@ -31,7 +32,7 @@ import { publish } from "./writer"
 
 let suite: string
 
-function setup(defer: Defer = onTestFinished) {
+function setup(defer: Defer = onTestFinished, time?: ReturnType<typeof failurePhases>) {
   const base = mkdtempSync(join(suite, "case-"))
   const work = join(base, "작업")
   const data = join(base, "data")
@@ -62,20 +63,22 @@ function setup(defer: Defer = onTestFinished) {
     },
   }
   async function start(owner = ctx) {
+    time?.next("checkpoint")
     const run = randomUUID()
     db.prepare("INSERT INTO runs(id,sessionId,state,startedAt) VALUES(?,?,'running',1)").run(
       run,
       owner.sessionId,
     )
     const { id } = await checkpoint(owner, run)
-    async function finish(time: number, interrupted = false) {
+    async function finish(at: number, interrupted = false) {
+      time?.next("finish-checkpoint")
       db.prepare("UPDATE runs SET state=?,endedAt=? WHERE id=?").run(
         interrupted ? "interrupted" : "completed",
-        time,
+        at,
         run,
       )
       await finishCheckpoint(owner, id, interrupted)
-      db.prepare("UPDATE checkpoints SET createdAt=? WHERE id=?").run(time, id)
+      db.prepare("UPDATE checkpoints SET createdAt=? WHERE id=?").run(at, id)
       return id
     }
     return { id, run, finish }
@@ -108,29 +111,36 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   })
   afterMutations(() => rmSync(suite, { recursive: true, force: true }))
 
-  test("같은 폴더의 다른 세션과 준비 중 지점은 제외하고 중단·빈 작업도 세대가 바뀌어도 남긴다", async () => {
-    const { ctx, db, work, start } = setup()
-    const first = await (await start()).finish(1)
-    const changed = await start()
-    writeFileSync(join(work, "추가"), "")
-    const second = await changed.finish(3, true)
-    const third = await (await start()).finish(3)
-    await (await start({ ...ctx, sessionId: "other" })).finish(4)
-    await start()
-    ctx.generation = randomUUID()
-    db.exec("PRAGMA query_only=ON")
-    const latest = [
-      { id: second, kind: "checkpoint", createdAt: 3, interrupted: true, files: 1 },
-      { id: third, kind: "checkpoint", createdAt: 3, interrupted: false, files: 0 },
-    ].sort((a, b) => a.id.localeCompare(b.id))
-    expect((await recoveryList(ctx)).view).toEqual({
-      items: [
-        ...latest,
-        { id: first, kind: "checkpoint", createdAt: 1, interrupted: false, files: 0 },
-      ],
-      interruptions: [],
-    })
-  })
+  testPreparedRecovery(
+    "같은 폴더의 다른 세션과 준비 중 지점은 제외하고 중단·빈 작업도 세대가 바뀌어도 남긴다",
+    async (defer, time) => {
+      const { ctx, db, work, start } = setup(defer, time)
+      const first = await (await start()).finish(1)
+      const changed = await start()
+      writeFileSync(join(work, "추가"), "")
+      const second = await changed.finish(3, true)
+      const third = await (await start()).finish(3)
+      await (await start({ ...ctx, sessionId: "other" })).finish(4)
+      await start()
+      const latest = [
+        { id: second, kind: "checkpoint", createdAt: 3, interrupted: true, files: 1 },
+        { id: third, kind: "checkpoint", createdAt: 3, interrupted: false, files: 0 },
+      ].sort((a, b) => a.id.localeCompare(b.id))
+      return { ctx, db, latest, first }
+    },
+    async ({ ctx, db, latest, first }, time) => {
+      time.next("lookup")
+      ctx.generation = randomUUID()
+      db.exec("PRAGMA query_only=ON")
+      expect((await recoveryList(ctx)).view).toEqual({
+        items: [
+          ...latest,
+          { id: first, kind: "checkpoint", createdAt: 1, interrupted: false, files: 0 },
+        ],
+        interruptions: [],
+      })
+    },
+  )
 
   test("명세를 읽는 동안 바뀐 세대나 실행 소유권을 이전 목록과 섞지 않는다", async () => {
     const { ctx, db, start } = setup()
@@ -150,14 +160,10 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
       const time = failurePhases("prepare", signal)
       onTestFailed(time.report)
       try {
-        const { ctx, db, start } = setup(defer)
-        time.next("checkpoint")
+        const { ctx, db, start } = setup(defer, time)
         const first = await start()
-        time.next("finish-checkpoint")
         const ambiguous = await first.finish(1)
-        time.next("checkpoint")
         const second = await start()
-        time.next("finish-checkpoint")
         const accessible = await second.finish(2)
         for (const change of [
           `INSERT INTO checkpoints SELECT '${randomUUID()}',runId,state,createdAt,sourceRef FROM checkpoints WHERE id='${ambiguous}'`,
@@ -183,10 +189,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
       const time = failurePhases("prepare", signal)
       onTestFailed(time.report)
       try {
-        const { ctx, db, start } = setup(defer)
-        time.next("checkpoint")
+        const { ctx, db, start } = setup(defer, time)
         const point = await start({ ...ctx, sessionId: "other" })
-        time.next("finish-checkpoint")
         await point.finish(2)
         time.next("change-owner")
         db.exec("UPDATE runs SET sessionId='s'")
