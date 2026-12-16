@@ -85,7 +85,8 @@ function prepareInheritance() {
     const step = /^(enter|root|directories|access|file)$/.test(last) ? last : "unknown"
     throw new Error(`게시 권한 준비 실패 (${step}, 컴파일 ${compileMs}ms, 전체 ${totalMs}ms)`)
   }
-  expect(result.stdout.trimEnd().split(/\r?\n/)).toEqual(["legacy", ...altered])
+  if (result.stdout !== `legacy\r\n${altered.join("\r\n")}\r\n`)
+    throw new Error(`게시 권한 준비 실패 (완료 대조, 컴파일 ${compileMs}ms, 전체 ${totalMs}ms)`)
 }
 
 function fixture(payload = bytes, rights?: Inheritance) {
