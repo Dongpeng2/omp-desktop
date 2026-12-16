@@ -3,6 +3,7 @@ import { once } from "node:events"
 import {
   linkSync,
   mkdirSync,
+  mkdtempDisposableSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -54,12 +55,21 @@ test("R02-AC1 절대 PATH·기본 위치·관리형을 구분할 후보만 중�
   expect((await omp.discover(dir)).sort()).toEqual([installed, wrapper, standard, managed].sort())
 })
 
-test("R02-AC1 서명이 없거나 스크립트인 설치본은 경로를 노출하지 않고 거부한다", async () => {
-  const dir = sandbox()
-  for (const path of [file(dir), file(dir, "omp.cmd", "exit 1")]) {
+for (const [kind, name, content, checks] of [
+  ["서명이 없는", "omp.exe", "unverified", 1],
+  ["스크립트인", "omp.cmd", "exit 1", 0],
+] as const) {
+  test(`R02-AC1 ${kind} 설치본은 경로를 노출하지 않고 거부한다`, async () => {
+    using folder = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "desktop-runtime-"))
+    const dir = folder.path
+    const path = file(dir, name, content)
+    const signature = vi.spyOn(windows, "signedVersion")
+    const started = performance.now()
     await expect(omp.identify(dir, path)).rejects.toThrow(/^unsupported$/)
-  }
-}, 30_000)
+    expect(performance.now() - started).toBeLessThan(30_000)
+    expect(signature).toHaveBeenCalledTimes(checks)
+  }, 35_000)
+}
 
 test("R02-AC1 선택 전 내용과 정체를 재검사하고 기한이 지나면 서명을 다시 확인한다", async () => {
   const dir = sandbox()
