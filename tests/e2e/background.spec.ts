@@ -9,20 +9,34 @@ test("R14-AC1 X는 창만 숨기고 다시 열어도 같은 작업 화면을 보
   const stage = info.outputPath("visibility-step.txt")
   const show = join(home, "reopen.exe")
   if (process.platform === "win32") {
-    // Do not start PowerShell or a compiler inside the hidden Chromium process.
-    execFileSync("gcc.exe", ["-mwindows", "-m64", "-x", "c", "-", "-o", show], {
-      input: `#include <windows.h>
-#include <stdlib.h>
-int main(int argc, char **argv) {
-  if (argc != 3) return 1;
-  HWND hwnd = (HWND)(UINT_PTR)strtoull(argv[1], NULL, 10);
-  DWORD pid;
-  if (!GetWindowThreadProcessId(hwnd,&pid) || pid != strtoul(argv[2],NULL,10)) return 2;
-  return ShowWindowAsync(hwnd,SW_SHOW) ? 0 : 3;
+    // 숨긴 창 안에서 셸이나 컴파일러를 시작하지 않는다.
+    await writeFile(
+      join(home, "Reopen.cs"),
+      `using System;
+using System.Runtime.InteropServices;
+class Reopen {
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+  static int Main(string[] args) {
+    ulong value;
+    uint expected, pid;
+    if (args.Length != 2 || !ulong.TryParse(args[0], out value) || !uint.TryParse(args[1], out expected)) return 1;
+    var hwnd = new IntPtr(unchecked((long)value));
+    if (GetWindowThreadProcessId(hwnd, out pid) == 0 || pid != expected) return 2;
+    return ShowWindowAsync(hwnd, 5) ? 0 : 3; // SW_SHOW
+  }
 }`,
-      timeout: 5000,
-      windowsHide: true,
-    })
+    )
+    execFileSync(
+      join(system, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+      ["/nologo", "/noconfig", "/target:winexe", "/platform:x64", `/out:${show}`, "Reopen.cs"],
+      {
+        cwd: home,
+        env: { SystemRoot: system, TEMP: home, TMP: home },
+        timeout: 5000,
+        windowsHide: true,
+      },
+    )
   }
   const { stdout } = await promisify(execFile)(
     require("electron"),
