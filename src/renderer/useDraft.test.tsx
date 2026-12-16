@@ -97,38 +97,41 @@ test("R08-AC2 입력 저장을 기다려 의견을 한 번만 붙이고 확정�
   expect(save).toHaveBeenLastCalledWith({ ...scope, revision: 5, body: "수정" })
 })
 
-test("R08-AC2 의견 승인 전에는 즉시 입력과 종료를 잠그고 취소하면 원본을 다시 편집한다", async () => {
-  const { result, selection, save } = setup(original)
-  const consent = Promise.withResolvers<SelectionReply>()
-  selection.mockReturnValueOnce(consent.promise)
-  const editor = result.current
-  let adding!: Promise<void>
-  await act(async () => {
-    adding = editor.addComment(feedback)
-    await expect(editor.reserve()).rejects.toThrow("busy")
-    await expect(editor.addComment(feedback)).rejects.toThrow("busy")
-    await expect(editor.handoff()).rejects.toThrow("busy")
-  })
-  expect(result.current.commentState).toBe("pending")
-  act(() => editor.change("늦은 입력"))
-  expect(result.current.body).toBe(original.body)
-  await expect(editor.flush()).rejects.toThrow("busy")
-  await act(async () => {
-    consent.resolve({
-      requestId: crypto.randomUUID(),
-      ok: false,
-      error: { code: "cancelled", messageKey: "cancelled", retryable: false },
+test.each(["cancelled", "disconnected", "timeout"] as const)(
+  "R08-AC2 승인 중 저장 전 거절(%s)이 확인되면 원래 입력의 편집과 전환을 다시 허용한다",
+  async (code) => {
+    const { result, selection, save } = setup(original)
+    const consent = Promise.withResolvers<SelectionReply>()
+    selection.mockReturnValueOnce(consent.promise)
+    const editor = result.current
+    let adding!: Promise<void>
+    await act(async () => {
+      adding = editor.addComment(feedback)
+      await expect(editor.reserve()).rejects.toThrow("busy")
+      await expect(editor.addComment(feedback)).rejects.toThrow("busy")
+      await expect(editor.handoff()).rejects.toThrow("busy")
     })
-    await expect(adding).rejects.toThrow("cancelled")
-  })
-  expect(result.current.commentState).toBeUndefined()
-  await expect(editor.handoff()).resolves.toEqual({ ...scope, generation, revision: 4 })
-  expect(selection).toHaveBeenCalledTimes(1)
-  expect(save).not.toHaveBeenCalled()
-  save.mockResolvedValueOnce(saved(5, "새 입력"))
-  act(() => editor.change("새 입력"))
-  await expect(editor.flush()).resolves.toEqual({ body: "새 입력", revision: 5 })
-})
+    expect(result.current.commentState).toBe("pending")
+    act(() => editor.change("늦은 입력"))
+    expect(result.current.body).toBe(original.body)
+    await expect(editor.flush()).rejects.toThrow("busy")
+    await act(async () => {
+      consent.resolve({
+        requestId: crypto.randomUUID(),
+        ok: false,
+        error: { code, messageKey: code, retryable: code !== "cancelled" },
+      })
+      await expect(adding).rejects.toThrow(code)
+    })
+    expect(result.current.commentState).toBeUndefined()
+    await expect(editor.handoff()).resolves.toEqual({ ...scope, generation, revision: 4 })
+    expect(selection).toHaveBeenCalledTimes(1)
+    expect(save).not.toHaveBeenCalled()
+    save.mockResolvedValueOnce(saved(5, "새 입력"))
+    act(() => editor.change("새 입력"))
+    await expect(editor.flush()).resolves.toEqual({ body: "새 입력", revision: 5 })
+  },
+)
 
 test("R08-AC2 응답이 끊기면 같은 시도의 읽기 확인만 허용하고 정확한 확정까지 잠근다", async () => {
   const { result, selection, save } = setup(original)

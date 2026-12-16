@@ -146,6 +146,7 @@ test("R08-AC2 의견 취소와 불명 응답 확인 모두 자동 전송하지 �
     .fn()
     .mockResolvedValueOnce({ ok: false, error: { code: "cancelled" } })
     .mockRejectedValueOnce(new Error("disconnected"))
+    .mockResolvedValueOnce({ ok: false, error: { code: "conflict" } })
     .mockResolvedValueOnce(
       ok({
         status: "appended",
@@ -185,6 +186,12 @@ test("R08-AC2 의견 취소와 불명 응답 확인 모두 자동 전송하지 �
     expect(message.readOnly).toBe(true)
     expect(note.readOnly).toBe(true)
     fireEvent.click(check)
+    await screen.findByText(/저장된 초안과 일치하지 않습니다/)
+    expect(note.readOnly).toBe(true)
+    expect(note.value).toBe("줄을 맞춰 주세요.")
+    expect(message.value).toBe(input)
+    expect(message.readOnly).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "저장 상태 확인" }))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(message.value).toBe(added.replace("\r\n", "\n"))
     expect(await props.flush.current?.()).toEqual({ revision: 3, body: added })
@@ -192,8 +199,10 @@ test("R08-AC2 의견 취소와 불명 응답 확인 모두 자동 전송하지 �
       "append",
       "append",
       "check",
+      "check",
     ])
     expect(selection.mock.calls[2]?.[0].operation).toBe(selection.mock.calls[1]?.[0].operation)
+    expect(selection.mock.calls[3]?.[0]).toEqual(selection.mock.calls[2]?.[0])
     expect(send).not.toHaveBeenCalled()
     expect(draft).not.toHaveBeenCalled()
   } finally {
