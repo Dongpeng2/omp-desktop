@@ -173,6 +173,17 @@
 .changes-after {
   color: var(--success);
 }
+.changes-number {
+  min-height: 24px;
+  align-self: start;
+  justify-content: end;
+  padding: 0;
+  color: var(--muted);
+}
+.changes-number:is(:hover, :focus-visible) {
+  color: var(--accent);
+  text-decoration: underline;
+}
 .changes-line span:first-child {
   text-align: end;
   color: var(--muted);
