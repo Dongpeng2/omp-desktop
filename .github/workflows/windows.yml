@@ -1,7 +1,7 @@
 name: Windows
 on:
   pull_request:
-    branches: [main, "release/**"]
+    types: [opened, reopened, synchronize, edited]
   push:
     tags: ["v*"]
   schedule:
@@ -11,6 +11,8 @@ permissions:
   contents: read
 jobs:
   scope:
+    # Retargeting changes what will merge. A title or description edit does not.
+    if: github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -40,7 +42,7 @@ jobs:
 
   desktop:
     needs: scope
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.scope.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +103,7 @@ jobs:
 
   omp:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.quick != 'true' }}
+    if: ${{ !cancelled() && needs.scope.result != 'skipped' && needs.scope.outputs.quick != 'true' }}
     strategy:
       fail-fast: false
       matrix:

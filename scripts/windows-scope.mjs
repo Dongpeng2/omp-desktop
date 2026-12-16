@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 const presentation = [
   /^(?:README|docs\/.+)\.md$/,
   /^docs\/(?:design|work-log)\/assets\/[^/]+\.png$/,
-  /^src\/renderer\/(?:Palette|Panels|SessionList|SettingsDialog|Timeline|ToolActivity|Usage)(?:\.test)?\.tsx$/,
+  /^src\/renderer\/(?:Panels|SettingsDialog|Timeline)(?:\.test)?\.tsx$/,
   /^src\/renderer\/(?:panels|preferences|session-list|timeline|tool-activity|usage)\.css$/,
   /^tests\/e2e\/(?:settings|workspace)\.spec\.ts$/,
 ]
