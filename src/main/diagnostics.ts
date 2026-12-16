@@ -29,7 +29,22 @@ foreach ($s in $samples) {
   } catch {}
 }`
 
-async function measure(owned: Map<number, Report["processes"][number]>) {
+type Owner = { readonly pid: number }
+type Processes = Map<number, { owner: Owner; sample: Report["processes"][number] }>
+
+function ownedProcesses(processes: Iterable<Owner>, samples?: Processes) {
+  const owned: Processes = new Map()
+  for (const owner of processes) {
+    const { pid } = owner
+    if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) continue
+    // 연결이 교체되면 같은 PID라도 이전 프로세스의 수치를 가져오지 않는다.
+    const prior = samples?.get(pid)
+    owned.set(pid, prior?.owner === owner ? prior : { owner, sample: { pid } })
+  }
+  return owned
+}
+
+async function measure(owned: Processes) {
   const SystemRoot = process.env.SystemRoot
   if (!owned.size || process.platform !== "win32" || !SystemRoot || !/^[a-z]:\\/i.test(SystemRoot))
     return
@@ -55,7 +70,7 @@ async function measure(owned: Map<number, Report["processes"][number]>) {
   for (const [, pid, ticks, elapsed, bytes] of result.stdout.matchAll(
     /^(\d+) (\d+) (\d+) (\d+)$/gm,
   )) {
-    const entry = owned.get(Number(pid))
+    const entry = owned.get(Number(pid))?.sample
     if (!entry) continue
     const cpu = (100 * Number(ticks)) / Number(elapsed) / count
     if (Number.isFinite(cpu)) entry.cpu = Math.min(100, cpu)
@@ -112,14 +127,14 @@ export class Diagnostics {
 
   async report(
     appVersion: string,
-    runtime: { version?: string; protocol?: number; state: Report["state"] },
-    pids: number[],
+    read: () => {
+      runtime: { version?: string; protocol?: number; state: Report["state"] }
+      processes: Iterable<Owner>
+    },
   ): Promise<Report> {
-    const owned = new Map<number, Report["processes"][number]>()
-    for (const pid of pids) {
-      if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff) owned.set(pid, { pid })
-    }
-    await measure(owned)
+    const samples = ownedProcesses(read().processes)
+    await measure(samples)
+    const { runtime, processes } = read()
     const omp = reportSchema.shape.omp.safeParse(runtime.version).data
     const protocol = reportSchema.shape.protocol.safeParse(runtime.protocol).data
     const report = reportSchema.safeParse({
@@ -127,7 +142,7 @@ export class Diagnostics {
       ...(omp && { omp }),
       ...(protocol && { protocol }),
       state: runtime.state,
-      processes: Array.from(owned.values()),
+      processes: Array.from(ownedProcesses(processes, samples).values(), ({ sample }) => sample),
       errors: this.errors,
     })
     if (!report.success) throw new DesktopError("invalid")

@@ -21,7 +21,11 @@ import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { Projects } from "../projects"
-import { objectHelper as helper } from "../protection/object-helper.fixture"
+import {
+  type Defer,
+  objectHelper as helper,
+  testMutation,
+} from "../protection/object-helper.fixture"
 import { inspectFile, Objects } from "../protection/objects"
 import type { WorkspaceContext } from "../protection/records"
 import { idle } from "../updates/startup"
@@ -33,14 +37,14 @@ import { EditorDrafts } from "./drafts"
 const relativePath = "글.txt"
 const original = "원본\r\n둘\n"
 
-function setup() {
+function setup(defer: Defer = onTestFinished) {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-document-")))
   const cwd = join(dir, "작업")
   const data = join(dir, "private")
   mkdirSync(cwd)
   mkdirSync(data)
   const db = openDatabase(data)
-  onTestFinished(() => {
+  defer(() => {
     db.close()
     rmSync(dir, { recursive: true, force: true })
   })
@@ -327,53 +331,62 @@ test("R08-AC3 승인 중 같은 바이트의 인덱스로 교체해도 보호 �
   expect(readdirSync(objects.directory)).toEqual([])
 })
 
-test("R08-AC3 다른 파일을 스테이징해도 복구·외부 열기가 가능하고 승인 중 변경은 재승인한다", async () => {
-  const { ctx, open, cwd, file, objects } = setup()
-  const git = (...args: string[]) =>
-    execFileSync("C:\\Program Files\\Git\\cmd\\git.exe", args, {
-      cwd,
-      windowsHide: true,
-      env: {
-        SystemRoot: process.env.SystemRoot,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_ALLOW_PROTOCOL: "",
-      },
+testMutation(
+  "R08-AC3 다른 파일을 스테이징해도 복구·외부 열기가 가능하고 승인 중 변경은 재승인한다",
+  undefined,
+  async (_, defer) => {
+    const { ctx, open, cwd, file, objects } = setup(defer)
+    const git = (...args: string[]) =>
+      execFileSync("C:\\Program Files\\Git\\cmd\\git.exe", args, {
+        cwd,
+        windowsHide: true,
+        env: {
+          SystemRoot: process.env.SystemRoot,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_ALLOW_PROTOCOL: "",
+        },
+      })
+    git("init", "-q")
+    ctx.repository = ctx.root
+    function stage(content: string) {
+      writeFileSync(join(cwd, "other"), content)
+      git("add", "other")
+    }
+
+    const doc = await open()
+    doc.draft(0, "편집")
+    stage("복구 전")
+    expect(await doc.text(1)).toBe("편집")
+    const recovered = await open()
+    expect(recovered.view()).toMatchObject({ conflict: false, dirty: true, edited: "편집" })
+    stage("승인 전")
+    const blocked = await recovered.save(1, async () => {
+      stage("승인 중")
+      return true
     })
-  git("init", "-q")
-  ctx.repository = ctx.root
-  function stage(content: string) {
-    writeFileSync(join(cwd, "other"), content)
-    git("add", "other")
-  }
+    expect(blocked).toMatchObject({
+      conflict: true,
+      dirty: true,
+      current: original,
+      edited: "편집",
+    })
+    expect(readFileSync(file, "utf8")).toBe(`\uFEFF${original}`)
+    expect(readdirSync(objects.directory)).toEqual([])
 
-  const doc = await open()
-  doc.draft(0, "편집")
-  stage("복구 전")
-  expect(await doc.text(1)).toBe("편집")
-  const recovered = await open()
-  expect(recovered.view()).toMatchObject({ conflict: false, dirty: true, edited: "편집" })
-  stage("승인 전")
-  const blocked = await recovered.save(1, async () => {
-    stage("승인 중")
-    return true
-  })
-  expect(blocked).toMatchObject({ conflict: true, dirty: true, current: original, edited: "편집" })
-  expect(readFileSync(file, "utf8")).toBe(`\uFEFF${original}`)
-  expect(readdirSync(objects.directory)).toEqual([])
-
-  const retry = await open()
-  expect(retry.view()).toMatchObject({ conflict: false, dirty: true, edited: "편집" })
-  stage("재승인 전")
-  const index = join(cwd, ".git", "index")
-  const staged = readFileSync(index)
-  const confirm = vi.fn(async () => true)
-  const saved = await retry.save(1, confirm)
-  expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ edited: "편집" }))
-  expect(saved).toMatchObject({ conflict: false, dirty: false, current: "편집" })
-  expect(readFileSync(file, "utf8")).toBe("\uFEFF편집")
-  expect(readFileSync(index)).toEqual(staged)
-})
+    const retry = await open()
+    expect(retry.view()).toMatchObject({ conflict: false, dirty: true, edited: "편집" })
+    stage("재승인 전")
+    const index = join(cwd, ".git", "index")
+    const staged = readFileSync(index)
+    const confirm = vi.fn(async () => true)
+    const saved = await retry.save(1, confirm)
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ edited: "편집" }))
+    expect(saved).toMatchObject({ conflict: false, dirty: false, current: "편집" })
+    expect(readFileSync(file, "utf8")).toBe("\uFEFF편집")
+    expect(readFileSync(index)).toEqual(staged)
+  },
+)
 
 test("R08-AC3 인덱스를 포함한 이전 버전의 초안은 자동 갱신하지 않고 충돌로 보존한다", async () => {
   const { ctx, drafts, open, file } = setup()
