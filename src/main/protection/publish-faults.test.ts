@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import {
@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join, sep } from "node:path"
+import { basename, join, resolve, sep } from "node:path"
 import { createInterface } from "node:readline"
 import { afterAll, beforeAll, describe, expect, test } from "vitest"
 
@@ -49,87 +49,43 @@ const other = Buffer.alloc(bytes.length, 42)
 const altered = ["objects", "staging", "file", "protected", "mixed"] as const
 type Inheritance = "legacy" | (typeof altered)[number]
 
-// 격리한 시험 폴더만 사용한다. 권한은 생성할 때 지정하고, 섞인 형식에는
-// 전용 임시 부모에서 자동 상속받은 자식을 그대로 이동해 쓴다.
 function prepareInheritance() {
-  const kinds: Inheritance[] = ["legacy", ...altered]
-  const script = `$ErrorActionPreference='Stop'
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-function New-Private([string]$path,[string]$policy) {
-  $acl=[Security.AccessControl.DirectorySecurity]::new()
-  $acl.SetSecurityDescriptorSddlForm($policy)
-  [void][IO.Directory]::CreateDirectory($path,$acl)
-}
-function Assert-Access($acl,$expected) {
-  $section=[Security.AccessControl.AccessControlSections]::Access
-  $actual=$acl.GetSecurityDescriptorSddlForm($section)
-  $policy=[Security.AccessControl.RawSecurityDescriptor]::new($expected)
-  if($actual -cne $policy.GetSddlForm($section)) {
-    $flags=[Security.AccessControl.RawSecurityDescriptor]::new($actual).ControlFlags
-    throw "ACL mismatch: $kind ($flags)"
+  const SystemRoot = process.env.SystemRoot as string
+  const compiler = join(SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+  const helper = join(base, "publication-inheritance.exe")
+  const options = {
+    cwd: base,
+    env: { SystemRoot, TEMP: base, TMP: base },
+    windowsHide: true,
+    encoding: "utf8" as const,
   }
-}
-$private='D:P(A;OICI;FA;;;'+$sid+')'
-foreach($kind in $env:CASES.Split(',')) {
-  $data=[IO.Path]::Combine($env:FIXTURE_ROOT,$kind,'사용자 자료')
-  New-Private $data $private
-  Assert-Access ([IO.Directory]::GetAccessControl($data)) $private
-  $objects=$data+'\\checkpoint-objects'
-  $staging=$data+'\\checkpoint-staging'
-  $extra='D:(A;OICI;FA;;;'+$sid+')(A;OICI;FR;;;SY)'
-  $extraAcl='D:(A;OICI;FR;;;SY)(A;OICIID;FA;;;'+$sid+')'
-  switch($kind){
-    'objects' {
-      New-Private $objects $extra
-      Assert-Access ([IO.Directory]::GetAccessControl($objects)) $extraAcl
-    }
-    'staging' {
-      New-Private $staging $extra
-      Assert-Access ([IO.Directory]::GetAccessControl($staging)) $extraAcl
-    }
-    'protected' {
-      New-Private $objects $private
-      Assert-Access ([IO.Directory]::GetAccessControl($objects)) $private
-    }
-    'mixed' {
-      $modern=$data+'-auto'
-      New-Private $modern $private
-      $acl=[IO.Directory]::GetAccessControl($modern)
-      $acl.SetAccessRuleProtection($true,$true)
-      [IO.Directory]::SetAccessControl($modern,$acl)
-      [void][IO.Directory]::CreateDirectory($modern+'\\sub')
-      [IO.Directory]::Move($modern+'\\sub',$objects)
-      Assert-Access ([IO.Directory]::GetAccessControl($objects)) ('D:AI(A;OICIID;FA;;;'+$sid+')')
-    }
-    'file' {
-      [void][IO.Directory]::CreateDirectory($staging)
-      Assert-Access ([IO.Directory]::GetAccessControl($staging)) ('D:(A;OICIID;FA;;;'+$sid+')')
-      $acl=[Security.AccessControl.FileSecurity]::new()
-      $acl.SetSecurityDescriptorSddlForm('D:(A;;FA;;;'+$sid+')(A;;FR;;;SY)')
-      [IO.File]::Create($staging+'\\test',4096,[IO.FileOptions]::None,$acl).Dispose()
-      Assert-Access ([IO.File]::GetAccessControl($staging+'\\test')) ('D:(A;;FR;;;SY)(A;ID;FA;;;'+$sid+')')
-    }
-  }
-  Write-Output $kind
-}`
-  const ready = execFileSync(
-    join(
-      process.env.SystemRoot as string,
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe",
-    ),
-    ["-NonInteractive", "-NoProfile", "-Command", script],
-    {
-      cwd: base,
-      env: { SystemRoot: process.env.SystemRoot, FIXTURE_ROOT: base, CASES: kinds.join(",") },
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 30000,
-    },
+  const start = performance.now()
+  const compiled = spawnSync(
+    compiler,
+    [
+      "/nologo",
+      "/noconfig",
+      "/platform:x64",
+      "/codepage:65001",
+      `/out:${helper}`,
+      resolve("tests/PublicationInheritance.cs"),
+    ],
+    { ...options, timeout: 30000 },
   )
-  expect(ready.trim().split(/\r?\n/)).toEqual(kinds)
+  const compileMs = Math.ceil(performance.now() - start)
+  if (compiled.error || compiled.status !== 0 || compileMs >= 30000) {
+    const code = compiled.stdout?.match(/\bCS\d{4}\b/)?.[0] ?? "unknown"
+    throw new Error(`게시 권한 준비 컴파일 실패 (${code}, ${compileMs}ms)`)
+  }
+
+  const result = spawnSync(helper, [], { ...options, timeout: 30000 - compileMs })
+  const totalMs = Math.ceil(performance.now() - start)
+  if (result.error || result.status !== 0 || totalMs > 30000) {
+    const last = result.stderr?.trim().split(/\r?\n/).at(-1) ?? ""
+    const step = /^(enter|root|directories|access|file)$/.test(last) ? last : "unknown"
+    throw new Error(`게시 권한 준비 실패 (${step}, 컴파일 ${compileMs}ms, 전체 ${totalMs}ms)`)
+  }
+  expect(result.stdout.trimEnd().split(/\r?\n/)).toEqual(["legacy", ...altered])
 }
 
 function fixture(payload = bytes, rights?: Inheritance) {
@@ -138,8 +94,10 @@ function fixture(payload = bytes, rights?: Inheritance) {
   const staging = join(data, "checkpoint-staging")
   const objects = join(data, "checkpoint-objects")
 
-  mkdirSync(staging, { recursive: true })
-  mkdirSync(objects, { recursive: true })
+  if (!rights) {
+    mkdirSync(staging, { recursive: true })
+    mkdirSync(objects, { recursive: true })
+  }
   let parent = data.slice(0, 3)
   const chain = data
     .slice(3)
