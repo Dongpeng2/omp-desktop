@@ -20,12 +20,12 @@ import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
 import { deflateSync, inflateSync } from "node:zlib"
-import { afterAll, beforeAll, expect, test } from "vitest"
+import { beforeAll, expect, test } from "vitest"
 import { openDatabase, validate } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { directory, file, location, read, stamp } from "../protection/git-index"
-import { objectHelper, testMutation } from "../protection/object-helper.fixture"
+import { afterMutations, objectHelper, testMutation } from "../protection/object-helper.fixture"
 import { Objects, safeFile } from "../protection/objects"
 import { candidate } from "./candidate"
 import { directGit } from "./candidate-oracle.fixture"
@@ -51,7 +51,7 @@ beforeAll(() => {
   )
   indexProbe = { path: join(output, "mutation.exe"), sha256 }
 })
-afterAll(() => {
+afterMutations(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
 })
 
