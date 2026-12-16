@@ -285,7 +285,7 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
   const child = app.process()
   // 두 탭 결합 이후의 도우미만 관찰한다. 별도 프로세스나 재확인을 시작하지 않는다.
   const replies = await app.evaluateHandle(({ app }) => {
-    const counts = { observers: 0, empty: 0, held: 0, incomplete: 0 }
+    const counts = { observers: 0, empty: 0, held: 0, incomplete: 0, reasons: [] as number[] }
     const channel = process.getBuiltinModule("node:diagnostics_channel").channel("child_process")
     function observe(value: unknown) {
       const { process: child } = value as { process: ChildProcess }
@@ -294,8 +294,10 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
         counts.observers++
         let reply = ""
         let invalid = false
-        child.stderr?.once("data", () => {
-          invalid = true
+        let reason = 0
+        child.stderr?.on("data", (part: Buffer) => {
+          if (reason || part.length !== 1 || !/^[1-7]$/.test(part.toString())) invalid = true
+          else reason = Number(part.toString())
         })
         child.stdout?.on("data", (part) => {
           if (invalid) return
@@ -304,9 +306,11 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
           else invalid = true
         })
         child.once("close", (code) => {
-          if (!invalid && code === 0 && reply === "EMPTY\n") counts.empty++
-          else if (!invalid && code === 0 && reply === "HELD\n") counts.held++
-          else counts.incomplete++
+          if (!invalid && code === 0 && !reason && reply === "EMPTY\n") counts.empty++
+          else if (!invalid && code === 0 && reply === "HELD\n") {
+            counts.held++
+            counts.reasons.push(reason)
+          } else counts.incomplete++
         })
       })
     }
