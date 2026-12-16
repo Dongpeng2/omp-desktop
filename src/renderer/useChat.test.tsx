@@ -348,6 +348,37 @@ test("R03-AC8 실행 중 이력을 보존하고 중단 뒤 원본 첫 페이지�
   expect(screen.getByText("다음 답변")).toBeTruthy()
 })
 
+test("R03-AC8 새 이력까지 만료되면 마지막 대화와 초안을 유지하고 사용자가 다시 읽을 수 있다", async () => {
+  const { props, view, history, send } = setup()
+  const page = (text: string, nextCursor?: string) => ({
+    messages: [{ role: "user" as const, text }],
+    totalMessages: nextCursor ? 2 : 1,
+    nextCursor,
+  })
+  const stale = { ok: false, error: { code: "stale" } }
+  view.mockResolvedValueOnce(ok({ chat: { ...idle, phase: "completed", seq: 2, runId }, options }))
+  history
+    .mockResolvedValueOnce(ok(page("처음 읽던 기록", "first")))
+    .mockResolvedValueOnce(stale)
+    .mockResolvedValueOnce(ok(page("두 번째 기록", "second")))
+    .mockResolvedValueOnce(stale)
+    .mockResolvedValueOnce(ok(page("새로 확인한 기록")))
+  const draft = { body: "다음 질문", revision: 2 }
+  render(<SessionView {...props} active={{ ...active, draft, history: page("표시 중인 대화") }} />)
+  const retry = await screen.findByRole("button", { name: "작업 후 이력 다시 읽기" })
+  await screen.findByText("표시 중인 대화")
+  expect(screen.queryByText(/처음 읽던 기록|두 번째 기록|새로 확인한 기록/)).toBeNull()
+  expect(screen.getByRole("button", { name: "전송" })).toHaveProperty("disabled", false)
+  const input = screen.getByRole("textbox", { name: "메시지" })
+  expect(input).toHaveProperty("value", draft.body)
+  fireEvent.click(retry)
+  await screen.findByText("새로 확인한 기록")
+  expect(screen.queryByText("표시 중인 대화")).toBeNull()
+  expect(history).toHaveBeenLastCalledWith(link)
+  expect(input).toHaveProperty("value", draft.body)
+  expect(send).not.toHaveBeenCalled()
+})
+
 test("R04-AC6 전송 응답이 끊기면 원문을 남기고 상태 확인 전 재전송을 차단한다", async () => {
   const { props, send, view } = setup()
   send.mockRejectedValueOnce(new Error("private diagnostic"))

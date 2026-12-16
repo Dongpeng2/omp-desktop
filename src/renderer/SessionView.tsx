@@ -312,11 +312,13 @@ export function SessionView({
       const owner = { projectId, workspaceId, sessionId, generation }
       const rows = reload ? [] : history.messages.slice()
       let cursor = reload ? undefined : history.nextCursor
+      let restarted = false
       do {
         const next = await window.desktop.session.history(cursor ? { ...owner, cursor } : owner)
         if (!current) return
         if (!next.ok) {
-          if (cursor && next.error.code === "stale") {
+          if (cursor && next.error.code === "stale" && !restarted) {
+            restarted = true
             rows.length = 0
             cursor = undefined
             continue
