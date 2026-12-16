@@ -155,6 +155,70 @@ test("R09-AC1 같은 선택을 다시 열면 이전 비교와 뒤늦게 끝난 �
   expect(hashes(base)).toEqual(before)
 })
 
+test("R08-AC2 Git 비교 인용은 Unstage를 소비하지 않는다", { timeout: 10_000 }, async () => {
+  const { changes, options, selected, base, before } = await listed()
+  const { comparisonId, blocks } = await changes.diff(options, selected)
+  const blockId = blocks[0]?.id
+  if (!blockId) throw new Error("변경 묶음 없음")
+  const request = {
+    ...selected,
+    comparisonId,
+    blockId,
+    version: "after" as const,
+    page: 0,
+    range: { start: 3, end: 7, expected: "스테이지" },
+  }
+  await expect(changes.selection(options, request)).resolves.toEqual({
+    path: "한글.txt",
+    text: "스테이지",
+    startLine: 2,
+    startColumn: 1,
+    endLine: 2,
+    endColumn: 5,
+  })
+  const preview = { ...selected, comparisonId, action: "unstage" as const, selection: [blockId] }
+  const pending = changes.preview(options, preview)
+  await expect(changes.selection(options, request)).rejects.toThrow("stale")
+  await expect(pending).resolves.toMatchObject({ result: { text: "첫째\n마지막\n" } })
+  await expect(changes.preview(options, preview)).rejects.toThrow("stale")
+  expect(hashes(base)).toEqual(before)
+})
+
+test("R08-AC2 Git 이전 쪽도 경로·세대·양쪽 원문을 확인한다", { timeout: 10_000 }, async () => {
+  const { changes, options, selected, link, find, file } = await listed()
+  const target = { ...selected, side: "unstaged" as const }
+  const { comparisonId, blocks } = await changes.diff(options, target)
+  const blockId = blocks[0]?.id
+  if (!blockId) throw new Error("변경 묶음 없음")
+  const request = {
+    ...target,
+    comparisonId,
+    blockId,
+    version: "before" as const,
+    page: 0,
+    range: { start: 0, end: 2, expected: "첫째" },
+  }
+  for (const changed of [
+    { link: { ...link, generation: randomUUID() }, page: 1 },
+    { id: find("새 파일") },
+    { side: "staged" as const },
+    { version: "after" as const },
+    { revision: randomUUID() },
+    { comparisonId: randomUUID() },
+  ]) {
+    await expect(changes.selection(options, { ...request, ...changed })).rejects.toThrow("stale")
+  }
+  await expect(
+    changes.selection(options, { ...request, blockId: randomUUID() }),
+  ).rejects.toThrow("invalid")
+  await expect(changes.selection(options, request)).resolves.toMatchObject({ text: "첫째" })
+  renameSync(file, `${file}.moved`)
+  await expect(changes.selection(options, request)).rejects.toThrow("stale")
+  renameSync(`${file}.moved`, file)
+  writeFileSync(file, "다른 디스크\n스테이지")
+  await expect(changes.selection(options, request)).rejects.toThrow("stale")
+})
+
 const formats = ["sha1", "sha256"] as const
 
 function inventory(base: string) {
@@ -189,6 +253,97 @@ async function listing(options: Parameters<typeof capture>[0]) {
   }
   return { changes, source, select, open }
 }
+
+test("R08-AC2 Git 변경 묶음 양쪽만 100행씩 나눈다", { timeout: 10_000 }, async () => {
+  const { cwd, git, options } = setup()
+  const file = join(cwd, "a.txt")
+  writeFileSync(file, `x\n=\n${"h\n".repeat(97)}`)
+  git(cwd, "add", ".")
+  git(cwd, "commit", "-qm", "original")
+  writeFileSync(file, "y\n=\na\r\nb\r\nc\r\n")
+  git(cwd, "add", ".")
+  const { changes, source, open } = await listing(options)
+  const { request, ids } = await open("a.txt", "staged")
+  const [first, second] = ids
+  if (!first || !second) throw new Error("두 변경 묶음 필요")
+  // 앞 묶음 2행과 뒤 묶음 이전 원문 97행 다음에 a(100), b(101), c(102)가 보인다.
+  const selection = { ...request, version: "after" as const, blockId: second, page: 0 }
+  for (const item of [
+    { range: { start: 2, end: 3, expected: "=" } },
+    { blockId: first, range: { start: 4, end: 5, expected: "a" } },
+    { range: { start: 4, end: 7, expected: "a\nb" } },
+    { range: { start: 4, end: 6, expected: "a\n" } },
+    { range: { start: 6, end: 7, expected: "b" } },
+    { page: 1, range: { start: 8, end: 10, expected: "c\n" } },
+  ]) {
+    await expect(changes.selection(source, { ...selection, ...item })).rejects.toThrow("invalid")
+  }
+  await expect(
+    changes.selection(source, { ...selection, range: { start: 4, end: 5, expected: "a" } }),
+  ).resolves.toMatchObject({ text: "a", startLine: 3 })
+  await expect(
+    changes.selection(source, {
+      ...selection,
+      page: 1,
+      range: { start: 6, end: 9, expected: "b\nc" },
+    }),
+  ).resolves.toMatchObject({ text: "b\r\nc", startLine: 4, endLine: 5, endColumn: 2 })
+})
+
+test("R08-AC2 Git 인용 중 재비교·Stage·목록 갱신은 인용을 막는다", { timeout: 15_000 }, async () => {
+  const { cwd, options, base } = setup()
+  writeFileSync(join(cwd, "f"), "new")
+  const before = inventory(base)
+  const { changes, source, open } = await listing(options)
+  async function compare() {
+    const { request, ids } = await open("f", "untracked")
+    const blockId = ids[0]
+    if (!blockId) throw new Error("변경 묶음 없음")
+    return {
+      ...request,
+      version: "after" as const,
+      blockId,
+      page: 0,
+      range: { start: 0, end: 3, expected: "new" },
+    }
+  }
+  const first = await compare()
+  const [, next] = await Promise.all([
+    expect(changes.selection(source, first)).rejects.toThrow("stale"),
+    compare(),
+  ])
+  await expect(changes.selection(source, first)).rejects.toThrow("stale")
+  await Promise.all([
+    expect(changes.selection(source, next)).rejects.toThrow("stale"),
+    expect(changes.preview(source, next)).resolves.toMatchObject({ result: { text: "new" } }),
+  ])
+  const last = await compare()
+  await Promise.all([
+    expect(changes.selection(source, last)).rejects.toThrow("stale"),
+    changes.list(source, last.link),
+  ])
+  expect(inventory(base)).toEqual(before)
+})
+
+test("R08-AC2 Git 인용은 실제 경로와 선택 밖 원문도 보호한다", { timeout: 10_000 }, async () => {
+  const { cwd, options } = setup()
+  writeFileSync(join(cwd, "secrets.txt"), "safe")
+  writeFileSync(join(cwd, "f"), "safe\npassword=synthetic")
+  const { changes, source, open } = await listing(options)
+  for (const path of ["secrets.txt", "f"]) {
+    const { request, ids } = await open(path, "untracked")
+    const blockId = ids[0]
+    if (!blockId) throw new Error("변경 묶음 없음")
+    const quote = {
+      ...request,
+      version: "after" as const,
+      blockId,
+      page: 0,
+      range: { start: 0, end: 4, expected: "safe" },
+    }
+    await expect(changes.selection(source, quote)).rejects.toThrow("denied")
+  }
+})
 
 for (const format of formats) {
   test.each(["unstaged", "staged"] as const)(
