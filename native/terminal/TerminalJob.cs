@@ -140,6 +140,7 @@ internal static class TerminalJob
             Require(image == Image(parent));
             CheckMarker(utility, key);
             string proof = "BOUND " + Created(self) + " " + created + " " + Image(self) + " " + image;
+            int start;
             using (var job = NewJob(name))
             {
                 var limits = new Limits { Flags = KillOnJobClose };
@@ -153,12 +154,22 @@ internal static class TerminalJob
                 string close = Read(parent, utility);
                 Require(close == null || close == "CLOSE");
                 Require(TerminateJobObject(job, 1));
-                long start = Environment.TickCount;
+                start = Environment.TickCount;
                 while (Active(job) != 0)
                 {
                     Require(unchecked((uint)(Environment.TickCount - start)) < 3000);
                     Thread.Sleep(10);
                 }
+            }
+            // A query handle can briefly outlive the last member. Never hold ours while waiting.
+            uint elapsed;
+            while ((elapsed = unchecked((uint)(Environment.TickCount - start))) < 3000)
+            {
+                using (var remaining = OpenJobObjectW(4, false, name))
+                {
+                    if (remaining.IsInvalid || Active(remaining) != 0) break;
+                }
+                Thread.Sleep(Math.Min(10, 3000 - (int)elapsed));
             }
             Reply("EMPTY");
         }

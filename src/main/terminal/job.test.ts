@@ -260,7 +260,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     await expect.poll(() => alive(pid)).toBe(false)
   })
 
-  test.each(["job", "process"])(
+  test.each(["job", "process", "transient"])(
     "종료한 %s의 관찰 핸들만 남았을 때 이름과 점유를 구분한다",
     async (kind) => {
       const source = join(root, "Observe" + kind + ".cs")
@@ -273,12 +273,22 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
       class Observe {
         [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr OpenJobObject(int access,bool inherit,string name);
         [DllImport("kernel32")] static extern IntPtr OpenProcess(int access,bool inherit,int pid);
+        [DllImport("kernel32")] static extern bool QueryInformationJobObject(IntPtr job,int kind,[Out] byte[] data,int size,IntPtr length);
         static int Main(){
           string id=Console.ReadLine();
           IntPtr handle=id.Length==64?OpenJobObject(4,false,@"Local\OMPDesktop-Terminal-"+id):OpenProcess(0x1000,false,int.Parse(id));
           if(handle==IntPtr.Zero)return 1;
           Console.WriteLine("READY");
-          Console.ReadLine();
+          if(Console.ReadLine()=="drain"){
+            var counts=new byte[48];
+            while(true){
+              if(!QueryInformationJobObject(handle,1,counts,counts.Length,IntPtr.Zero))return 2;
+              if(BitConverter.ToUInt32(counts,40)==0)break;
+              System.Threading.Thread.Sleep(10);
+            }
+            Console.WriteLine("DRAINED");
+            Console.ReadLine();
+          }
           return 0;
         }
       }`,
@@ -293,16 +303,25 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
       const [, helperTime, workerTime] = (proof ?? "").split(" ")
       const pairs = [worker.child.pid, workerTime, job.child.pid, helperTime].join(" ")
       const observer = start(exe)
-      observer.child.stdin.write((kind === "job" ? key : String(worker.child.pid)) + "\n")
+      observer.child.stdin.write((kind === "process" ? String(worker.child.pid) : key) + "\n")
       expect(await observer.line()).toBe("READY")
       expect(await observe(key, pairs)).toBe("HELD")
       job.child.stdin.end("CLOSE\n")
+      if (kind === "transient") {
+        observer.child.stdin.write("drain\n")
+        expect(await observer.line()).toBe("DRAINED")
+        expect(await worker.closed).not.toBe(2)
+        expect(await observe(key)).toBe("HELD")
+        expect(job.child.exitCode).toBeNull()
+        observer.child.stdin.end()
+      }
       expect(await job.line()).toBe("EMPTY")
       expect(await job.closed).toBe(0)
       expect(await worker.closed).not.toBe(2)
-      const observed = await observe(key, pairs)
-      expect(observed).toBe(kind === "job" ? "HELD" : "EMPTY")
-      observer.child.stdin.end()
+      if (kind !== "transient") {
+        expect(await observe(key, pairs)).toBe(kind === "job" ? "HELD" : "EMPTY")
+        observer.child.stdin.end()
+      }
       expect(await observer.closed).toBe(0)
       expect(await observe(key, pairs)).toBe("EMPTY")
     },
