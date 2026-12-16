@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process"
 import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
@@ -255,6 +256,20 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
   await answer(await prompt(app, "실행 중인 터미널을 닫을까요?"), "터미널 닫기", false)
   await expect(page.getByRole("button", { name: "신뢰 철회" })).toBeEnabled()
   await expect(tabs).toHaveCount(2)
+  // 수신 확인이나 재확인 없이 이 창에 전달되는 종료 결과만 센다.
+  const exits = await page.evaluateHandle(() => {
+    const counts = { exitsClosed: 0, exitsLost: 0, exitsPending: 0 }
+    const stop = window.desktop.terminal.onOutput((event) => {
+      if (event.type !== "exit") return
+      if (event.delivery === "pending") counts.exitsPending++
+      else if (event.delivery === "lost") counts.exitsLost++
+      else counts.exitsClosed++
+    })
+    return () => {
+      stop()
+      return counts
+    }
+  })
   const main = await app.browserWindow(page)
   await main.evaluate((w) => w.close())
   await expect.poll(() => main.evaluate((w) => w.isVisible())).toBe(false)
@@ -268,7 +283,45 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
   await expect(tabs).toHaveCount(2)
   await expect.poll(() => main.evaluate((w) => w.isVisible())).toBe(true)
   const child = app.process()
-  await app.evaluate(({ app }) => app.quit())
+  // 두 탭 결합 이후의 도우미만 관찰한다. 별도 프로세스나 재확인을 시작하지 않는다.
+  const replies = await app.evaluateHandle(({ app }) => {
+    const counts = { observers: 0, empty: 0, held: 0, incomplete: 0, reasons: [] as number[] }
+    const channel = process.getBuiltinModule("node:diagnostics_channel").channel("child_process")
+    function observe(value: unknown) {
+      const { process: child } = value as { process: ChildProcess }
+      child.once("spawn", () => {
+        if (!child.spawnfile.endsWith("\\terminal-job.exe")) return
+        counts.observers++
+        let reply = ""
+        let invalid = false
+        let reason = ""
+        child.stderr?.on("data", (part: Buffer) => {
+          if (reason.length + part.length > 3) invalid = true
+          else reason += part.toString("latin1")
+        })
+        child.stdout?.on("data", (part) => {
+          if (invalid) return
+          const prefix = reply + part
+          if ("EMPTY\n".startsWith(prefix) || "HELD\n".startsWith(prefix)) reply = prefix
+          else invalid = true
+        })
+        child.once("close", (code) => {
+          if (reason && !/^([13567]|[24][12][1-5])$/.test(reason)) invalid = true
+          if (!invalid && code === 0 && !reason && reply === "EMPTY\n") counts.empty++
+          else if (!invalid && code === 0 && reply === "HELD\n") {
+            counts.held++
+            counts.reasons.push(Number(reason))
+          } else counts.incomplete++
+        })
+      })
+    }
+    channel.subscribe(observe)
+    app.quit()
+    return () => {
+      channel.unsubscribe(observe)
+      return counts
+    }
+  })
   const exit = app.waitForEvent("close")
   await answer(await prompt(app, "실행 중인 터미널을 닫을까요?"), "터미널 닫기")
   try {
@@ -282,6 +335,13 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
         pageClosed: Number(page.isClosed()),
         tabs: -1,
         warning: -1,
+        exitsClosed: -1,
+        exitsLost: -1,
+        exitsPending: -1,
+        observers: -1,
+        empty: -1,
+        held: -1,
+        incomplete: -1,
       }
       if (!state.pageClosed) {
         const visible = page.locator(
@@ -309,12 +369,18 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
         })
         const timeout = Promise.withResolvers<null>()
         const timer = setTimeout(timeout.resolve, 250, null)
-        const result = await Promise.race([probe, timeout.promise]).catch(() => null)
+        const observations = [
+          probe,
+          exits.evaluate((take) => take()),
+          replies.evaluate((take) => take()),
+        ].map((read) =>
+          read.then(
+            (result) => Object.assign(state, result),
+            () => undefined,
+          ),
+        )
+        await Promise.race([Promise.all(observations), timeout.promise])
         clearTimeout(timer)
-        if (result) {
-          state.tabs = result.tabs
-          state.warning = result.warning
-        }
       }
       console.error("R14-AC2", state)
     } catch {

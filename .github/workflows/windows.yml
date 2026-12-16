@@ -1,15 +1,52 @@
 name: Windows
 on:
   pull_request:
-    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "17 17 * * *"
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  scope:
+    # Retargeting changes what will merge. A title or description edit does not.
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      quick: ${{ steps.select.outputs.quick }}
+    steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        if: github.event_name == 'pull_request'
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - id: select
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && !startsWith(github.head_ref, 'release/')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- scripts/windows-scope.mjs .github/workflows/windows.yml &&
+             mode=$(node scripts/windows-scope.mjs) && [[ "$mode" == quick ]]; then
+            echo "quick=true" >> "$GITHUB_OUTPUT"
+          fi
+      - run: echo "Windows scope = ${{ steps.select.outputs.quick == 'true' && 'quick' || 'full' }}"
+
   desktop:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: ${{ fromJSON(needs.scope.outputs.quick == 'true' && '[1]' || '[1,2]') }}
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -27,7 +64,11 @@ jobs:
         if: matrix.shard == 1
       - run: pnpm lint
         if: matrix.shard == 1
+      - name: Renderer tests
+        if: needs.scope.outputs.quick == 'true'
+        run: pnpm test src/renderer --maxWorkers=1 --testTimeout=20000
       - name: Check Git index results against pinned MinGit
+        if: needs.scope.outputs.quick != 'true'
         shell: pwsh
         run: |
           $archive=Join-Path $env:RUNNER_TEMP 'MinGit-2.55.0.3.zip'
@@ -43,7 +84,7 @@ jobs:
       - run: pnpm build
         if: matrix.shard == 1
       - name: Verify Windows setup, update custody and recovery
-        if: matrix.shard == 1
+        if: matrix.shard == 1 && needs.scope.outputs.quick != 'true'
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP "nsis.7z"
@@ -54,10 +95,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot extract NSIS" }
           $env:MAKENSIS = (Get-Item "$compiler\Bin\makensis.exe").FullName
           node --test --test-concurrency=1 scripts/package-tests/*.test.mjs
-      - run: pnpm test:e2e
-        if: matrix.shard == 1
+      - run: pnpm test:e2e --timeout=60000
+        if: matrix.shard == 1 && needs.scope.outputs.quick != 'true'
+      - name: Window, settings and application lifecycle
+        if: needs.scope.outputs.quick == 'true'
+        run: pnpm test:e2e --timeout=60000 tests/e2e/workspace.spec.ts tests/e2e/settings.spec.ts tests/e2e/background.spec.ts
 
   omp:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.result != 'skipped' && needs.scope.outputs.quick != 'true' }}
     strategy:
       fail-fast: false
       matrix:

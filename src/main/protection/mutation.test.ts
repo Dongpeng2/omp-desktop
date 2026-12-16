@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
+import { once } from "node:events"
 import {
   existsSync,
   linkSync,
@@ -19,7 +20,7 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest"
 import { DraftEncryption } from "../files/draft-encryption"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
-import { type Mutation, mutate } from "./mutation"
+import { type Mutation, mutate, startHelper } from "./mutation"
 
 const windows = process.platform === "win32" && process.arch === "x64"
 
@@ -250,6 +251,20 @@ describe.runIf(windows)("R10-AC3 · M1 거절", () => {
     }
   })
 
+  test("도우미를 검증한 뒤 기한이 지났으면 시작하지 않는다", async () => {
+    const parent = inspectRoot(root).identity
+    const deadline = performance.now()
+    const start = async (candidate: typeof helper) => {
+      const { child } = startHelper(candidate, parent, deadline)
+      const closed = once(child, "close")
+      child.kill()
+      await closed
+    }
+    await expect(start({ ...helper, sha256: "0".repeat(64) })).rejects.toMatchObject({
+      code: "denied",
+    })
+    await expect(start(helper)).rejects.toMatchObject({ code: "timeout" })
+  })
   test("동기식 승인 검사가 기한을 넘기면 예약 타이머가 실행되기 전에도 게시를 허가하지 않는다", async () => {
     vi.useFakeTimers({ toFake: ["performance"] })
     const steps: string[] = []

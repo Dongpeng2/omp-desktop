@@ -1,5 +1,3 @@
-import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
 import {
   mkdtempSync,
   readdirSync,
@@ -13,28 +11,25 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { compile, compiler, run } from "./native.mjs"
 
-const compiler = String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
 const source = fileURLToPath(new URL("../../native/package/", import.meta.url))
 let build
 let exe
-
-function run(file, args, cwd) {
-  const result = spawnSync(file, args, { cwd, encoding: "utf8", windowsHide: true, timeout: 10000 })
-  assert.ifError(result.error)
-  assert.equal(result.status, 0, result.stdout + result.stderr)
-}
 
 before(() => {
   build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp lease build-"))
   exe = join(build, "OMP-Desktop-1.0.0-Portable-x64.exe")
   writeFileSync(join(build, "Fixture.cs"), harness())
   const sources = ["Custody.cs", "Child.cs", "Lease.cs"].map((name) => join(source, name))
-  run(
-    compiler,
-    ["/nologo", "/optimize+", "/platform:x64", `/out:${exe}`, ...sources, "Fixture.cs"],
-    build,
-  )
+  compile(build, compiler, [
+    "/nologo",
+    "/optimize+",
+    "/platform:x64",
+    `/out:${exe}`,
+    ...sources,
+    "Fixture.cs",
+  ])
 })
 
 after(() => rmSync(build, { recursive: true, force: true, maxRetries: 3 }))
@@ -42,7 +37,7 @@ after(() => rmSync(build, { recursive: true, force: true, maxRetries: 3 }))
 function fixture(mode, inspect) {
   const cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "omp lease-"))
   try {
-    run(exe, [mode], cwd)
+    run(exe, [mode], cwd, 10_000)
     inspect?.(cwd)
   } finally {
     rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
@@ -65,7 +60,7 @@ test("외부를 가리키는 정션을 잠금 파일로 따라가지 않는다",
     const file = join(root, name)
     unlinkSync(file)
     symlinkSync(build, file, "junction")
-    run(exe, ["junction", scope], cwd)
+    run(exe, ["junction", scope], cwd, 10_000)
   })
 })
 
