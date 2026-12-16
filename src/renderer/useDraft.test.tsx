@@ -4,6 +4,7 @@ import { act, cleanup, renderHook } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
 import type { z } from "zod"
 import type { Draft } from "../shared/chat"
+import type { CodeFeedback, filesApi } from "../shared/files"
 import type { sessionApi } from "../shared/session"
 import { useDraft } from "./useDraft"
 
@@ -14,6 +15,33 @@ const scope = {
 }
 const generation = crypto.randomUUID()
 const empty = { revision: 0, body: "" }
+const feedback: CodeFeedback = {
+  source: { kind: "editor", path: "a.ts", handle: crypto.randomUUID(), revision: 3 },
+  range: {
+    start: 0,
+    end: 3,
+    expected: "a\nb",
+    startLine: 1,
+    startColumn: 1,
+    endLine: 2,
+    endColumn: 2,
+  },
+  comment: "검토해 주세요",
+}
+const original = { revision: 4, body: "기존 입력 " }
+const attached = {
+  revision: 5,
+  body: "기존 입력 \n\na.ts:1:1–2:2\n```\na\r\nb\n```\n검토해 주세요",
+}
+type Selection = Window["desktop"]["files"]["selection"]
+type SelectionReply = z.output<typeof filesApi.selection.response>
+function appended(draft = attached): SelectionReply {
+  return {
+    requestId: crypto.randomUUID(),
+    ok: true,
+    data: { status: "appended", attachmentId: crypto.randomUUID(), draft },
+  }
+}
 
 type Save = Window["desktop"]["session"]["draft"]
 type Reply = z.output<typeof sessionApi.draft.response>
@@ -23,16 +51,240 @@ function saved(revision: number, body: string): Reply {
 
 function setup(initial: Draft = empty) {
   const save = vi.fn<Save>()
-  vi.stubGlobal("desktop", { session: { draft: save } })
+  const selection = vi.fn<Selection>()
+  vi.stubGlobal("desktop", { session: { draft: save }, files: { selection } })
   const hook = renderHook((props) => useDraft(props.scope, props.generation, props.initial), {
     initialProps: { scope, generation, initial },
   })
-  return { ...hook, save }
+  return { ...hook, save, selection }
 }
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+})
+
+test("R08-AC2 입력 저장을 기다려 의견을 한 번만 붙이고 확정된 버전부터 다시 편집한다", async () => {
+  const { result, save, selection } = setup({ revision: 3, body: "" })
+  const writing = Promise.withResolvers<Reply>()
+  save.mockReturnValueOnce(writing.promise).mockResolvedValueOnce(saved(6, "수정"))
+  selection.mockResolvedValueOnce(appended())
+  await act(async () => {
+    result.current.change(original.body)
+    const adding = result.current.addComment(feedback)
+    await expect(result.current.reserve()).rejects.toThrow("busy")
+    expect(selection).not.toHaveBeenCalled()
+    writing.resolve(saved(4, original.body))
+    await adding
+  })
+  expect(selection.mock.calls).toEqual([
+    [
+      {
+        action: "append",
+        link: { ...scope, generation },
+        operation: expect.any(String),
+        revision: 4,
+        ...feedback,
+      },
+    ],
+  ])
+  expect(result.current.body).toBe(attached.body)
+  expect(result.current.commentState).toBeUndefined()
+  await expect(result.current.flush()).resolves.toEqual(attached)
+  expect(save).toHaveBeenCalledTimes(1)
+  act(() => result.current.change("수정"))
+  await expect(result.current.flush()).resolves.toEqual({ revision: 6, body: "수정" })
+  expect(save).toHaveBeenLastCalledWith({ ...scope, revision: 5, body: "수정" })
+})
+
+test("R08-AC2 의견 승인 전에는 즉시 입력과 종료를 잠그고 취소하면 원본을 다시 편집한다", async () => {
+  const { result, selection, save } = setup(original)
+  const consent = Promise.withResolvers<SelectionReply>()
+  selection.mockReturnValueOnce(consent.promise)
+  const editor = result.current
+  let adding!: Promise<void>
+  await act(async () => {
+    adding = editor.addComment(feedback)
+    await expect(editor.reserve()).rejects.toThrow("busy")
+    await expect(editor.addComment(feedback)).rejects.toThrow("busy")
+    await expect(editor.handoff()).rejects.toThrow("busy")
+  })
+  expect(result.current.commentState).toBe("pending")
+  act(() => editor.change("늦은 입력"))
+  expect(result.current.body).toBe(original.body)
+  await expect(editor.flush()).rejects.toThrow("busy")
+  await act(async () => {
+    consent.resolve({
+      requestId: crypto.randomUUID(),
+      ok: false,
+      error: { code: "cancelled", messageKey: "cancelled", retryable: false },
+    })
+    await expect(adding).rejects.toThrow("cancelled")
+  })
+  expect(result.current.commentState).toBeUndefined()
+  await expect(editor.handoff()).resolves.toEqual({ ...scope, generation, revision: 4 })
+  expect(selection).toHaveBeenCalledTimes(1)
+  expect(save).not.toHaveBeenCalled()
+  save.mockResolvedValueOnce(saved(5, "새 입력"))
+  act(() => editor.change("새 입력"))
+  await expect(editor.flush()).resolves.toEqual({ body: "새 입력", revision: 5 })
+})
+
+test("R08-AC2 응답이 끊기면 같은 시도의 읽기 확인만 허용하고 정확한 확정까지 잠근다", async () => {
+  const { result, selection, save } = setup(original)
+  const editor = result.current
+  const checking = Promise.withResolvers<SelectionReply>()
+  selection
+    .mockRejectedValueOnce(new Error("연결 예외 원문"))
+    .mockResolvedValueOnce(appended({ ...attached, revision: 6 }))
+    .mockResolvedValueOnce(appended({ ...attached, body: attached.body + "!" }))
+    .mockReturnValueOnce(checking.promise)
+  const input = structuredClone(feedback)
+  await act(async () => {
+    const adding = editor.addComment(input)
+    input.comment = "다른 의견"
+    input.range.expected = "다른 구간"
+    await expect(adding).rejects.toThrow("disconnected")
+  })
+  expect(result.current.commentState).toBe("uncertain")
+  act(() => editor.change("덮어쓰기"))
+  await expect(editor.flush()).rejects.toThrow("busy")
+  await expect(editor.handoff()).rejects.toThrow("busy")
+  await expect(editor.addComment(feedback)).rejects.toThrow("busy")
+  await expect(editor.reserve()).rejects.toThrow("busy")
+  await act(async () => {
+    await expect(editor.checkComment()).rejects.toThrow("stale")
+    await expect(editor.checkComment()).rejects.toThrow("stale")
+  })
+  expect(result.current.body).toBe(original.body)
+  expect(result.current.commentState).toBe("uncertain")
+  await act(async () => {
+    const check = editor.checkComment()
+    await expect(editor.checkComment()).rejects.toThrow("busy")
+    checking.resolve(appended())
+    await expect(check).resolves.toBe("appended")
+  })
+  const attempt = {
+    link: { ...scope, generation },
+    revision: 4,
+    operation: selection.mock.calls[0]?.[0].operation,
+  }
+  const check = [{ ...attempt, action: "check" }]
+  expect(selection.mock.calls).toEqual([
+    [{ ...attempt, action: "append", ...feedback }],
+    check,
+    check,
+    check,
+  ])
+  expect(result.current.commentState).toBeUndefined()
+  expect(result.current.body).toBe(attached.body)
+  await expect(editor.flush()).resolves.toEqual(attached)
+  expect(save).not.toHaveBeenCalled()
+})
+
+test("R08-AC2 저장 오류나 예상 밖의 응답은 읽기 확인에서 미변경이 입증되어야 풀린다", async () => {
+  const { result, selection, save } = setup(original)
+  const unchanged: SelectionReply = {
+    requestId: crypto.randomUUID(),
+    ok: true,
+    data: { status: "unchanged" },
+  }
+  const editor = result.current
+  for (const reply of [
+    {
+      requestId: crypto.randomUUID(),
+      ok: false,
+      error: { code: "io", messageKey: "io", retryable: true },
+    },
+    unchanged,
+    appended({ ...attached, body: attached.body.replace("기존 입력 ", "기존 입력") }),
+  ] satisfies SelectionReply[]) {
+    selection
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValueOnce({
+        requestId: crypto.randomUUID(),
+        ok: false,
+        error: { code: "conflict", messageKey: "conflict", retryable: false },
+      })
+      .mockResolvedValueOnce(unchanged)
+    await act(async () => {
+      await expect(editor.addComment(feedback)).rejects.toThrow(reply.ok ? "stale" : "io")
+    })
+    expect(result.current.commentState).toBe("uncertain")
+    await act(async () => {
+      await expect(editor.checkComment()).rejects.toThrow("conflict")
+      await expect(editor.flush()).rejects.toThrow("busy")
+      await expect(editor.checkComment()).resolves.toBe("unchanged")
+    })
+    expect(result.current.commentState).toBeUndefined()
+    await expect(editor.flush()).resolves.toEqual(original)
+    await expect(editor.checkComment()).rejects.toThrow("busy")
+  }
+  expect(save).not.toHaveBeenCalled()
+})
+
+test("R08-AC2 조합·인계·전송 중이거나 기존 저장이 실패했다면 의견 추가로 재저장하지 않는다", async () => {
+  const { result, selection, save } = setup(original)
+  const editor = result.current
+  editor.composition(true)
+  await expect(editor.addComment(feedback)).rejects.toThrow("busy")
+  editor.composition(false)
+  const handingOff = editor.handoff()
+  const adding = editor.addComment(feedback)
+  await expect(handingOff).resolves.toEqual({ ...scope, generation, revision: 4 })
+  await expect(adding).rejects.toThrow("busy")
+  const sent = await editor.reserve()
+  await expect(editor.addComment(feedback)).rejects.toThrow("busy")
+  editor.reject(sent)
+  save.mockRejectedValueOnce(new Error("io"))
+  await act(async () => {
+    editor.change("저장 실패한 입력")
+    await expect(editor.flush()).rejects.toThrow("io")
+    await expect(editor.addComment(feedback)).rejects.toThrow("io")
+  })
+  expect(result.current.body).toBe("저장 실패한 입력")
+  expect(result.current.commentState).toBeUndefined()
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(selection).not.toHaveBeenCalled()
+})
+
+test("R08-AC2 이전 저장 중 늦은 편집이나 조합이 끼어들면 잠근 본문을 지키고 확인 요청을 멈춘다", async () => {
+  const { result, selection, save } = setup({ revision: 3, body: "" })
+  const writing = Promise.withResolvers<Reply>()
+  save.mockReturnValueOnce(writing.promise)
+  const editor = result.current
+  await act(async () => {
+    editor.change(original.body)
+    const closing = editor.flush()
+    const adding = editor.addComment(feedback)
+    editor.change("입력 충돌")
+    await expect(editor.flush()).rejects.toThrow("busy")
+    writing.resolve(saved(4, original.body))
+    await expect(closing).rejects.toThrow("busy")
+    await expect(adding).rejects.toThrow("busy")
+    const retry = editor.addComment(feedback)
+    editor.composition(true)
+    editor.composition(false)
+    await expect(retry).rejects.toThrow("busy")
+  })
+  expect(result.current.body).toBe(original.body)
+  expect(result.current.commentState).toBeUndefined()
+  await expect(editor.flush()).resolves.toEqual(original)
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(selection).not.toHaveBeenCalled()
+})
+
+test("R08-AC2 요청 검사에서 거절된 의견은 미확정 쓰기로 남기지 않는다", async () => {
+  const { result, selection, save } = setup(original)
+  selection.mockRejectedValueOnce(new Error("invalid"))
+  await act(async () => {
+    await expect(result.current.addComment({ ...feedback, comment: " " })).rejects.toThrow(
+      "invalid",
+    )
+  })
+  expect(result.current.commentState).toBeUndefined()
+  await expect(result.current.flush()).resolves.toEqual(original)
+  expect(save).not.toHaveBeenCalled()
 })
 
 test("R05-AC5 계획의 임시 초안과 접수로 두 버전이 지나도 검토 중 새로 쓴 입력을 덮지 않는다", async () => {
