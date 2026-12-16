@@ -395,6 +395,7 @@ for (const [phase, state, scope] of [...crashCases, ["pending", "review", "proje
   )
 }
 
+const interruptionMs = 10_000
 for (const [stop, last] of [
   ["ready", "pending"],
   ["prepared", "ready"],
@@ -403,9 +404,15 @@ for (const [stop, last] of [
 ] as const) {
   test(
     `R11-AC5 ${stop} 보고 뒤 도우미 자체를 강제 종료하면 ${last} 원장과 실물을 보존한다`,
-    { timeout: 10_000 },
+    { timeout: interruptionMs },
     ({ signal }) =>
       mutationWork(async (defer) => {
+        const deadline = performance.now() + interruptionMs
+        function checkTime() {
+          signal.throwIfAborted()
+          // 동기 원장 기록 직후에는 만료된 타이머보다 다음 승인이 먼저 실행될 수 있다.
+          if (performance.now() >= deadline) throw new Error("도우미 중단 시험 기한 초과")
+        }
         const fixture = setup("project", defer)
         const { database, db, stage, held, target, other, previous, parent, id } = fixture
         const sibling = stamp(other)
@@ -429,7 +436,7 @@ for (const [stop, last] of [
             next.sha256,
             next.bytes.length,
           ]
-          signal.throwIfAborted()
+          checkTime()
           const { child, verifyStarted } = startHelper(helper, parentIdentity)
           const closed = new Promise<void>((resolve) => {
             child.once("close", (code, reason) => {
@@ -450,10 +457,11 @@ for (const [stop, last] of [
           try {
             const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
             verifyStarted()
+            checkTime()
             child.stdin.write(`${command.join(" ")}\n`)
             for (const phase of ["ready", "prepared", "detached", "published"] as const) {
               const { value, done } = await lines.next()
-              signal.throwIfAborted()
+              checkTime()
               if (done) throw new Error(`${phase} 보고 전 종료`)
               if (phase === "ready") {
                 expect(value).toMatch(/^READY \d+:[1-9]\d*$/)
@@ -468,11 +476,12 @@ for (const [stop, last] of [
                 expect((await lines.next()).done).toBe(true)
               }
               // 종료 지점에서는 기존 영수증 직전 중단 경로가 기록과 다음 승인을 모두 막는다.
-              signal.throwIfAborted()
+              checkTime()
               await advance(phase, file ? stagedId : undefined)
-              signal.throwIfAborted()
+              checkTime()
               if (phase === "ready") {
                 child.stdin.write("DATA\n")
+                checkTime()
                 child.stdin.write(next.bytes)
               } else child.stdin.write("GO\n")
             }
@@ -485,7 +494,7 @@ for (const [stop, last] of [
         await expect(fixture.interrupt(stop, true, undefined, write)).rejects.toMatchObject({
           code: "cancelled",
         })
-        signal.throwIfAborted()
+        checkTime()
         expect(failed).toBe(false)
         expect(exit).toStrictEqual([null, "SIGTERM"])
         expect(db.prepare("SELECT * FROM roleIntents").all()).toEqual([
@@ -512,9 +521,9 @@ for (const [stop, last] of [
         db.close()
         const paths = [database, target, stage, held, other]
         const before = paths.map(stamp)
-        signal.throwIfAborted()
+        checkTime()
         expect(await runChild(root.displayPath, root.identity, "reopen", "project")).toBe("review")
-        signal.throwIfAborted()
+        checkTime()
         expect(fixture.access()).toStrictEqual(blocked)
         expect(paths.map(stamp)).toStrictEqual(before)
         expect(readdirSync(parent).sort()).toStrictEqual(
@@ -524,6 +533,7 @@ for (const [stop, last] of [
             .sort(),
         )
         expect(readdirSync(dirname(other))).toStrictEqual(["config.yml"])
+        checkTime()
       }),
   )
 }
