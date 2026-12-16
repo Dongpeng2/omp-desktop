@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -9,7 +9,8 @@ test("R14-AC1 X는 창만 숨기고 다시 열어도 같은 작업 화면을 보
   const stage = info.outputPath("visibility-step.txt")
   const show = join(home, "reopen.exe")
   if (process.platform === "win32") {
-    // 숨긴 창 안에서 셸이나 컴파일러를 시작하지 않는다.
+    // 소스 기록과 컴파일은 앱 시작 전 준비 기한을 공유한다.
+    const signal = AbortSignal.timeout(5000)
     await writeFile(
       join(home, "Reopen.cs"),
       `using System;
@@ -26,14 +27,15 @@ class Reopen {
     return ShowWindowAsync(hwnd, 5) ? 0 : 3; // SW_SHOW
   }
 }`,
+      { signal },
     )
-    execFileSync(
+    await promisify(execFile)(
       join(system, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
       ["/nologo", "/noconfig", "/target:winexe", "/platform:x64", `/out:${show}`, "Reopen.cs"],
       {
         cwd: home,
         env: { SystemRoot: system, TEMP: home, TMP: home },
-        timeout: 5000,
+        signal,
         windowsHide: true,
       },
     )
