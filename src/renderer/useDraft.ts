@@ -113,9 +113,8 @@ function editor(
       if (reservation?.sent !== sent || comment !== attempt) throw new Error("stale")
       if (!reply.ok) {
         const { code } = reply.error
-        // 쓰기 직후의 오류도 io로 오므로 재확인 전에는 예약을 풀지 않는다.
-        if (action === "append" && code !== "io" && code !== "timeout" && code !== "disconnected")
-          release()
+        // main은 쓰기 시작 뒤의 실패를 io로만 응답한다. 응답 자체의 유실은 아래에서 처리한다.
+        if (action === "append" && code !== "io") release()
         throw new Error(code)
       }
       const result = reply.data

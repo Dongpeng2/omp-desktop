@@ -452,7 +452,7 @@ export function Workspace({
         ) : active.id === "changes" && current?.trusted ? (
           <ChangesPanel
             onComment={onComment}
-            key={view?.generation ?? current.projectId}
+            key={view ? sessions.selectionEpoch : current.projectId}
             ko={ko}
             link={
               view

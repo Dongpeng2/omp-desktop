@@ -6,8 +6,25 @@ import { Modal } from "./Palette"
 import type { useDraft } from "./useDraft"
 import "./plan-dialog.css"
 
-function reason(code: string, ko: boolean) {
+function reason(code: string | undefined, ko: boolean, uncertain: boolean) {
+  if (uncertain) {
+    if (code === "conflict")
+      return ko
+        ? "저장된 초안과 일치하지 않습니다. 입력과 의견을 유지했습니다."
+        : "The saved draft doesn't match. Your input and comment are unchanged."
+    return ko
+      ? "저장 응답을 확인하지 못했습니다. 다시 추가하지 않고 저장 상태만 확인합니다."
+      : "Save unconfirmed. Check the saved draft without adding the code again."
+  }
   switch (code) {
+    case "disconnected":
+      return ko
+        ? "연결이 끊겨 초안에 추가하지 않았습니다."
+        : "Disconnected. Nothing was added to the draft."
+    case "timeout":
+      return ko
+        ? "확인 시간이 지나 초안에 추가하지 않았습니다."
+        : "Review timed out. Nothing was added to the draft."
     case "cancelled":
       return ko ? "초안에 추가하지 않았습니다." : "Not added to the draft."
     case "stale":
@@ -116,15 +133,9 @@ export function CodeComment({
         </label>
       </div>
       <footer>
-        {uncertain ? (
-          <p role="alert" className="feedback">
-            {ko
-              ? "저장 응답을 확인하지 못했습니다. 다시 추가하지 않고 저장 상태만 확인합니다."
-              : "Save unconfirmed. Check the saved draft without adding the code again."}
-          </p>
-        ) : error ? (
-          <p role={error === "cancelled" ? "status" : "alert"} className="feedback">
-            {reason(error, ko)}
+        {uncertain || error ? (
+          <p role={error === "cancelled" && !uncertain ? "status" : "alert"} className="feedback">
+            {reason(error, ko, uncertain)}
           </p>
         ) : (
           <p className="hint" role="status">
