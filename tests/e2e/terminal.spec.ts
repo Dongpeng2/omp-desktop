@@ -267,10 +267,61 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
   await answer(closing, "터미널 닫기", false)
   await expect(tabs).toHaveCount(2)
   await expect.poll(() => main.evaluate((w) => w.isVisible())).toBe(true)
+  const child = app.process()
   await app.evaluate(({ app }) => app.quit())
   const exit = app.waitForEvent("close")
   await answer(await prompt(app, "실행 중인 터미널을 닫을까요?"), "터미널 닫기")
-  await exit
+  try {
+    await exit
+  } catch (error) {
+    try {
+      const state = {
+        windows: app.windows().length,
+        exitCodePresent: Number(child.exitCode !== null),
+        signalPresent: Number(child.signalCode !== null),
+        pageClosed: Number(page.isClosed()),
+        tabs: -1,
+        warning: -1,
+      }
+      if (!state.pageClosed) {
+        const visible = page.locator(
+          ".term-tabs [role=tab]:visible, .persistence-warning[role=alert]:visible",
+        )
+        const probe = visible.evaluateAll((items) => {
+          // -1: 확인 불가, 0: 경고 없음, 1–3: system, save, busy
+          const messages = [
+            "저장하지 않은 작업이 있어 Windows 종료를 보류했습니다. 작업을 확인한 뒤 트레이에서 종료하세요.",
+            "창 위치를 저장하지 못했습니다. 설정 원본은 유지됩니다. 저장하지 않고 종료하려면 트레이에서 다시 종료하세요.",
+            "작업 정리를 마치지 못했습니다. 입력과 실행 중인 작업을 확인한 뒤 다시 종료하세요.",
+          ]
+          let tabs = 0
+          let warning = 0
+          for (const item of items) {
+            if (item.matches("[role=tab]")) {
+              tabs++
+              continue
+            }
+            const index = messages.indexOf(item.textContent ?? "")
+            if (index >= 0) warning = index + 1
+            else if (!warning) warning = -1
+          }
+          return { tabs, warning }
+        })
+        const timeout = Promise.withResolvers<null>()
+        const timer = setTimeout(timeout.resolve, 250, null)
+        const result = await Promise.race([probe, timeout.promise]).catch(() => null)
+        clearTimeout(timer)
+        if (result) {
+          state.tabs = result.tabs
+          state.warning = result.warning
+        }
+      }
+      console.error("R14-AC2", state)
+    } catch {
+      // 관측이나 출력 실패로 원래 종료 오류를 가리지 않는다.
+    }
+    throw error
+  }
 })
 
 test("R08-AC4·5 / R14 강제 종료는 셸 자식까지 회수하고 원래 탭과 권한을 복원하지 않는다", async ({

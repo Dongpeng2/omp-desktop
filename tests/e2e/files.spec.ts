@@ -89,6 +89,10 @@ test("R08-AC1 실제 파일 검색과 트리에서 같은 파일을 열고 저�
     Math.abs((await title.evaluate((e) => e.getBoundingClientRect().left)) - origin),
   ).toBeLessThan(5)
   await dialog.getByRole("button", { name: "닫기", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  // 편집기를 닫으면 파일 트리와 복구할 편집본을 다시 조회한다.
+  await expect(folder).toBeVisible()
+  await expect(page.getByText("편집본 확인 중…", { exact: true })).toHaveCount(0)
 })
 
 test("R08-AC1·3 외부 편집기는 사용자가 재확인한 실행본에 디스크 파일 한 경로만 전달한다", async ({
