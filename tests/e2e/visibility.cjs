@@ -96,6 +96,16 @@ async function observe() {
     win.close()
     await hidden
     assert.equal(await visibility(true), true, "Renderer stayed visible after relaunch")
+    step("external-owner")
+    await assert.rejects(
+      promisify(execFile)(process.env.TRAY_SHOW, [String(hwnd), "0"], {
+        timeout: 5000,
+        windowsHide: true,
+      }),
+      { code: 2 },
+    )
+    assert.equal(win.isVisible(), false)
+    assert.equal(await visibility(true), true, "Wrong owner restored the window")
     step("external-show")
     await promisify(execFile)(process.env.TRAY_SHOW, [String(hwnd), String(process.pid)], {
       timeout: 5000,

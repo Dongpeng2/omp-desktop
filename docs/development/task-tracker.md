@@ -1,6 +1,6 @@
 # v1.0 작업 추적표
 
-**재개 지점**: [S02](https://github.com/Dongpeng2/omp-desktop/pull/53)는 [공통 Windows 오류](../work-log/2026-12-16.md#열린-pr의-windows-종료와-실패-정리)로 보류 중이다. 공통 수정만 병합하고 선행 조건이 충족된 기존 PR을 하나씩 검증한다. [기존 Windows 보류 조건](../work-log/2026-12-16.md#windows-종료-관찰과-원본-복구)을 유지한다.
+**재개 지점**: [S02](https://github.com/Dongpeng2/omp-desktop/pull/53)는 복수 탭 종료 통과 뒤 [외부 재표시 시험 준비](../work-log/2026-12-16.md#숨긴-창의-외부-재표시-시험-준비)에서 차단됐다. 공통 수정만 병합하고 선행 조건이 충족된 기존 PR을 하나씩 검증한다. [기존 Windows 보류 조건](../work-log/2026-12-16.md#windows-종료-관찰과-원본-복구)을 유지한다.
 
 상태는 `대기 → 진행 → 검증 → 리뷰 → 병합 완료`다. 어느 단계에서든 `차단`으로 전환할 수 있다. 아래 선행 번호는 필요한 **구현 기반**의 순서다. 다른 작업의 최종 인수까지 기다리라는 뜻은 아니다. 같은 번호의 [요구사항](../product/requirements.md), [AC](../specs/README.md), [AT](../testing/acceptance-tests.md)를 함께 확인한다.
 
