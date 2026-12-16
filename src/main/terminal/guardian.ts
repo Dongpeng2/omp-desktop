@@ -81,9 +81,15 @@ function validProof(proof: Proof) {
   )
 }
 
-export async function released(helper: Helper, key: string, proof?: Proof): Promise<boolean> {
+export async function released(
+  helper: Helper,
+  key: string,
+  proof?: Proof,
+  mode: "OBSERVE" | "SETTLE" = "OBSERVE",
+): Promise<boolean> {
   try {
     checkKey(key)
+    if (mode === "SETTLE" && !proof) return false
     let pairs = "0 0 0 0"
     if (proof !== undefined) {
       // Portable의 이전 실행 파일은 현재 설치와 달라도 된다. 관찰에는 PID와 시각만 사용한다.
@@ -99,7 +105,7 @@ export async function released(helper: Helper, key: string, proof?: Proof): Prom
       { ...options, timeout: 5000, maxBuffer: 160 },
       (error, stdout, stderr) => resolve(!error && !stderr && stdout === "EMPTY\n"),
     )
-    probe.stdin?.on("error", () => resolve(false)).end(`OBSERVE ${key} ${pairs}\n`)
+    probe.stdin?.on("error", () => resolve(false)).end(`${mode} ${key} ${pairs}\n`)
     return promise
   } catch {
     // 도우미 검증·실행 실패는 소멸 증거가 아니다.
