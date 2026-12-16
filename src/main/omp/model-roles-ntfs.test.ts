@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
-import { once } from "node:events"
 import {
   chmodSync,
   existsSync,
@@ -82,6 +81,7 @@ async function observe(
   attempt: () => Promise<void>,
 ) {
   const windows = process.env.SystemRoot as string
+  const started = performance.now()
   const child = spawn(
     join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", observer],
@@ -105,18 +105,40 @@ async function observe(
       timeout: 10_000,
     },
   )
-  const closed = once(child, "close")
+  const closed = Promise.withResolvers<void>()
+  let failed = false
+  child.once("error", () => {
+    failed = true
+  })
+  child.stdin.once("error", () => {
+    failed = true
+  })
+  child.once("close", () => closed.resolve())
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  function fail(label: string, cause: string): never {
+    throw new Error(`NTFS ${label}: ${cause} (${Math.round(performance.now() - started)}ms)`)
+  }
+  async function check(label: string) {
+    const line = await lines.next()
+    if (line.done) {
+      await closed.promise
+      if (child.killed) fail(label, "기한 초과")
+      if (failed || child.exitCode !== 0 || child.signalCode) fail(label, "응답 없이 비정상 종료")
+      fail(label, "응답 없음")
+    }
+    if (line.value !== "True") fail(label, line.value === "False" ? "불일치" : "응답 형식 오류")
+  }
   try {
-    expect((await lines.next()).value === "True", "시험 조건").toBe(true)
+    await check("시험 조건")
     await attempt()
     child.stdin.write("check\n")
-    for (const label of ["소유자", "DACL", "숨김 속성"])
-      expect((await lines.next()).value === "True", label).toBe(true)
-    expect(await closed).toStrictEqual([0, null])
+    for (const label of ["소유자", "DACL", "숨김 속성"]) await check(label)
+    await closed.promise
+    if (child.killed) fail("종료", "기한 초과")
+    if (failed || child.exitCode !== 0 || child.signalCode) fail("종료", "비정상 종료")
   } finally {
     child.stdin.end()
-    await closed
+    await closed.promise
   }
 }
 
@@ -239,6 +261,21 @@ function isolated() {
     checkSecurity,
   }
 }
+
+test("R11-AC5 관찰자가 대상 없이 종료하면 불일치로 오인하거나 교체하지 않는다", async () => {
+  const { globalFile, projectFile, checkSecurity } = isolated()
+  const before = file(projectFile)
+  rmSync(globalFile)
+  let attempted = false
+  await expect(
+    checkSecurity(globalFile, "plain", async () => {
+      attempted = true
+    }),
+  ).rejects.toThrow(/^NTFS 시험 조건: 응답 없이 비정상 종료 \(\d+ms\)$/)
+  expect(attempted).toBe(false)
+  expect(existsSync(globalFile)).toBe(false)
+  expect(file(projectFile)).toStrictEqual(before)
+})
 
 test.each(["global", "project"] as const)(
   "R11-AC5 %s의 Plan 값만 교체하면 이전 지문은 만료되고 새 기록은 두 층에서 일치한다",
