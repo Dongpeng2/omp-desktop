@@ -64,7 +64,15 @@ for (const denied of [false, true]) {
 }
 
 // 실제 앱의 선택과 같은 DB·보호 계층을 사용한다. 작성자는 시험 입력이며 OMP 도구 인수가 아니다.
-async function stagedEdit(home: string, work: string, path: string, body: string, selected: Scope) {
+async function stagedEdit(
+  home: string,
+  work: string,
+  path: string,
+  body: string,
+  selected: Scope,
+  assertActive: () => void,
+) {
+  assertActive()
   const db = openDatabase(home)
   try {
     const row = db
@@ -104,6 +112,8 @@ async function stagedEdit(home: string, work: string, path: string, body: string
       },
     }
     const runId = randomUUID()
+    assertActive()
+
     db.prepare("INSERT INTO runs(id,sessionId,state,startedAt) VALUES(?,?,'running',?)").run(
       runId,
       row.sessionId,
@@ -118,17 +128,21 @@ async function stagedEdit(home: string, work: string, path: string, body: string
       callId: randomUUID(),
       argsHash: hash("sha256", body),
     }
+    const before = await objects.capture(root, path)
+    assertActive()
     await publish(ctx, [
       {
         actor,
         relativePath: path,
-        before: await objects.capture(root, path),
+        before,
         after: Buffer.from(body),
         parentIdentity: root.identity,
         index: point.manifest.index,
       },
     ])
     await finishCheckpoint(ctx, point.id, false)
+    assertActive()
+
     db.prepare("UPDATE runs SET state='completed',endedAt=? WHERE id=?").run(Date.now(), runId)
   } finally {
     db.close()
@@ -136,12 +150,24 @@ async function stagedEdit(home: string, work: string, path: string, body: string
 }
 
 // 실패했거나 종료·점유를 확인하지 못했다면 준비 자료를 지우지 않는다.
-const restored = test.extend({
+const sameSessionTimeout = 125000
+const restored = test.extend<{ assertActive: () => void }>({
   screenshot: "off",
-  home: async ({ browserName }, use, info) => {
+  assertActive: async ({ browserName: _browserName }, use, info) => {
+    const started = performance.now()
+    // Playwright가 시간 초과를 보고해도 진행 중이던 비동기 콜백이 돌아올 수 있다.
+    await use(() => {
+      if (info.status !== "passed" || performance.now() - started >= sameSessionTimeout)
+        throw Error("복원 시험이 끝났습니다.")
+    })
+  },
+  home: async ({ browserName, assertActive }, use, info) => {
     const home = await mkdtemp(join(await realpath(tmpdir()), `restore-${browserName}-`))
     await use(home)
-    if (info.status === "passed") await rm(home, { recursive: true, maxRetries: 5 })
+    if (info.status === "passed") {
+      assertActive()
+      await rm(home, { recursive: true, maxRetries: 5 })
+    }
   },
 })
 
@@ -176,8 +202,8 @@ async function selected(page: Page, work: string) {
 
 restored(
   "R10-AC2·3·4 Git Local의 한 블록만 복원하고 부분 스테이징과 다른 편집을 유지한 채 복원을 취소한다",
-  async ({ home, ompEnv }, info) => {
-    restored.setTimeout(125000)
+  async ({ home, ompEnv, assertActive }, info) => {
+    restored.setTimeout(sameSessionTimeout)
     const work = await mkdtemp(join(await realpath(tmpdir()), "desk-index-"))
     const exe = process.env.OMP_TEST_EXE
     if (!exe || join(ompEnv.PATH?.split(";")[0] ?? "", "omp.exe") !== exe)
@@ -186,6 +212,8 @@ restored(
     await mkdir(natives)
     const launchOptions = desktopOptions(home, "ko", { ...ompEnv, PI_NATIVES_DIR: natives })
     async function inWindow<T>(use: (app: ElectronApplication, page: Page) => Promise<T>) {
+      assertActive()
+
       const app = await electron.launch(launchOptions)
       const child = app.process()
       let result: { value: T } | { failure: unknown }
@@ -195,6 +223,8 @@ restored(
         const page = await app.firstWindow()
         await page.waitForLoadState("domcontentloaded")
         await page.emulateMedia({ colorScheme: null })
+        assertActive()
+
         result = { value: await use(app, page) }
       } catch (failure) {
         result = { failure }
@@ -289,7 +319,7 @@ restored(
       return { scope: await selected(page, work), original: await readFile(index) }
     })
     expect(await readFile(index)).toEqual(original)
-    await stagedEdit(home, work, path, after, scope)
+    await stagedEdit(home, work, path, after, scope, assertActive)
     expect(await readFile(index)).toEqual(original)
     await inWindow(async (app, page) => {
       await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
@@ -335,6 +365,8 @@ restored(
       expect(await readFile(file, "utf8")).toBe(after)
       expect(await readFile(index)).toEqual(original)
     })
+    assertActive()
+
     await rm(work, { recursive: true, maxRetries: 5 })
   },
 )
