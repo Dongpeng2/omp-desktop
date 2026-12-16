@@ -17,11 +17,11 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, isAbsolute, join } from "node:path"
 import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
 import { fileURLToPath } from "node:url"
-import { expect, onTestFinished, test, vi } from "vitest"
+import { beforeAll, expect, onTestFinished, test, vi } from "vitest"
 import { inspectRoot, within } from "../paths"
 import { type mutate, startHelper } from "../protection/mutation"
 import { type Defer, objectHelper, testMutation } from "../protection/object-helper.fixture"
@@ -280,11 +280,41 @@ test.each(crashCases)(
 )
 
 const childFile = fileURLToPath(new URL("./model-roles-recovery.child.mjs", import.meta.url))
+let moduleProof: string
+
+// Vite 준비는 한 번만 한다. 자식마다 새 모듈 그래프와 DB를 열고 4초 기한을 지킨다.
+beforeAll(async () => {
+  const { build } = await import("vite")
+  const result = await build({
+    configFile: false,
+    envFile: false,
+    logLevel: "error",
+    build: {
+      ssr: fileURLToPath(new URL("./model-roles-recovery.fixture.ts", import.meta.url)),
+      target: "node24",
+      minify: false,
+      write: false,
+    },
+  })
+  if (!("output" in result)) throw new Error("복구 시험 모듈을 준비하지 못했습니다.")
+  const [chunk, extra] = result.output
+  if (
+    chunk?.type !== "chunk" ||
+    extra ||
+    [...chunk.imports, ...chunk.dynamicImports].some((id) => id.startsWith(".") || isAbsolute(id))
+  )
+    throw new Error("독립된 복구 시험 모듈이 아닙니다.")
+  const path = join(dirname(dirname(objectHelper.path)), "recovery.mjs")
+  writeFileSync(path, chunk.code, { flag: "wx" })
+  const { dev, ino } = lstatSync(path, { bigint: true })
+  moduleProof = `${dev}:${ino}:${hash("sha256", chunk.code)}`
+}, 30_000)
 
 async function runChild(base: string, identity: string, phase: string, scope: string) {
   const helper = basename(dirname(dirname(objectHelper.path)))
   const home = join(base, "합성 홈")
-  const args = [childFile, identity, phase, helper, objectHelper.sha256, scope]
+  const args = [childFile, identity, phase, helper, objectHelper.sha256, scope, moduleProof]
+  const started = performance.now()
   const child = spawn(process.execPath, args, {
     cwd: base,
     env: {
@@ -304,20 +334,26 @@ async function runChild(base: string, identity: string, phase: string, scope: st
   })
   const closed = once(child, "close")
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-  let error = ""
-  child.stderr.on("data", (chunk) => {
-    error += chunk
+  let error = false
+  child.stderr.on("data", () => {
+    error = true
   })
   try {
     const line = await lines.next()
-    expect(line.done, error).toBe(false)
+    if (line.done) {
+      const [code, signal] = await closed
+      const cause = child.killed ? "기한 초과" : code || signal ? "비정상 종료" : "응답 없음"
+      throw new Error(
+        `역할 복구 ${phase}: ${cause} (${Math.round(performance.now() - started)}ms, code=${code}, signal=${signal}, stderr=${error})`,
+      )
+    }
     if (phase !== "reopen") {
       expect(line.value).toBe(phase)
       expect(child.kill("SIGKILL")).toBe(true)
     }
     expect(await closed).toStrictEqual(phase === "reopen" ? [0, null] : [null, "SIGKILL"])
     expect((await lines.next()).done).toBe(true)
-    expect(error).toBe("")
+    expect(error).toBe(false)
     return line.value
   } finally {
     if (child.exitCode === null && !child.signalCode) child.kill()
