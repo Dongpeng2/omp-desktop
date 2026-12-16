@@ -114,7 +114,7 @@ async function connected(models = [model]) {
   }
 
   const request = vi.fn()
-  const cut: { afterHistory?: "state" | "file" } = {}
+  const cut: { afterHistory?: "state" | "file"; delayExit?: boolean; notify?: () => void } = {}
   let latest: Rpc
   let firstFile = ""
   const { agent, fingerprint } = readProfile(cwd)
@@ -138,7 +138,8 @@ async function connected(models = [model]) {
         close() {
           if (disconnected) return
           disconnected = true
-          onExit(rpc)
+          if (cut.delayExit) cut.notify = () => onExit(rpc)
+          else onExit(rpc)
         },
         async request(command: string, input?: Record<string, unknown>) {
           request(command)
@@ -320,6 +321,40 @@ test("R03-AC7 사용 중인 세대도 원본 확인 중 끊기면 다시 선택�
   const resumed = await ok(sessionApi.open, scope)
   expect(resumed.generation).not.toBe(key.generation)
   expect(resumed.draft).toEqual(draft)
+})
+
+test("R03-AC7 종료 알림 전에도 끊긴 세대로 조회하거나 보류 입력을 옮기지 못한다", async () => {
+  const { invoke, ok, scope, key, cut, db, selected } = await connected()
+  const requests = new Requests(db)
+  const id = randomUUID()
+  const runId = randomUUID()
+  const body = "회수한 원래 입력"
+  const saved = await ok(sessionApi.draft, { ...scope, body, revision: 0 })
+  requests.prepare(scope, { ...saved, id, runId, kind: "prompt", anchor: "" })
+  const blank = requests.ack(scope, id)
+  requests.finish(scope, runId, "unknown", [])
+  cut.afterHistory = "file"
+  cut.delayExit = true
+  expect(await invoke(sessionApi.open.channel, scope)).toMatchObject(dropped)
+  if (!cut.notify) throw new Error("종료 알림이 지연되지 않음")
+  const take = { ...key, id, action: "take", revision: blank.revision }
+  expect.soft(await invoke(chatApi.view.channel, key)).toMatchObject(stale)
+  expect.soft(await invoke(chatApi.resolve.channel, take)).toMatchObject(stale)
+  expect(await invoke(sessionApi.tools.channel, { ...key, mode: null })).toMatchObject(stale)
+  await selected(scope.sessionId)
+
+  cut.notify()
+  cut.afterHistory = undefined
+  cut.delayExit = false
+  const resumed = await ok(sessionApi.open, scope)
+  expect(resumed.draft).toEqual(blank)
+  const active = { ...scope, generation: resumed.generation }
+  expect((await ok(chatApi.view, active)).chat.held).toEqual([
+    { id, runId, kind: "prompt", body, reason: "unknown" },
+  ])
+  expect(
+    (await ok(chatApi.resolve, { ...active, id, action: "take", revision: blank.revision })).draft,
+  ).toEqual({ body, revision: blank.revision + 1 })
 })
 
 test.each(["open", "restore"] as const)(
