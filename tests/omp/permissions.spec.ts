@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { answer, field, prompt } from "../e2e/consent"
-import { button, chooseFolder } from "./actions"
+import { button, chooseFolder, expectConnected } from "./actions"
 import { expect, test } from "./environment"
 
 test("R02-AC5·6 미신뢰 시작 훅을 실행하지 않고 승인한 프로젝트만 실제 모드로 연결한다", async ({
@@ -26,7 +26,7 @@ export default function(pi){pi.on('session_start',()=>{writeFileSync('startup.tx
   await button(page, "OMP 준비").click()
   await button(page, "연결 확인").click()
   await answer(await prompt(app), "연결")
-  await expect(page.getByRole("dialog")).toContainText("RPC-UI v2")
+  await expectConnected(page.getByRole("dialog"))
   await page.keyboard.press("Escape")
   await chooseFolder(app, workspace)
   await button(page, "폴더 추가").click()
