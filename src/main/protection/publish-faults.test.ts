@@ -98,6 +98,7 @@ foreach($kind in $env:CASES.Split(',')) {
     }
     'file' {
       [void][IO.Directory]::CreateDirectory($staging)
+      Assert-Access ([IO.Directory]::GetAccessControl($staging)) ('D:(A;OICIID;FA;;;'+$sid+')')
       $acl=[Security.AccessControl.FileSecurity]::new()
       $acl.SetSecurityDescriptorSddlForm('D:(A;;FA;;;'+$sid+')(A;;FR;;;SY)')
       [IO.File]::Create($staging+'\\test',4096,[IO.FileOptions]::None,$acl).Dispose()
