@@ -469,6 +469,7 @@ export default function TerminalDeck({
     function load() {
       const current = ++generation
       setProblem("")
+      setChoices(undefined)
       void result(api.pending())
         .then((items) => {
           if (current === generation) recover(items)
@@ -616,6 +617,8 @@ export default function TerminalDeck({
                   current.size.rows +
                   (ko ? " · 크기 변경은 새 탭에서" : " · Open a new tab to resize")
                 : ""
+  // 조회 중 본문에 한 줄을 끼우면 실행 중인 콘솔까지 축소돼 출력이 사라진다.
+  const checking = current && !choices && !problem
   const hide = ko ? "터미널 숨기기" : "Hide terminal"
   const add = ko ? "새 터미널" : "New terminal"
   const manage = ko ? "명령 관리" : "Manage commands"
@@ -651,6 +654,11 @@ export default function TerminalDeck({
         )}
         {target && (
           <>
+            {checking && (
+              <span role="status" className="truncate">
+                {status}
+              </span>
+            )}
             {choices?.length ? (
               <select
                 aria-label={ko ? "셸" : "Shell"}
@@ -762,6 +770,7 @@ export default function TerminalDeck({
           </button>
         </div>
       ) : (
+        !checking &&
         status && (
           <div className="term-status" role="status">
             {status}

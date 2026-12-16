@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
 import { test as desktop, expect } from "./environment"
@@ -55,6 +56,79 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
   const rows = panel.locator(".xterm-rows:visible")
   const outputLine = (marker: string) =>
     rows.locator(":scope > div").filter({ hasText: new RegExp(`^\\s*${marker}\\s*$`) })
+  const pane = panel.getByRole("tabpanel")
+  const input = pane.locator("textarea.xterm-helper-textarea")
+  // xterm은 보이는 행만 DOM에 둔다. 보조 기술의 행 번호와 실제 그려진 행이
+  // 일치한 뒤 한 행씩 겹쳐 읽고, 다시 프롬프트가 있는 마지막 화면으로 돌려놓는다.
+  async function transcript() {
+    await expect(input).toBeFocused()
+    const lines: string[] = []
+    let start = 0
+    let end = 0
+    let total = 0
+    let down = false
+    for (;;) {
+      await expect
+        .poll(async () => {
+          const frame = await pane.evaluate((host) => {
+            const grid = Array.from(host.querySelectorAll(".xterm-rows > div"))
+            const list = host.querySelectorAll(".xterm-accessibility-tree > *")
+            if (host.ariaBusy !== "false" || list.length !== grid.length || grid.length < 2) return
+            const top = Number(list[0]?.ariaPosInSet)
+            const size = Number(list[0]?.ariaSetSize)
+            if (!top || top + grid.length - 1 > size) return
+            const rect = host.getBoundingClientRect()
+            const range = document.createRange()
+            const text: string[] = []
+            for (const [i, row] of grid.entries()) {
+              const value = row.textContent.trimEnd()
+              const item = list[i]
+              if (
+                Number(item?.ariaPosInSet) !== top + i ||
+                Number(item?.ariaSetSize) !== size ||
+                item?.textContent.trimEnd() !== value
+              )
+                return
+              if (value) {
+                range.selectNodeContents(row)
+                const box = range.getBoundingClientRect()
+                if (
+                  !box.width ||
+                  !box.height ||
+                  box.top < Math.max(0, rect.top) ||
+                  box.bottom > Math.min(innerHeight, rect.top + host.clientHeight) ||
+                  box.left < Math.max(0, rect.left) ||
+                  box.right > Math.min(innerWidth, rect.left + host.clientWidth)
+                )
+                  return
+              }
+              text.push(value)
+            }
+            return { top, size, text }
+          })
+          if (!frame) return false
+          const { top, size, text } = frame
+          const last = top + text.length - 1
+          if (!total && last !== size) return false
+          if (total && (size !== total || (down ? top <= start : top >= start))) return false
+          if (total && (down ? top > end : last < start)) return false
+          for (const [i, value] of text.entries()) {
+            const index = top + i - 1
+            if (lines[index] !== undefined && lines[index] !== value) return false
+          }
+          for (const [i, value] of text.entries()) lines[top + i - 1] = value
+          start = top
+          end = last
+          total = size
+          return true
+        })
+        .toBe(true)
+      if (start === 1) down = true
+      if (down && end === total) return lines
+      await page.keyboard.press(down ? "Shift+PageDown" : "Shift+PageUp")
+    }
+  }
+  const saved = new Map<string, string[]>()
   const paths = new Map<string, string>()
   const editor = page.getByRole("dialog")
   const text = editor.getByRole("textbox", { name: "파일 내용" })
@@ -117,6 +191,7 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     await page.keyboard.press("Control+Backquote")
     await expect(panel).toBeVisible()
     await expect(tabs).toHaveCount(0)
+    await page.getByRole("separator", { name: "터미널 높이" }).press("Home")
     await panel.getByRole("combobox", { name: "셸" }).selectOption("cmd")
     await button(page, "새 터미널").click()
     const open = await prompt(app, "터미널을 열까요?")
@@ -124,7 +199,6 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     await expect(field(open, "셸")).toHaveText("CMD")
     await answer(open, "터미널 열기")
     await expect(tabs).toHaveText([tab])
-    const input = panel.getByRole("tabpanel").locator("textarea.xterm-helper-textarea")
     await expect(input).toBeFocused({ timeout: 16000 })
     await page.keyboard.type("type hello.txt")
     await page.keyboard.press("Enter")
@@ -135,6 +209,11 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
       .poll(() => readFile(join(target, file), "utf8").catch(() => undefined))
       .toBe(`${marker}\r\n`)
     await expect(rows).toContainText(file)
+    await expect(rows.locator(":scope > div:has(.xterm-cursor)")).toHaveText(/>\s*$/)
+    const before = await transcript()
+    expect(before.some((line) => line.trim() === marker)).toBe(true)
+    expect(before.join("").includes(file)).toBe(true)
+    saved.set(name, before)
     await page.keyboard.press("Control+Backquote")
     await expect(panel).toBeHidden()
   }
@@ -150,11 +229,17 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     await expect(tabs).toHaveText([tab])
     await expect(tabs).toHaveAttribute("title", `${tab} · ${target}`)
     await expect(panel.getByRole("combobox", { name: "셸" })).toBeEnabled()
-    await expect(outputLine(marker)).toBeVisible()
-    await expect(rows).toContainText(file)
+    await expect(tabs).toHaveAttribute("aria-selected", "true")
+    await expect(pane).toHaveAccessibleName(tab)
+    const after = await transcript()
+    expect(after.some((line) => line.trim() === marker)).toBe(true)
+    const output = after.join("")
+    expect(output.includes(file)).toBe(true)
+    expect(isDeepStrictEqual(after, saved.get(name)), "전환 전후 터미널 전체 행").toBe(true)
     for (const other of jobs) {
       if (other.name === name) continue
-      await expect(rows).not.toContainText(other.marker)
+      expect(output.includes(other.marker)).toBe(false)
+      expect(output.includes(other.file)).toBe(false)
       await expect(stat(join(target, other.file))).rejects.toMatchObject({ code: "ENOENT" })
     }
     await panel.getByRole("button", { name: "탭 닫기", exact: true }).click()
