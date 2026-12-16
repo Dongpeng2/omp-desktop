@@ -20,23 +20,12 @@ import headers from "node-api-headers"
 import { failurePhases } from "../../tests/fixtures/failure-phases.ts"
 
 import { buildOwner } from "../build-owner.mjs"
+import { compile, compiler } from "./native.mjs"
 
 const build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp owner-"))
 const host = join(build, "테스트 Desktop.exe")
 const addon = join(build, "owner.node")
 const parent = join(build, "테스트 Launcher.exe")
-const compiler = String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
-
-function compile(file, args) {
-  const result = spawnSync(file, args, {
-    cwd: build,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 8000,
-  })
-  assert.ifError(result.error)
-  assert.equal(result.status, 0, result.stdout + result.stderr)
-}
 
 before(async () => {
   const time = failurePhases("build")
@@ -58,8 +47,9 @@ function fixture(t) {
   return cwd
 }
 
-function run(t, file, args, options = {}) {
+function run(t, file, args, { observeOwner = false, ...options } = {}) {
   const cwd = fixture(t)
+  const started = performance.now()
   const result = spawnSync(file, args, {
     cwd,
     encoding: "utf8",
@@ -74,6 +64,13 @@ function run(t, file, args, options = {}) {
     },
     ...options,
   })
+  if (observeOwner && (result.error || result.status !== 0)) {
+    const last = result.stdout?.match(/^(?:enter|child|ping|exit|pong)=\d{1,10}(?=\r?$)/gm)?.at(-1)
+    const elapsed = Math.round(performance.now() - started)
+    console.error(
+      `[phase] owner-x86 ${last ?? "unobserved"} total=${elapsed}ms status=${result.status}`,
+    )
+  }
   assert.ifError(result.error)
   assert.equal(result.status, 0, result.stderr)
   return result.stdout
@@ -117,7 +114,7 @@ class Link {
     new URL("../../native/installer/Shortcut.cs", import.meta.url),
     join(build, "Shortcut.cs"),
   )
-  compile(compiler, [
+  compile(build, compiler, [
     "/nologo",
     "/noconfig",
     "/define:FIXTURE",
@@ -162,7 +159,7 @@ NAPI_MODULE_INIT() {
     return notification_methods(env, exports, L${JSON.stringify(local)}) ? exports : NULL;
 }`,
   )
-  compile("gcc.exe", [
+  compile(build, "gcc.exe", [
     "-m64",
     "-std=gnu17",
     "-Wall",
@@ -261,7 +258,7 @@ test("이름이 다른 호스트에서 실제 부모·실행 경로와 환경 �
 
 test("직접 소유한 최상위 창 하나에만 복원 표시를 등록하고 같은 핸들로 해제한다", (t) => {
   writeFileSync(join(build, "windows.c"), windows)
-  compile("gcc.exe", [
+  compile(build, "gcc.exe", [
     "-shared",
     "-m64",
     "-I",
@@ -404,16 +401,17 @@ test("x86 부모가 제공한 익명 파이프는 거부한다", (t) => {
     process.stdout.write(process.ppid + ':PONG')
   `,
   )
-  compile(compiler, ["/nologo", "/platform:x86", `/out:${exe}`, join(cwd, "Launcher.cs")])
-  run(t, exe, [host, script])
+  compile(build, compiler, ["/nologo", "/platform:x86", `/out:${exe}`, join(cwd, "Launcher.cs")])
+  const output = run(t, exe, [host, script], { observeOwner: true })
+  assert.match(output, /^enter=\d+\r?\nchild=\d+\r?\nping=\d+\r?\nexit=\d+\r?\npong=\d+\r?\n$/)
 })
 
 test("익명 통신은 계속 작동하되 핸들 상속을 끊고 손자의 갱신 메시지는 전달하지 않는다", (t) => {
   writeFileSync(join(build, "Launcher.cs"), launcher)
   writeFileSync(join(build, "flags.c"), flags)
   writeFileSync(join(build, "startup.cjs"), startup)
-  compile(compiler, ["/nologo", "/platform:x64", `/out:${parent}`, "Launcher.cs"])
-  compile("gcc.exe", ["-shared", "-m64", "-o", "flags.node", "flags.c"])
+  compile(build, compiler, ["/nologo", "/platform:x64", `/out:${parent}`, "Launcher.cs"])
+  compile(build, "gcc.exe", ["-shared", "-m64", "-o", "flags.node", "flags.c"])
   run(t, parent, [host, join(build, "startup.cjs")])
 })
 
@@ -422,20 +420,31 @@ using System;
 using System.Diagnostics;
 
 class Launcher {
+    static void Mark(string phase) {
+        if (IntPtr.Size == 4) Console.WriteLine(phase + "=" + clock.ElapsedMilliseconds);
+    }
+    static readonly Stopwatch clock = Stopwatch.StartNew();
+
     static int Main(string[] args) {
+        Mark("enter");
         var start = new ProcessStartInfo(args[0], "\"" + args[1] + "\"") {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
         using (var child = Process.Start(start)) {
+            Mark("child");
             child.StandardInput.Write("PING");
             child.StandardInput.Flush();
+            Mark("ping");
             if (!child.WaitForExit(5000)) { child.Kill(); return 20; }
+            Mark("exit");
             if (child.ExitCode != 0) {
                 Console.Error.Write(child.StandardError.ReadToEnd());
                 return child.ExitCode;
             }
-            return child.StandardOutput.ReadToEnd() == Process.GetCurrentProcess().Id + ":PONG" ? 0 : 21;
+            if (child.StandardOutput.ReadToEnd() != Process.GetCurrentProcess().Id + ":PONG") return 21;
+            Mark("pong");
+            return 0;
         }
     }
 }`

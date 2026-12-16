@@ -341,7 +341,7 @@ export class Terminals {
   }
   private async finish(owners: Owner[]) {
     for (const item of owners) item.closing = true
-    const results = await Promise.all(owners.map((item) => item.tab.close()))
+    const results = await Promise.all(owners.map((item) => item.tab.close("confirmed")))
     if (results.some((r) => !r.released)) throw new DesktopError("busy")
   }
   async shutdown(projectId?: string, one?: Owner) {

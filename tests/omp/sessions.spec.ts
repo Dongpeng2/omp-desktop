@@ -7,7 +7,7 @@ import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
 import { Rpc } from "../../src/main/omp/rpc"
 import { answer, field, prompt } from "../e2e/consent"
-import { button, chooseFolder, connect, create } from "./actions"
+import { button, chooseFolder, connect, create, expectConnected } from "./actions"
 import { expect, expectedRuntime, expectedVersion, test } from "./environment"
 
 test("R01-AC5 Ctrl+K로 프로젝트·Local 세션을 오가고 패널 조작과 취소 후 초안을 유지한다", async ({
@@ -29,7 +29,7 @@ test("R01-AC5 Ctrl+K로 프로젝트·Local 세션을 오가고 패널 조작과
   await expect(field(connection, "대상 버전")).toHaveText(expectedVersion)
   expect(await field(connection, "대상 경로").textContent()).toBe(join(installDir, "omp.exe"))
   await answer(connection, "연결")
-  await expect(setup).toContainText("RPC-UI v2")
+  await expectConnected(setup)
   await page.keyboard.press("Escape")
   await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
 
