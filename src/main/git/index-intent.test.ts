@@ -202,7 +202,11 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
       env: { SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home },
       windowsHide: true,
     })
-    const stop = () => parent.kill()
+    function stop() {
+      // 신호 전달이 실패해도 다음 입력을 기다리는 작성자를 남기지 않는다.
+      parent.stdin.destroy()
+      parent.kill()
+    }
     let stage = "준비"
     let deadline = performance.now() + 8000
     let guard = AbortSignal.timeout(8000)
@@ -274,7 +278,7 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
     } finally {
       guard.removeEventListener("abort", stop)
       const late = guard.aborted || performance.now() >= deadline
-      if (parent.exitCode === null && !parent.signalCode) parent.kill()
+      if (parent.exitCode === null && !parent.signalCode) stop()
       await closed
       rmSync(home, { recursive: true, force: true, maxRetries: 3 })
       expect(childError).toBeUndefined()
