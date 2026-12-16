@@ -14,7 +14,7 @@ import { publish } from "../../src/main/protection/writer"
 import type { Scope } from "../../src/shared/session"
 import { answer, field, prompt } from "../e2e/consent"
 import { desktopOptions } from "../e2e/desktop"
-import { button, chooseFolder, connect } from "./actions"
+import { button, chooseFolder, connect, expectConnected } from "./actions"
 import { expect, expectedRuntime, expectedVersion, inReleasedWindow, test } from "./environment"
 
 for (const denied of [false, true]) {
@@ -246,7 +246,7 @@ restored(
         await expect(field(target, "대상 버전")).toHaveText(expectedVersion)
         await expect(field(target, "출처")).toHaveText("서명된 로컬 실행 파일")
         await answer(target, "연결")
-        await expect(page.getByRole("dialog")).toContainText("RPC-UI v2")
+        await expectConnected(page.getByRole("dialog"))
         await page.keyboard.press("Escape")
         await button(page, "폴더 열기").click()
         const trust = await prompt(app, "이 폴더를 신뢰할까요?")

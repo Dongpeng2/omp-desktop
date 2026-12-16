@@ -196,6 +196,10 @@ export class Runtime {
     return Array.from(this.connections, (rpc) => rpc.pid)
   }
 
+  get reportProcesses(): Iterable<{ readonly pid: number }> {
+    return this.connections.values()
+  }
+
   get status(): RuntimeStatus {
     const selected = this.selected
     return {
