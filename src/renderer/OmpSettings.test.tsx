@@ -96,6 +96,97 @@ test("R11-AC6 정적 메뉴는 확인되지 않은 조건·실시간 선택지·
   expect(settingsSource.mock.calls).toEqual([[{ candidateId: first }]])
 })
 
+test("R11-AC7 한 항목은 명시한 뒤에만 열고 다시 확인·필터·위치 변경과 오래된 응답을 구분한다", async () => {
+  const id = "tui.autoGraph"
+  const success = { ok: true, data: { id, global: 3, project: "unknown" } }
+  const late = Promise.withResolvers<unknown>()
+  const other = Promise.withResolvers<unknown>()
+  const settingRecord = vi
+    .fn()
+    .mockResolvedValueOnce(success)
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce({ ok: true, data: { id, global: 4, project: "unknown" } })
+    .mockResolvedValueOnce({ ok: true, data: { ...success.data, id: "tui.titleSpinner" } })
+    .mockReturnValueOnce(other.promise)
+    .mockResolvedValue(success)
+  vi.stubGlobal("desktop", {
+    runtime: { settingsSource: vi.fn().mockResolvedValue(v0), settingRecord },
+  })
+  const user = userEvent.setup()
+  const target = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
+  const { rerender } = render(<OmpSettings ko candidateId={first} target={target} />)
+  const input = await searchbox()
+  const filter = (value: string) => fireEvent.change(input, { target: { value } })
+  filter(id)
+  await user.click(screen.getByText(id))
+  const read = () => screen.findByRole("button", { name: "이 항목의 기록 확인" })
+  const shown = () => screen.queryByRole("group", { name: "config.yml 기록" })
+  const again = () => screen.getByRole("button", { name: "이 항목 다시 확인" })
+  expect(settingRecord).not.toHaveBeenCalled()
+  await user.click(await read())
+  expect(shown()?.textContent).toBe("전역Off프로젝트확인 필요")
+  expect(settingRecord.mock.calls).toEqual([[{ ...target, candidateId: first, id }]])
+  await user.click(again())
+  expect(shown()).toBeNull()
+  filter("tui.autoG")
+  await act(async () => late.resolve(success))
+  expect(shown()).toBeNull()
+  await user.click(await read())
+  expect(screen.getByRole("alert").textContent).not.toContain("unknown")
+  await user.click(again())
+  expect(screen.getByRole("alert").textContent).not.toContain("tui.titleSpinner")
+  await user.click(again())
+  rerender(
+    <OmpSettings ko candidateId={first} target={{ ...target, workspaceId: crypto.randomUUID() }} />,
+  )
+  await act(async () => other.resolve(success))
+  expect(shown()).toBeNull()
+  await user.click(await read())
+  expect(shown()?.textContent).toContain("전역Off")
+  await user.click(screen.getByText(id))
+  expect(shown()).toBeNull()
+  await user.click(screen.getByText(id))
+  await read()
+  expect(shown()).toBeNull()
+  rerender(<OmpSettings ko candidateId={first} />)
+  expect(screen.queryByRole("button", { name: "이 항목의 기록 확인" })).toBeNull()
+})
+
+test("R11-AC7 표와 개별 기록을 번갈아 요청하면 이전 응답이 새 실패나 결과를 덮지 않는다", async () => {
+  const id = "tui.autoGraph"
+  const item = { ok: true, data: { id, global: 3, project: "absent" } }
+  const oldItem = Promise.withResolvers<typeof item>()
+  const oldTable = Promise.withResolvers<unknown>()
+  const settingRecord = vi.fn().mockReturnValueOnce(oldItem.promise).mockResolvedValue(item)
+  const recordedSettings = vi
+    .fn()
+    .mockRejectedValueOnce(Error("unavailable"))
+    .mockReturnValueOnce(oldTable.promise)
+  vi.stubGlobal("desktop", {
+    runtime: { settingsSource: vi.fn().mockResolvedValue(v0), settingRecord, recordedSettings },
+  })
+  const user = userEvent.setup()
+  const target = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
+  render(<OmpSettings ko candidateId={first} target={target} />)
+  fireEvent.change(await searchbox(), { target: { value: id } })
+  await user.click(screen.getByText(id))
+  const readItem = () => screen.findByRole("button", { name: "이 항목의 기록 확인" })
+  await user.click(await readItem())
+  await user.click(screen.getByRole("button", { name: "저장된 값 확인" }))
+  await screen.findByRole("alert")
+  await act(async () => oldItem.resolve(item))
+  expect(screen.queryByRole("group", { name: "config.yml 기록" })).toBeNull()
+  await user.click(screen.getByRole("button", { name: "다시 확인" }))
+  const button = await readItem()
+  await user.click(button)
+  await act(async () => oldTable.resolve({ ok: false }))
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.getByRole("group", { name: "config.yml 기록" }).textContent).toBe(
+    "전역Off프로젝트파일 없음",
+  )
+  expect(document.activeElement).toBe(button)
+})
+
 test("R11-AC7 신뢰한 작업 위치에서 요청한 네 설정의 기록만 읽고 다시 확인하는 동안 이전 표를 지운다", async () => {
   const next = Promise.withResolvers<unknown>()
   const data = {

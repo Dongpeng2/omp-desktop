@@ -1,7 +1,7 @@
 import { realpath, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { answer, field, prompt } from "../e2e/consent"
-import { button } from "./actions"
+import { button, expectConnected } from "./actions"
 import { expect, expectedRuntime, expectedVersion, test } from "./environment"
 
 test("R02-AC1 서명된 기존 설치본으로 실제 RPC-UI를 확인하고 선택을 복원한다", async ({
@@ -28,7 +28,7 @@ test("R02-AC1 서명된 기존 설치본으로 실제 RPC-UI를 확인하고 선
   await expect(dialog).not.toContainText("RPC-UI v2")
   await button(page, "연결 확인").click()
   await answer(await prompt(app), "연결")
-  await expect(dialog).toContainText("RPC-UI v2")
+  await expectConnected(dialog)
   await page.screenshot({ path: info.outputPath("connected.png") })
   await page.keyboard.press("Escape")
   await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
@@ -58,7 +58,7 @@ test("R02-AC4 직접 선택과 재시작에서 서명 실패와 프로필 차단
   await unlink(dotenv)
   await button(page, "연결 확인").click()
   await answer(await prompt(app), "연결")
-  await expect(dialog).toContainText("RPC-UI v2")
+  await expectConnected(dialog)
   await writeFile(dotenv, "TEST_SETTING=1")
   const next = await (await launch("ko", ompEnv)).firstWindow()
   await button(next, "OMP 준비").click()

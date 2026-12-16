@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { button, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
+import { expectedVersion } from "./environment"
 
 test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분리하고 실제 설정과 입력을 보존한다", async ({
   launch,
@@ -190,7 +191,8 @@ test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 �
   chat,
 }, info) => {
   test.setTimeout(117000)
-  const app = await launch("ko", ompEnv)
+  // 같은 버전의 전후 화면은 같은 배율로 비교한다. CI의 19.6.0은 기본 배율이다.
+  const app = await launch("ko", ompEnv, expectedVersion === "19.6.1" ? 1.5 : undefined)
   const page = await connect(app, workspace)
   await button(page, "Local 세션 시작").click()
   const main = page.getByRole("main")
@@ -232,6 +234,12 @@ test("R01-AC1 / R04-AC6·7 영어 다크 최소 창에서 대기와 중단을 �
     })
     await button(page, "Stop").focus()
     await page.screenshot({ path: info.outputPath("dark-english-small.png") })
+    const guidance = main.getByText(/^OMP tells the model to prioritize steering/)
+    await guidance.scrollIntoViewIfNeeded()
+    await expect(guidance).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("dark-english-hint-small.png") })
+    await list.scrollIntoViewIfNeeded()
+    await expect(button(page, "Stop")).toBeFocused()
     await page.keyboard.press("Enter")
     await expect(main.getByRole("list", { name: "Saved inputs" })).toContainText("Next question")
     await expect(button(page, "Move to input")).toBeVisible()
