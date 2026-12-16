@@ -20,23 +20,12 @@ import headers from "node-api-headers"
 import { failurePhases } from "../../tests/fixtures/failure-phases.ts"
 
 import { buildOwner } from "../build-owner.mjs"
+import { compile, compiler } from "./native.mjs"
 
 const build = mkdtempSync(join(realpathSync.native(tmpdir()), "omp owner-"))
 const host = join(build, "테스트 Desktop.exe")
 const addon = join(build, "owner.node")
 const parent = join(build, "테스트 Launcher.exe")
-const compiler = String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
-
-function compile(file, args) {
-  const result = spawnSync(file, args, {
-    cwd: build,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 8000,
-  })
-  assert.ifError(result.error)
-  assert.equal(result.status, 0, result.stdout + result.stderr)
-}
 
 before(async () => {
   const time = failurePhases("build")
@@ -117,7 +106,7 @@ class Link {
     new URL("../../native/installer/Shortcut.cs", import.meta.url),
     join(build, "Shortcut.cs"),
   )
-  compile(compiler, [
+  compile(build, compiler, [
     "/nologo",
     "/noconfig",
     "/define:FIXTURE",
@@ -162,7 +151,7 @@ NAPI_MODULE_INIT() {
     return notification_methods(env, exports, L${JSON.stringify(local)}) ? exports : NULL;
 }`,
   )
-  compile("gcc.exe", [
+  compile(build, "gcc.exe", [
     "-m64",
     "-std=gnu17",
     "-Wall",
@@ -261,7 +250,7 @@ test("이름이 다른 호스트에서 실제 부모·실행 경로와 환경 �
 
 test("직접 소유한 최상위 창 하나에만 복원 표시를 등록하고 같은 핸들로 해제한다", (t) => {
   writeFileSync(join(build, "windows.c"), windows)
-  compile("gcc.exe", [
+  compile(build, "gcc.exe", [
     "-shared",
     "-m64",
     "-I",
@@ -404,7 +393,7 @@ test("x86 부모가 제공한 익명 파이프는 거부한다", (t) => {
     process.stdout.write(process.ppid + ':PONG')
   `,
   )
-  compile(compiler, ["/nologo", "/platform:x86", `/out:${exe}`, join(cwd, "Launcher.cs")])
+  compile(build, compiler, ["/nologo", "/platform:x86", `/out:${exe}`, join(cwd, "Launcher.cs")])
   run(t, exe, [host, script])
 })
 
@@ -412,8 +401,8 @@ test("익명 통신은 계속 작동하되 핸들 상속을 끊고 손자의 갱
   writeFileSync(join(build, "Launcher.cs"), launcher)
   writeFileSync(join(build, "flags.c"), flags)
   writeFileSync(join(build, "startup.cjs"), startup)
-  compile(compiler, ["/nologo", "/platform:x64", `/out:${parent}`, "Launcher.cs"])
-  compile("gcc.exe", ["-shared", "-m64", "-o", "flags.node", "flags.c"])
+  compile(build, compiler, ["/nologo", "/platform:x64", `/out:${parent}`, "Launcher.cs"])
+  compile(build, "gcc.exe", ["-shared", "-m64", "-o", "flags.node", "flags.c"])
   run(t, parent, [host, join(build, "startup.cjs")])
 })
 
