@@ -112,9 +112,9 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     return { key, worker, job, proof }
   }
 
-  async function observe(key: string, evidence = "0 0 0 0") {
+  async function observe(key: string, evidence = "0 0 0 0", mode = "OBSERVE") {
     const probe = start(helper)
-    probe.child.stdin.end(`OBSERVE ${key} ${evidence}\n`)
+    probe.child.stdin.end(`${mode} ${key} ${evidence}\n`)
     const result = await probe.line()
     expect(await probe.closed).toBe(0)
     return result
@@ -136,6 +136,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     const workerPair = `${worker.child.pid} ${workerTime}`
     const helperPair = `${job.child.pid} ${helperTime}`
     expect(await observe(key)).toBe("HELD")
+    expect(await observe(missing, `${workerPair} ${helperPair}`, "SETTLE")).toBe("HELD")
+    expect(await observe(missing, "0 0 0 0", "SETTLE")).toBe("HELD")
     expect(await observe(missing, `${workerPair} 0 0`)).toBe("HELD")
     expect(await observe(missing, `0 0 ${helperPair}`)).toBe("HELD")
     expect(await observe(missing, `${worker.child.pid} 1 ${job.child.pid} 1`)).toBe("EMPTY")
@@ -260,7 +262,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     await expect.poll(() => alive(pid)).toBe(false)
   })
 
-  test.each(["job", "process", "transient"])(
+  test.each(["job", "process", "transient", "settling"])(
     "종료한 %s의 관찰 핸들만 남았을 때 이름과 점유를 구분한다",
     async (kind) => {
       const source = join(root, "Observe" + kind + ".cs")
@@ -318,13 +320,21 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
       expect(await job.line()).toBe("EMPTY")
       expect(await job.closed).toBe(0)
       expect(await worker.closed).not.toBe(2)
-      if (kind !== "transient") {
+      if (kind === "settling") {
+        expect(await observe(key, pairs)).toBe("HELD")
+        const settling = observe(key, pairs, "SETTLE")
+        expect(await observe(key, pairs)).toBe("HELD")
+        observer.child.stdin.end()
+        expect(await settling).toBe("EMPTY")
+      } else if (kind !== "transient") {
         expect(await observe(key, pairs)).toBe(kind === "job" ? "HELD" : "EMPTY")
+        if (kind === "job") expect(await observe(key, pairs, "SETTLE")).toBe("HELD")
         observer.child.stdin.end()
       }
       expect(await observer.closed).toBe(0)
       expect(await observe(key, pairs)).toBe("EMPTY")
     },
+    20000,
   )
   test("상위 Job 안의 대기자에 SET_QUOTA 권한이 없으면 중첩 결합을 거절한다", async () => {
     // 이 시험 전용 자식만 자신의 ACL에서 SET_QUOTA를 거절한다.
