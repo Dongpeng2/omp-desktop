@@ -1,10 +1,9 @@
 import { execFileSync } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
-import { once } from "node:events"
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { type ElectronApplication, _electron as electron, type Page } from "playwright"
+import type { Page } from "playwright"
 
 import { openDatabase } from "../../src/main/database"
 import { gitCommand } from "../../src/main/git/command"
@@ -16,7 +15,7 @@ import type { Scope } from "../../src/shared/session"
 import { answer, field, prompt } from "../e2e/consent"
 import { desktopOptions } from "../e2e/desktop"
 import { button, chooseFolder, connect } from "./actions"
-import { expect, expectedRuntime, expectedVersion, test } from "./environment"
+import { expect, expectedRuntime, expectedVersion, inReleasedWindow, test } from "./environment"
 
 for (const denied of [false, true]) {
   test(
@@ -211,71 +210,6 @@ restored(
     const natives = join(home, "natives")
     await mkdir(natives)
     const launchOptions = desktopOptions(home, "ko", { ...ompEnv, PI_NATIVES_DIR: natives })
-    async function inWindow<T>(use: (app: ElectronApplication, page: Page) => Promise<T>) {
-      assertActive()
-
-      const app = await electron.launch(launchOptions)
-      const child = app.process()
-      let result: { value: T } | { failure: unknown }
-      let pid: number | undefined
-      try {
-        pid = await app.evaluate(() => process.pid)
-        const page = await app.firstWindow()
-        await page.waitForLoadState("domcontentloaded")
-        await page.emulateMedia({ colorScheme: null })
-        assertActive()
-
-        result = { value: await use(app, page) }
-      } catch (failure) {
-        result = { failure }
-      }
-      try {
-        if ("failure" in result) {
-          // 확인창을 승인하지 않는다. 닫힘은 제품에서 취소로 처리한다.
-          await app.evaluate(async ({ BrowserWindow }) => {
-            await Promise.all(
-              BrowserWindow.getAllWindows()
-                .filter((w) => w.isModal() && w.getParentWindow())
-                .map(
-                  (w) =>
-                    new Promise<void>((resolve) => {
-                      w.once("closed", () => resolve())
-                      w.close()
-                    }),
-                ),
-            )
-          })
-        }
-        await app.close()
-        if (child.exitCode === null && child.signalCode === null) await once(child, "exit")
-        expect([child.exitCode, child.signalCode]).toEqual([0, null])
-        const system = launchOptions.env.SystemRoot
-        execFileSync(
-          join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-          [
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$ErrorActionPreference='Stop'; if ([Diagnostics.Process]::GetProcesses().Id -contains [int]$env:OMPD_PID) { exit 1 }; foreach ($p in [Diagnostics.Process]::GetProcessesByName('omp')) { if (!$p.HasExited -and (!$p.Path -or $p.Path -eq $env:OMP_TEST_EXE)) { exit 2 } }",
-          ],
-          {
-            windowsHide: true,
-            stdio: "ignore",
-            env: { SystemRoot: system, OMP_TEST_EXE: exe, OMPD_PID: String(pid) },
-          },
-        )
-      } catch (closeError) {
-        if ("failure" in result)
-          throw new AggregateError(
-            [result.failure, closeError],
-            "시험과 종료 확인이 모두 실패했습니다.",
-          )
-        throw closeError
-      }
-      if ("failure" in result) throw result.failure
-      return result.value
-    }
     const { executable, args, options } = gitCommand(work)
     const git = (...command: string[]) => execFileSync(executable, [...args, ...command], options)
     git("init", "-q")
@@ -299,29 +233,36 @@ restored(
     const after = "stage\nONE\nsecond\nthird\nfourth\nTWO\n"
     await writeFile(file, before)
     const index = join(work, ".git", "index")
-    const { scope, original } = await inWindow(async (app, page) => {
-      await chooseFolder(app, work)
-      await button(page, "OMP 준비").click()
-      await button(page, "연결 확인").click()
-      const target = await prompt(app, "이 설치본으로 OMP에 연결할까요?")
-      expect((await field(target, "대상 경로").textContent()) === exe).toBe(true)
-      await expect(field(target, "대상 버전")).toHaveText(expectedVersion)
-      await expect(field(target, "출처")).toHaveText("서명된 로컬 실행 파일")
-      await answer(target, "연결")
-      await expect(page.getByRole("dialog")).toContainText("RPC-UI v2")
-      await page.keyboard.press("Escape")
-      await button(page, "폴더 열기").click()
-      const trust = await prompt(app, "이 폴더를 신뢰할까요?")
-      expect((await field(trust, "프로젝트 경로").textContent()) === work).toBe(true)
-      await answer(trust, "폴더 신뢰")
-      await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toHaveValue("always-ask")
-      await button(page, "Local 세션 시작").click()
-      return { scope: await selected(page, work), original: await readFile(index) }
-    })
+    const { scope, original } = await inReleasedWindow(
+      launchOptions,
+      exe,
+      assertActive,
+      async (app, page) => {
+        await chooseFolder(app, work)
+        await button(page, "OMP 준비").click()
+        await button(page, "연결 확인").click()
+        const target = await prompt(app, "이 설치본으로 OMP에 연결할까요?")
+        expect((await field(target, "대상 경로").textContent()) === exe).toBe(true)
+        await expect(field(target, "대상 버전")).toHaveText(expectedVersion)
+        await expect(field(target, "출처")).toHaveText("서명된 로컬 실행 파일")
+        await answer(target, "연결")
+        await expect(page.getByRole("dialog")).toContainText("RPC-UI v2")
+        await page.keyboard.press("Escape")
+        await button(page, "폴더 열기").click()
+        const trust = await prompt(app, "이 폴더를 신뢰할까요?")
+        expect((await field(trust, "프로젝트 경로").textContent()) === work).toBe(true)
+        await answer(trust, "폴더 신뢰")
+        await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toHaveValue(
+          "always-ask",
+        )
+        await button(page, "Local 세션 시작").click()
+        return { scope: await selected(page, work), original: await readFile(index) }
+      },
+    )
     expect(await readFile(index)).toEqual(original)
     await stagedEdit(home, work, path, after, scope, assertActive)
     expect(await readFile(index)).toEqual(original)
-    await inWindow(async (app, page) => {
+    await inReleasedWindow(launchOptions, exe, assertActive, async (app, page) => {
       await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
       await page
         .getByRole("navigation")

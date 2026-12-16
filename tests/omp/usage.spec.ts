@@ -1,43 +1,45 @@
-import { once } from "node:events"
-
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { _electron as electron } from "playwright"
 import type { SessionKey } from "../../src/shared/chat"
 import { answer, field, prompt } from "../e2e/consent"
 import { desktopOptions } from "../e2e/desktop"
 import { button, chooseFolder, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
-import { expectedVersion } from "./environment"
+import { expectedVersion, inReleasedWindow } from "./environment"
 
 // 종료 실패 시에는 프로필을 지우지 않고 소유권 확인을 기다린다.
-const measured = test.extend({
+const usageTimeout = 130000
+const measured = test.extend<{ assertActive: () => void }>({
   screenshot: "off",
-  home: async ({ browserName }, use, info) => {
+  assertActive: async ({ browserName: _browserName }, use, info) => {
+    const started = performance.now()
+    await use(() => {
+      if (info.status !== "passed" || performance.now() - started >= usageTimeout)
+        throw Error("사용량 시험이 끝났습니다.")
+    })
+  },
+  home: async ({ browserName, assertActive }, use, info) => {
     const dir = await mkdtemp(join(await realpath(tmpdir()), `usage-${browserName}-`))
     await use(dir)
-    if (info.status === "passed") await rm(dir, { recursive: true, force: true, maxRetries: 5 })
+    if (info.status === "passed") {
+      assertActive()
+      await rm(dir, { recursive: true, maxRetries: 5 })
+    }
   },
 })
 
 measured(
   "R07-AC2 동명 프로젝트의 서로 다른 사용량과 재집계 결과를 구분한다",
-  async ({ home, ompEnv, chat }, info) => {
-    measured.setTimeout(130000)
+  async ({ home, ompEnv, chat, assertActive }, info) => {
+    measured.setTimeout(usageTimeout)
     const exe = process.env.OMP_TEST_EXE
     if (!exe || join(ompEnv.PATH?.split(";")[0] ?? "", "omp.exe") !== exe)
       throw Error("전용 설치본이 필요합니다.")
     const natives = join(home, "natives")
     await mkdir(natives)
-    const app = await electron.launch(
-      desktopOptions(home, "ko", { ...ompEnv, PI_NATIVES_DIR: natives }),
-    )
-    const child = app.process()
-    try {
-      const page = await app.firstWindow()
-      await page.waitForLoadState("domcontentloaded")
-      await page.emulateMedia({ colorScheme: null })
+    const launchOptions = desktopOptions(home, "ko", { ...ompEnv, PI_NATIVES_DIR: natives })
+    await inReleasedWindow(launchOptions, exe, assertActive, async (app, page) => {
       await button(page, "OMP 준비").click()
       await button(page, "연결 확인").click()
       const confirmation = await prompt(app, "이 설치본으로 OMP에 연결할까요?")
@@ -143,15 +145,10 @@ measured(
         await dialog.screenshot({
           path: info.outputPath(ko ? "projects-ko.png" : "projects-en.png"),
         })
-        await page.keyboard.press("Escape")
         await expect(open).toBeFocused()
       }
       expect(chat.calls.length).toBe(2)
-    } finally {
-      await app.close()
-      if (child.exitCode === null && child.signalCode === null) await once(child, "exit")
-      expect(child.exitCode).toBe(0)
-    }
+    })
   },
 )
 
