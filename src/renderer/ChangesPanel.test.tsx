@@ -72,6 +72,76 @@ const diff: GitDiff = {
   blocks: [{ id: crypto.randomUUID(), before: { at: 1, count: 1 }, after: { at: 1, count: 1 } }],
 }
 
+test("R08-AC2 Git 줄 번호로 키보드 한 줄 또는 같은 쪽의 선택만 넘기고 문맥·반대쪽·미리보기를 섞지 않는다", async () => {
+  const api = setup({ ...clean, files: [mixed] })
+  const blockId = crypto.randomUUID()
+  api.diff.mockResolvedValueOnce(
+    ok({
+      ...diff,
+      after: { text: "first\r\nnew\r\nnext", mode: "100644" },
+      blocks: [{ id: blockId, before: { at: 1, count: 1 }, after: { at: 1, count: 2 } }],
+    }),
+  )
+  const onComment = vi.fn()
+  const user = userEvent.setup()
+  render(<ChangesPanel ko={false} link={link} onComment={onComment} />)
+  await user.click(button("Git changes"))
+  await user.click(button("Staged: src/view.ts"))
+  const added = button("Comment on added line 2")
+  added.focus()
+  await user.keyboard("{ArrowDown}{Enter}")
+  const source = {
+    kind: "git",
+    path: mixed.path,
+    revision: clean.revision,
+    id: mixed.id,
+    side: "staged",
+    comparisonId: diff.comparisonId,
+    blockId,
+    version: "after",
+    page: 0,
+  }
+  expect(document.activeElement).toBe(button("Comment on added line 3"))
+  expect(onComment).toHaveBeenCalledExactlyOnceWith({
+    source,
+    range: {
+      start: 10,
+      end: 14,
+      expected: "next",
+      startLine: 3,
+      startColumn: 1,
+      endLine: 3,
+      endColumn: 5,
+    },
+  })
+  const choose = (from: string, to: string) => {
+    const range = document.createRange()
+    range.setStart(screen.getByText(from).firstChild as Text, 1)
+    range.setEnd(screen.getByText(to).firstChild as Text, 2)
+    const selected = document.getSelection()
+    selected?.removeAllRanges()
+    selected?.addRange(range)
+    fireEvent.click(added)
+  }
+  choose("new", "next")
+  expect(onComment).toHaveBeenLastCalledWith({
+    source,
+    range: {
+      start: 7,
+      end: 12,
+      expected: "ew\nne",
+      startLine: 2,
+      startColumn: 2,
+      endLine: 3,
+      endColumn: 3,
+    },
+  })
+  choose("old", "new")
+  choose("first", "new")
+  expect(onComment).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole("alert").textContent).toContain("one side")
+  expect(api.preview).not.toHaveBeenCalled()
+})
 test("R09-AC1 같은 파일의 스테이징과 미스테이징을 각각 열어 원문과 줄 번호, 마지막 개행을 대조한다", async () => {
   const api = setup({ ...clean, files: [mixed] })
   api.diff.mockResolvedValueOnce(ok(diff)).mockResolvedValueOnce(

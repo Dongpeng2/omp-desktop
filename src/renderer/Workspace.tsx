@@ -14,7 +14,7 @@ import {
 } from "lucide-react"
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import type { FileEntry, FileTarget } from "../shared/files"
+import type { CodeSelection, FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode, QuitBlocked } from "../shared/ipc"
 import type { NoticeDisplay } from "../shared/notifications"
 import type { RuntimeStatus } from "../shared/runtime-api"
@@ -170,6 +170,11 @@ export function Workspace({
           sessionId: view.session.sessionId,
           generation: view.generation,
         }
+      : undefined
+  const comment = useRef<((code: CodeSelection) => void) | null>(null)
+  const onComment =
+    connected && !projectState.pending && !selection.storageReadOnly
+      ? (code: CodeSelection) => comment.current?.(code)
       : undefined
   const [meter, setMeter] = useState<Meter>()
   const shown =
@@ -446,7 +451,8 @@ export function Workspace({
           />
         ) : active.id === "changes" && current?.trusted ? (
           <ChangesPanel
-            key={view?.generation ?? current.projectId}
+            onComment={onComment}
+            key={view ? sessions.selectionEpoch : current.projectId}
             ko={ko}
             link={
               view
@@ -588,6 +594,7 @@ export function Workspace({
           </div>
           {view ? (
             <SessionView
+              comment={comment}
               key={view.generation}
               ko={ko}
               active={view}
@@ -711,6 +718,7 @@ export function Workspace({
       {editingFile && (
         <Suspense fallback={<p role="status">{ko ? "파일을 여는 중…" : "Opening file…"}</p>}>
           <FileEditor
+            onComment={onComment}
             ko={ko}
             {...editingFile}
             onClose={() => {

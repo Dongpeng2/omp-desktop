@@ -10,8 +10,9 @@ import {
   useRef,
   useState,
 } from "react"
-import type { DocumentView, FileEntry, FileTarget } from "../shared/files"
+import type { CodeSelection, DocumentView, FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode } from "../shared/ipc"
+import { codeRange } from "./code-range"
 import { displayPath } from "./file-name"
 import { Close, Modal } from "./Palette"
 import "./file-editor.css"
@@ -50,7 +51,13 @@ class FilePreview extends Component<{ ko: boolean; path: string; text: string }>
   }
 }
 
-type Props = { ko: boolean; target: FileTarget; entry: FileEntry; onClose: () => void }
+type Props = {
+  ko: boolean
+  target: FileTarget
+  entry: FileEntry
+  onClose: () => void
+  onComment?: (code: CodeSelection) => void
+}
 type Command = "close" | "discard" | "save" | "editor"
 type Step = "read" | "draft" | Command
 
@@ -237,13 +244,14 @@ function issue(ko: boolean, { step, code }: { step: Step; code: ErrorCode }) {
 }
 
 export function FileEditor(props: Props) {
-  const { ko, entry } = props
+  const { ko, entry, onComment } = props
   const [, update] = useReducer((n: number) => n + 1, 0)
   const [editor] = useState(() => session(props, update))
   const { file, text, failure, requested, dirty, busy, composing, saved } = editor.view()
   const input = useRef<HTMLTextAreaElement>(null)
   const [copy, setCopy] = useState<"done" | "manual">()
   const [preview, setPreview] = useState(false)
+  const [selected, setSelected] = useState(false)
   useLayoutEffect(() => {
     if (file?.conflict) setPreview(false)
   }, [file?.conflict])
@@ -276,7 +284,10 @@ export function FileEditor(props: Props) {
   }, [editor])
   const handle = file?.handle
   useLayoutEffect(() => {
-    if (handle && input.current) selectMatch(input.current, entry)
+    if (handle && input.current) {
+      selectMatch(input.current, entry)
+      setSelected(input.current.selectionStart !== input.current.selectionEnd)
+    }
   }, [handle, entry])
 
   function close(event?: SyntheticEvent) {
@@ -354,6 +365,28 @@ export function FileEditor(props: Props) {
           >
             {ko ? "미리 보기" : "Preview"}
           </button>
+          {onComment && !preview && !file.conflict && (
+            <button
+              type="button"
+              disabled={locked || !!busy || !!failure || !selected}
+              onClick={() => {
+                const field = input.current
+                if (!field || field.value !== text || field.selectionStart === field.selectionEnd)
+                  return
+                onComment({
+                  source: {
+                    kind: "editor",
+                    path: file.relativePath,
+                    handle: file.handle,
+                    revision: file.revision,
+                  },
+                  range: codeRange(text, field.selectionStart, field.selectionEnd),
+                })
+              }}
+            >
+              {ko ? "선택에 의견 달기" : "Comment on selection"}
+            </button>
+          )}
           <button
             type="button"
             disabled={locked}
@@ -413,6 +446,9 @@ export function FileEditor(props: Props) {
                 readOnly={requested === "close" || requested === "discard"}
                 wrap="off"
                 value={text}
+                onSelect={({ currentTarget: field }) =>
+                  setSelected(field.selectionStart !== field.selectionEnd)
+                }
                 onChange={(event) => {
                   setCopy(undefined)
                   editor.change(event.currentTarget.value)

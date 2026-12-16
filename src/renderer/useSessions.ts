@@ -83,6 +83,7 @@ export function useSessions(
   const [items, setItems] = useState<Session[]>([])
   const [listed, setListed] = useState<typeof filter>()
   const [snapshot, setSnapshot] = useState<Snapshot>()
+  const [selectionEpoch, setSelectionEpoch] = useState(0)
   const [lost, setLost] = useState<string>()
   const [pending, setPending] = useState(false)
   const lock = useRef(false)
@@ -227,6 +228,8 @@ export function useSessions(
       if (opened) {
         setFilter({ folder: "active", query: "" })
         setSnapshot(opened)
+        // 같은 연결을 다시 열어도 main의 비교·복구 선택은 새로 시작한다.
+        setSelectionEpoch((value) => value + 1)
       }
       await projects.refresh()
     } catch (reason) {
@@ -289,6 +292,7 @@ export function useSessions(
       setFilter({ folder, query: "" })
     },
     active,
+    selectionEpoch,
     connected: active !== undefined && active.generation !== lost,
     create,
     worktree,

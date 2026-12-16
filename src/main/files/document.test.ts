@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
+import { EventEmitter } from "node:events"
 import {
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,10 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { BrowserWindow } from "electron"
 import { expect, onTestFinished, test, vi } from "vitest"
+import { filesApi } from "../../shared/files"
+import type { Operation } from "../../shared/ipc"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
@@ -21,6 +25,7 @@ import { objectHelper as helper } from "../protection/object-helper.fixture"
 import { inspectFile, Objects } from "../protection/objects"
 import type { WorkspaceContext } from "../protection/records"
 import { idle } from "../updates/startup"
+import { Files } from "./controller"
 import { openDocument } from "./document"
 import { DraftEncryption } from "./draft-encryption"
 import { EditorDrafts } from "./drafts"
@@ -75,6 +80,71 @@ function setup() {
   const open = () => openDocument(ctx, drafts, relativePath)
   return { ctx, open, file, db, drafts, storage, objects, cwd }
 }
+
+function editor() {
+  const { ctx, db, cwd, file } = setup()
+  const win = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents: new EventEmitter(),
+  }) as unknown as BrowserWindow
+  const files = new Files(
+    win,
+    db,
+    () => true,
+    (_, generation) => ({ ...ctx, generation }),
+    () => helper,
+    cwd,
+  )
+  onTestFinished(() => {
+    win.emit("closed")
+  })
+  const handlers = new Map<string, unknown>()
+  files.bind((op, run) => handlers.set(op.channel, run))
+  function request<I, O>({ channel }: Operation<I, O>, input: I) {
+    const handler = handlers.get(channel) as (input: I) => O | Promise<O>
+    return handler(input)
+  }
+  const target = { projectId: ctx.projectId, workspaceId: ctx.workspaceId }
+  async function open() {
+    const { handle, revision } = await request(filesApi.read, { ...target, path: relativePath })
+    return { ...target, handle, revision }
+  }
+  return { files, file, request, open }
+}
+
+test("R08-AC2 열린 문서의 해당 편집 버전에서만 원래 개행으로 선택하고 외부 변경을 거절한다", async () => {
+  const { files, file, request, open } = editor()
+  const first = await open()
+  const range = { start: 0, end: 5, expected: "원본\n둘\n" }
+  await expect(files.selection(first, range)).resolves.toMatchObject({
+    path: relativePath,
+    text: original,
+  })
+  await request(filesApi.close, first)
+  const key = await open()
+  await expect(files.selection(first, range)).rejects.toThrow("stale")
+  const revision = await request(filesApi.draft, { ...key, text: "편집\n둘\n" })
+  const current = { ...key, revision }
+  const edited = { ...range, expected: "편집\n둘\n" }
+  await expect(files.selection(key, edited)).rejects.toThrow("stale")
+  await expect(files.selection(current, edited)).resolves.toMatchObject({
+    path: relativePath,
+    text: "편집\r\n둘\n",
+  })
+  expect(readFileSync(file, "utf8")).toBe(`\uFEFF${original}`)
+  writeFileSync(file, "\uFEFF편집\r\n둘\n")
+  await expect(files.selection(current, edited)).rejects.toThrow("conflict")
+})
+
+test("R08-AC2 원문 확인 중 세대가 바뀌면 진행 중인 선택과 이전 핸들의 재시도를 거절한다", async () => {
+  const { files, open } = editor()
+  const key = await open()
+  const range = { start: 0, end: 2, expected: "원본" }
+  const pending = files.selection(key, range)
+  files.reset()
+  await expect(pending).rejects.toThrow("stale")
+  await expect(files.selection(key, range)).rejects.toThrow("stale")
+})
 
 test("R08-AC3 새 Windows 키를 만들지 못해도 원본을 열고 확인하지 못한 편집을 보관했다고 표시하지 않는다", async () => {
   const { ctx, db, storage, cwd, file } = setup()

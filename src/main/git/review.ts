@@ -9,6 +9,7 @@ import type {
   GitPreviewRequest,
   GitSelection,
 } from "../../shared/changes"
+import { selectedCode, type TextRange } from "../files/selection"
 import { DesktopError } from "../ipc"
 import type { OwnerContext } from "../protection/records"
 import { capture } from "./capture"
@@ -20,6 +21,18 @@ import { SelectionLimit } from "./selection"
 
 export type Source = Parameters<typeof capture>[0] & { revision: number }
 type Request = Omit<GitPreviewRequest, "selection"> & { selection: "all" | readonly string[] }
+type CodeSelection = GitSelection & {
+  comparisonId: string
+  blockId: string
+  version: "before" | "after"
+  page: number
+  range: TextRange
+}
+type Opened = Pick<GitSelection, "id" | "side"> & {
+  before: Version
+  after: Version
+  comparison: Comparison
+}
 
 export function source(
   {
@@ -49,6 +62,27 @@ function display(version: Version) {
   return version && { mode: version.mode, text: version.bytes.toString("utf8") }
 }
 
+// ChangesPanel은 문맥을 빼고 묶음마다 이전·이후 순으로 100행씩 표시한다.
+function visible(
+  blocks: Comparison["blocks"],
+  { blockId, version, page }: CodeSelection,
+  { startLine, endLine }: { startLine: number; endLine: number },
+) {
+  let offset = 0
+  for (const block of blocks) {
+    if (block.id === blockId) {
+      const { at, count } = block[version]
+      if (startLine <= at || endLine > at + count) return false
+      if (version === "after") offset += block.before.count
+      const first = offset + startLine - at - 1
+      const last = offset + endLine - at - 1
+      return Math.floor(first / 100) === page && Math.floor(last / 100) === page
+    }
+    offset += block.before.count + block.after.count
+  }
+  return false
+}
+
 export class Review {
   private generation = 0
   private current?: {
@@ -58,13 +92,7 @@ export class Review {
     origin: string
     files: Map<string, GitEntry>
   }
-  private opened?: {
-    id: string
-    side: GitSelection["side"]
-    before: Version
-    after: Version
-    comparison: Comparison
-  }
+  private opened?: Opened
 
   async list(source: Source, link: GitLink) {
     const generation = ++this.generation
@@ -89,12 +117,7 @@ export class Review {
     }
   }
 
-  private async read(
-    source: Source,
-    { link, id, revision, side }: GitSelection,
-    desired?: Version,
-  ) {
-    const generation = this.generation
+  private target(source: Source, { link, id, revision, side }: GitSelection) {
     const current = this.current
     const file = current?.files.get(id)
     if (
@@ -105,6 +128,13 @@ export class Review {
       !isDeepStrictEqual(current.link, link)
     )
       throw new DesktopError("stale")
+    return { current, file }
+  }
+
+  private async read(source: Source, request: GitSelection, desired?: Version) {
+    const generation = this.generation
+    const { current, file } = this.target(source, request)
+    const { side } = request
     const result = await capture(source, desired)
     const entry = result.entries.get(file.path)
     if (generation !== this.generation || result.proof !== current.proof || !entry?.changes[side])
@@ -134,6 +164,55 @@ export class Review {
     }
   }
 
+  private async verify(
+    source: Source,
+    selected: GitSelection,
+    opened: Opened,
+    generation: number,
+    desired?: Version,
+  ) {
+    const fresh = await this.read(source, selected, desired)
+    const blocks = opened.comparison.blocks
+    const next = fresh.comparison.blocks
+    if (
+      generation !== this.generation ||
+      !isDeepStrictEqual(fresh.before, opened.before) ||
+      !isDeepStrictEqual(fresh.after, opened.after) ||
+      blocks.length !== next.length ||
+      blocks.some(
+        (block, i) =>
+          !isDeepStrictEqual(block.before, next[i]?.before) ||
+          !isDeepStrictEqual(block.after, next[i]?.after),
+      )
+    )
+      throw new DesktopError("stale")
+    fresh.result.originals()
+    return fresh
+  }
+
+  async selection(source: Source, request: CodeSelection) {
+    const opened = this.opened
+    const { comparisonId, id, side, version, range } = request
+    if (
+      !opened ||
+      opened.comparison.revision !== comparisonId ||
+      opened.id !== id ||
+      opened.side !== side
+    )
+      throw new DesktopError("stale")
+    if (version !== "before" && version !== "after") throw new DesktopError("invalid")
+    const { file } = this.target(source, request)
+    source.check()
+    const original = opened[version]
+    if (!original) throw new DesktopError("invalid")
+    const code = selectedCode(file.path, original.bytes.toString("utf8"), range)
+    if (!visible(opened.comparison.blocks, request, code)) throw new DesktopError("invalid")
+    const { current } = await this.verify(source, request, opened, this.generation)
+    source.check()
+    if (opened !== this.opened || origin(source) !== current.origin) throw new DesktopError("stale")
+    return code
+  }
+
   // 비교를 먼저 소비하고 원문·경계를 다시 대조한다. 쓰기 가능 여부는 게시 계획에서만 검사한다.
   private take(source: Source, request: Request) {
     const { comparisonId, id, side, action, selection } = request
@@ -153,27 +232,7 @@ export class Review {
     if (picked !== "all") Object.freeze(picked)
     const selected = { id, side, link: { ...request.link }, revision: request.revision }
     const consume = () => opened.comparison.consume(comparisonId, picked, action)
-    const verify = async (desired?: Version) => {
-      const { result, current, path, before, after, comparison } = await this.read(
-        source,
-        selected,
-        desired,
-      )
-      if (
-        generation !== this.generation ||
-        !isDeepStrictEqual(before, opened.before) ||
-        !isDeepStrictEqual(after, opened.after) ||
-        blocks.length !== comparison.blocks.length ||
-        blocks.some(
-          (block, i) =>
-            !isDeepStrictEqual(block.before, comparison.blocks[i]?.before) ||
-            !isDeepStrictEqual(block.after, comparison.blocks[i]?.after),
-        )
-      )
-        throw new DesktopError("stale")
-      result.originals()
-      return { result, current, path, before, after, comparison }
-    }
+    const verify = (desired?: Version) => this.verify(source, selected, opened, generation, desired)
     return { action, picked, generation, consume, verify, blocks, id, side, comparisonId }
   }
 
