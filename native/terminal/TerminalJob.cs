@@ -141,6 +141,7 @@ internal static class TerminalJob
             CheckMarker(utility, key);
             string proof = "BOUND " + Created(self) + " " + created + " " + Image(self) + " " + image;
             int start;
+            string close;
             using (var job = NewJob(name))
             {
                 var limits = new Limits { Flags = KillOnJobClose };
@@ -151,7 +152,7 @@ internal static class TerminalJob
                 Require(IsProcessInJob(utility, job, out member) && member && Active(job) == 1);
                 Require(WaitForSingleObject(parent, 0) == Timeout && WaitForSingleObject(utility, 0) == Timeout);
                 Reply(proof);
-                string close = Read(parent, utility);
+                close = Read(parent, utility);
                 Require(close == null || close == "CLOSE");
                 Require(TerminateJobObject(job, 1));
                 start = Environment.TickCount;
@@ -161,8 +162,15 @@ internal static class TerminalJob
                     Thread.Sleep(10);
                 }
             }
-            // A query handle can briefly outlive the last member. Never hold ours while waiting.
+            // ActiveProcesses can reach zero before the original utility handle signals.
             uint elapsed;
+            if (close != null) // Read already witnessed termination on natural exit.
+            {
+                elapsed = unchecked((uint)(Environment.TickCount - start));
+                Require(elapsed < 3000 && WaitForSingleObject(utility, 3000 - elapsed) == 0);
+                Require(unchecked((uint)(Environment.TickCount - start)) < 3000);
+            }
+            // A query handle can briefly outlive the last member. Never hold ours while waiting.
             while ((elapsed = unchecked((uint)(Environment.TickCount - start))) < 3000)
             {
                 using (var remaining = OpenJobObjectW(4, false, name))

@@ -286,13 +286,19 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
       class Observe {
         [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr OpenJobObject(int access,bool inherit,string name);
         [DllImport("kernel32")] static extern IntPtr OpenProcess(int access,bool inherit,int pid);
+        [DllImport("kernel32")] static extern uint WaitForSingleObject(IntPtr process,uint timeout);
         [DllImport("kernel32")] static extern bool QueryInformationJobObject(IntPtr job,int kind,[Out] byte[] data,int size,IntPtr length);
         static int Main(){
           string id=Console.ReadLine();
-          IntPtr handle=id.Length==64?OpenJobObject(4,false,@"Local\OMPDesktop-Terminal-"+id):OpenProcess(0x1000,false,int.Parse(id));
+          IntPtr handle=id.Length==64?OpenJobObject(4,false,@"Local\OMPDesktop-Terminal-"+id):OpenProcess(0x101000,false,int.Parse(id));
           if(handle==IntPtr.Zero)return 1;
           Console.WriteLine("READY");
-          if(Console.ReadLine()=="drain"){
+          string action=Console.ReadLine();
+          if(action=="exited"){
+            if(WaitForSingleObject(handle,0)!=0)return 3;
+            Console.WriteLine("SIGNALED");
+            Console.ReadLine();
+          }else if(action=="drain"){
             var counts=new byte[48];
             while(true){
               if(!QueryInformationJobObject(handle,1,counts,counts.Length,IntPtr.Zero))return 2;
@@ -329,6 +335,10 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
         observer.child.stdin.end()
       }
       expect(await job.line()).toBe("EMPTY")
+      if (kind === "process") {
+        observer.child.stdin.write("exited\n")
+        expect(await observer.line()).toBe("SIGNALED")
+      }
       expect(await job.closed).toBe(0)
       expect(await worker.closed).not.toBe(2)
       if (kind === "settling") {
