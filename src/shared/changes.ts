@@ -26,7 +26,7 @@ const listing = z.union([
 export type GitListing = z.infer<typeof listing>
 const side = z.enum(["staged", "unstaged", "untracked"])
 export type GitSide = z.infer<typeof side>
-const selection = z.strictObject({ link, revision: id, id, side })
+export const selection = z.strictObject({ link, revision: id, id, side })
 export type GitSelection = z.infer<typeof selection>
 const version = z
   .strictObject({ text: z.string().max(1024 * 1024), mode: z.enum(["100644", "100755"]) })

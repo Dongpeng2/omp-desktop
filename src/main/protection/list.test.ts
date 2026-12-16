@@ -10,14 +10,20 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
+import { beforeAll, describe, expect, onTestFailed, onTestFinished, test } from "vitest"
+import { failurePhases } from "../../../tests/fixtures/failure-phases"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { history } from "./history"
 import { acknowledge } from "./interrupted"
 import { recoveryList } from "./list"
-import { objectHelper as helper, testMutation } from "./object-helper.fixture"
+import {
+  afterMutations,
+  type Defer,
+  objectHelper as helper,
+  testMutation,
+} from "./object-helper.fixture"
 import { Objects } from "./objects"
 import type { Context, OwnerContext, Write } from "./records"
 import { checkpoint, finishCheckpoint } from "./snapshot"
@@ -25,7 +31,7 @@ import { publish } from "./writer"
 
 let suite: string
 
-function setup() {
+function setup(defer: Defer = onTestFinished) {
   const base = mkdtempSync(join(suite, "case-"))
   const work = join(base, "작업")
   const data = join(base, "data")
@@ -33,7 +39,7 @@ function setup() {
   mkdirSync(data)
   const root = inspectRoot(work)
   const db = openDatabase(data)
-  onTestFinished(() => db.close())
+  defer(() => db.close())
   db.prepare(`INSERT INTO projects(id,rootKey,displayPath,name,trustedIdentity,sortOrder)
     VALUES('p',?,?,'작업',?,0)`).run(root.rootKey, work, root.identity)
   db.prepare(`INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
@@ -100,7 +106,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   beforeAll(() => {
     suite = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-list-")))
   })
-  afterAll(() => rmSync(suite, { recursive: true, force: true }))
+  afterMutations(() => rmSync(suite, { recursive: true, force: true }))
 
   test("같은 폴더의 다른 세션과 준비 중 지점은 제외하고 중단·빈 작업도 세대가 바뀌어도 남긴다", async () => {
     const { ctx, db, work, start } = setup()
@@ -137,26 +143,60 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     await expect(moved).rejects.toMatchObject({ code: "stale" })
   })
 
-  test("실행당 복구 지점이 중복되거나 복원 ID와 겹치면 불가능한 비교를 제시하지 않는다", async () => {
-    const { ctx, db, start } = setup()
-    const ambiguous = await (await start()).finish(1)
-    const accessible = await (await start()).finish(2)
-    for (const change of [
-      `INSERT INTO checkpoints SELECT '${randomUUID()}',runId,state,createdAt,sourceRef FROM checkpoints WHERE id='${ambiguous}'`,
-      `INSERT INTO restores VALUES('${ambiguous}','${accessible}','completed')`,
-    ]) {
-      db.exec(`SAVEPOINT collision; ${change}`)
-      expect((await recoveryList(ctx)).view.items).toMatchObject([{ id: accessible }])
-      db.exec("ROLLBACK TO collision; RELEASE collision")
-    }
-  })
+  testMutation(
+    "실행당 복구 지점이 중복되거나 복원 ID와 겹치면 불가능한 비교를 제시하지 않는다",
+    undefined,
+    async (signal, defer) => {
+      const time = failurePhases("prepare", signal)
+      onTestFailed(time.report)
+      try {
+        const { ctx, db, start } = setup(defer)
+        time.next("checkpoint")
+        const first = await start()
+        time.next("finish-checkpoint")
+        const ambiguous = await first.finish(1)
+        time.next("checkpoint")
+        const second = await start()
+        time.next("finish-checkpoint")
+        const accessible = await second.finish(2)
+        for (const change of [
+          `INSERT INTO checkpoints SELECT '${randomUUID()}',runId,state,createdAt,sourceRef FROM checkpoints WHERE id='${ambiguous}'`,
+          `INSERT INTO restores VALUES('${ambiguous}','${accessible}','completed')`,
+        ]) {
+          time.next("collision")
+          db.exec(`SAVEPOINT collision; ${change}`)
+          time.next("lookup")
+          expect((await recoveryList(ctx)).view.items).toMatchObject([{ id: accessible }])
+          time.next("rollback")
+          db.exec("ROLLBACK TO collision; RELEASE collision")
+        }
+      } finally {
+        time.finish()
+      }
+    },
+  )
 
-  test("다른 세션의 실행을 옮겨도 원본 소유자가 다르면 목록을 반환하지 않는다", async () => {
-    const { ctx, db, start } = setup()
-    await (await start({ ...ctx, sessionId: "other" })).finish(2)
-    db.exec("UPDATE runs SET sessionId='s'")
-    await expect(recoveryList(ctx)).rejects.toMatchObject({ code: "conflict" })
-  })
+  testMutation(
+    "다른 세션의 실행을 옮겨도 원본 소유자가 다르면 목록을 반환하지 않는다",
+    undefined,
+    async (signal, defer) => {
+      const time = failurePhases("prepare", signal)
+      onTestFailed(time.report)
+      try {
+        const { ctx, db, start } = setup(defer)
+        time.next("checkpoint")
+        const point = await start({ ...ctx, sessionId: "other" })
+        time.next("finish-checkpoint")
+        await point.finish(2)
+        time.next("change-owner")
+        db.exec("UPDATE runs SET sessionId='s'")
+        time.next("lookup")
+        await expect(recoveryList(ctx)).rejects.toMatchObject({ code: "conflict" })
+      } finally {
+        time.finish()
+      }
+    },
+  )
 
   test("폐기·삭제·권한 철회 뒤에는 남은 자료를 노출하지 않고 세션을 복구하면 다시 조회한다", async () => {
     const { ctx, db, start } = setup()
@@ -267,8 +307,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
   testMutation(
     "중단 원장은 실제 파일·잔여물과 대조하고 마지막 관찰을 확인 전까지 보존한다",
     15_000,
-    async () => {
-      const { ctx, db, work, write, start } = setup()
+    async (_, defer) => {
+      const { ctx, db, work, write, start } = setup(defer)
       async function change(path: string, bytes: Buffer, scope = ctx) {
         const point = await start(scope)
         const receipt = await write(

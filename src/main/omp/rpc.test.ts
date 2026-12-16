@@ -1,10 +1,37 @@
 import { spawn } from "node:child_process"
-import { once } from "node:events"
+import { EventEmitter, once } from "node:events"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { PassThrough } from "node:stream"
 import { expect, onTestFinished, test, vi } from "vitest"
+import { maxFrameBytes } from "./frames"
 import { type Frame, Rpc } from "./rpc"
+
+test.each(["closing", "error"])(
+  "R03-AC7 합성 연결이 %s 상태에 들어가면 종료 알림 전부터 새 요청을 거절한다",
+  async (reason) => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const child = Object.assign(new EventEmitter(), { stdin, stdout })
+    const connected = Rpc.connect(child as unknown as Parameters<typeof Rpc.connect>[0], vi.fn())
+    stdout.write(
+      `${JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1], maxFrameBytes })}\n`,
+    )
+    const rpc = await connected
+    expect(rpc.disconnected).toBe(false)
+    const closing = reason === "closing" ? rpc.close() : undefined
+    if (!closing) stdout.emit("error", new Error("단절"))
+    expect(rpc.disconnected).toBe(true)
+    await expect(rpc.request("get_state")).rejects.toMatchObject({ code: "disconnected" })
+    if (closing) {
+      stdout.end()
+      await once(stdout, "end")
+    }
+    child.emit("close", 0)
+    await closing
+  },
+)
 
 function fixture(scenario = "v2", timeoutMs = 3000) {
   const cwd = mkdtempSync(join(tmpdir(), "desktop-rpc-"))

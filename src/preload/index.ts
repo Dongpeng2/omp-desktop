@@ -62,6 +62,7 @@ const desktop = {
     close: method(rulesApi.close),
   },
   files: {
+    selection: method(filesApi.selection),
     retained: method(filesApi.retained),
     review: method(filesApi.review),
     list: method(filesApi.list),

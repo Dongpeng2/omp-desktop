@@ -37,10 +37,16 @@ export async function answer(panel: Page, action: string, accept = true) {
   await expect(approve).toBeVisible()
   await expect(cancel).toBeVisible()
   if (accept) {
+    // 내용은 네이티브 창이 표시되기 전부터 렌더된다. 초점 초기화보다 먼저 End를 보내지 않는다.
+    await expect
+      .poll(() => panel.evaluate(() => document.hasFocus() && !document.hidden))
+      .toBe(true)
     const details = panel.locator("main")
     if (await details.evaluate((el) => el.scrollHeight > el.clientHeight)) {
-      await details.focus()
-      await panel.keyboard.press("End")
+      await details.press("End")
+      await expect
+        .poll(() => details.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+        .toBeLessThanOrEqual(1)
     }
     await expect(approve).toBeEnabled()
   }

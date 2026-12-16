@@ -124,6 +124,10 @@ export class Rpc {
     })
   }
 
+  get disconnected() {
+    return !!this.failure || this.closing
+  }
+
   get protocol() {
     return this.frames.protocol
   }
@@ -210,7 +214,7 @@ export class Rpc {
   }
 
   private encode(frame: Frame) {
-    if (this.failure || this.closing) throw new RpcError("disconnected")
+    if (this.disconnected) throw new RpcError("disconnected")
     let line: string
     try {
       line = `${JSON.stringify(frame)}\n`
