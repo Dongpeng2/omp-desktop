@@ -157,18 +157,22 @@ export class Sessions {
     this.editor = undefined
   }
 
-  private require(s: SessionKey) {
+  private requireOwner(s: SessionKey) {
     const link = this.openSessions.get(s.sessionId)
     if (
       !link ||
       s.projectId !== link.projectId ||
       s.workspaceId !== link.workspaceId ||
-      s.generation !== link.generation ||
-      link.rpc.disconnected
+      s.generation !== link.generation
     )
       throw new DesktopError("stale")
     this.trees.require(s.projectId, s.workspaceId)
     this.saved(s)
+    return link
+  }
+  private require(s: SessionKey) {
+    const link = this.requireOwner(s)
+    if (link.rpc.disconnected) throw new DesktopError("stale")
     return link
   }
   private async submit<T>(input: SessionKey, start: (owner: Chat) => Promise<T>, queued = false) {
@@ -317,7 +321,8 @@ export class Sessions {
       },
       context: () => ({
         ...this.protection(key, () => {
-          const active = this.require(key)
+          // 끊긴 실행도 같은 소유자일 때만 체크포인트를 정산한다.
+          const active = this.requireOwner(key)
           if (active.rpc !== link.rpc || this.projects.require(key.projectId).mode !== link.mode)
             throw new DesktopError("stale")
         }),
