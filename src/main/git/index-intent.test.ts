@@ -153,6 +153,9 @@ import { DatabaseSync } from "node:sqlite"
 import { createInterface } from "node:readline"
 import assert from "node:assert/strict"
 import { indexIntent, bindIndexLock } from ${JSON.stringify(new URL("./index-intent.ts", import.meta.url).href)}
+const lines = createInterface({input:process.stdin})[Symbol.asyncIterator]()
+console.log("BOOT")
+assert.equal((await lines.next()).value, "START")
 const [approval, current, bytes] = JSON.parse(process.argv[1])
 const db = new DatabaseSync("intent.db")
 db.exec(\`PRAGMA synchronous=FULL;
@@ -163,7 +166,6 @@ const row = indexIntent(approval, current)
 assert(row)
 const saved = JSON.stringify(row)
 db.prepare("INSERT INTO intents VALUES(?)").run(saved)
-const lines = createInterface({input:process.stdin})[Symbol.asyncIterator]()
 console.log("CREATE")
 const bound = bindIndexLock(row, current, (await lines.next()).value)
 assert(bound)
@@ -191,6 +193,7 @@ function reopen(path: string) {
 
 test.each(["created", "received", "prepared", "interrupted", "published", "reused"])(
   "SQLite: %s 시점 부모 종료 뒤 DB를 다시 열어 의도·잠금 기록과 합성 인덱스를 대조한다",
+  { timeout: 15000 },
   async (step) => {
     const home = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-index-intent-"))
     const path = join(home, "intent.db")
@@ -199,11 +202,24 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
       cwd: home,
       env: { SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home },
       windowsHide: true,
-      timeout: 4000,
     })
+    const stop = () => parent.kill()
+    let stage = "준비"
+    let deadline = performance.now() + 8000
+    let guard = AbortSignal.timeout(8000)
+    guard.addEventListener("abort", stop, { once: true })
     const closed = once(parent, "close")
     const lines = createInterface({ input: parent.stdout })[Symbol.asyncIterator]()
     try {
+      const boot = await lines.next()
+      expect(guard.aborted || performance.now() >= deadline, "작성자 준비 기한 초과").toBe(false)
+      expect(boot.value).toBe("BOOT")
+      guard.removeEventListener("abort", stop)
+      stage = "본문"
+      deadline = performance.now() + 4000
+      guard = AbortSignal.timeout(4000)
+      guard.addEventListener("abort", stop, { once: true })
+      parent.stdin.write("START\n")
       expect((await lines.next()).value).toBe("CREATE")
       expect(reopen(path)).toStrictEqual({ ...approved, lockIdentity: null })
       const lock = { identity: after.identity, bytes: Buffer.alloc(0), mtime: "" }
@@ -251,9 +267,16 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
           : { index: "original", lock: "unverified" },
       )
     } finally {
+      guard.removeEventListener("abort", stop)
+      const late = guard.aborted || performance.now() >= deadline
       if (parent.exitCode === null && !parent.signalCode) parent.kill()
-      await closed
-      rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+      try {
+        await closed
+      } finally {
+        rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+      }
+      // 중단 예정인 사례도 감시 만료에 의한 SIGTERM으로 통과할 수 없다.
+      expect(late, `작성자 ${stage} 기한 초과`).toBe(false)
     }
   },
 )
