@@ -1,11 +1,22 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { ErrorCode } from "../shared/ipc"
 import type { Edit, Session } from "../shared/session"
+import { useProjects } from "./ProjectControls"
 import { SessionList } from "./SessionList"
+import { useSessions } from "./useSessions"
 
 afterEach(cleanup)
 
@@ -23,6 +34,64 @@ const session: Session = {
   folder: "active",
   kind: "local",
 }
+
+test("R01-AC5 닫은 검색의 늦은 응답과 조회 실패는 다음 팔레트의 결과가 되지 않는다", async () => {
+  const revoked = crypto.randomUUID()
+  const disconnected = crypto.randomUUID()
+  const result = (data: Session[]) => ({ ok: true, data })
+  const first = Promise.withResolvers<ReturnType<typeof result>>()
+  const next = Promise.withResolvers<ReturnType<typeof result>>()
+  const list = vi.fn().mockResolvedValue(result([]))
+  vi.stubGlobal("desktop", {
+    project: {
+      list: async () => ({
+        ok: true,
+        data: {
+          projects: [
+            { projectId: entry.projectId, trusted: true },
+            { projectId: revoked, trusted: false },
+          ],
+          storageReadOnly: false,
+        },
+      }),
+    },
+    session: { list, onDisconnect: vi.fn() },
+    chat: { onUpdate: vi.fn(), onFlush: vi.fn() },
+  })
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
+  const flush = { current: null }
+  const view = renderHook((opened) => useSessions(true, useProjects(true, flush), flush, opened), {
+    initialProps: false,
+  })
+  await waitFor(() => expect(view.result.current.pending).toBe(false))
+  await act(async () => view.result.current.setQuery("필터"))
+  list
+    .mockResolvedValueOnce(first.promise)
+    .mockResolvedValueOnce({ ok: false, error: { code: "io" } })
+    .mockResolvedValueOnce(next.promise)
+  view.rerender(true)
+  view.rerender(false)
+  view.rerender(true)
+  await waitFor(() => expect(view.result.current.paletteItems).toBeNull())
+  view.rerender(false)
+  view.rerender(true)
+  await act(async () => first.resolve(result([{ ...session, title: "이전 창" }])))
+  expect(view.result.current.paletteItems).toBeUndefined()
+  await act(async () =>
+    next.resolve(
+      result([
+        session,
+        { ...session, sessionId: crypto.randomUUID(), projectId: revoked },
+        { ...session, sessionId: crypto.randomUUID(), projectId: disconnected },
+      ]),
+    ),
+  )
+  expect(view.result.current.paletteItems).toEqual([session])
+  expect(view.result.current.items).toEqual([])
+  expect(view.result.current.query).toBe("필터")
+})
 
 function list(items: Session[], ko = true) {
   const open = vi.fn<(s: Session) => void>()
