@@ -70,6 +70,32 @@ Windows 11 x64, OMP 19.6.0, 임시 홈·세션·데몬과 루프백 제공자를
 - **전송**: `--no-tools`에서 `get_state.dumpTools`가 빈 배열이고 실제 모델 요청에 도구가 없었다. 그러나 `@` 참조는 해당 파일 내용을 자동 전달했고 명령형 헤더는 실행됐다. `--config`도 [값 해석](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/config/resolve-config-value.ts)을 막지 못했다. 응답을 보류하고 두 종류의 지시를 각 2건 대기시킨 뒤 `abort`는 4건을 모두 추가 전송했으나 `abort_and_restore_queue`는 4건을 회수하고 다음 요청에도 섞지 않았다.
 - **제공자**: 빈 프로필에서 기본 모델이 없으면 부팅 전에 종료됐다. 명시한 카탈로그 모델로 `--offline --no-session --no-tools` 관리 조회 시 로그인 제공자 104개, 사용 가능 모델 0개, 루프백 호출 0건이었다. `authenticated`는 유효성 증명이 아니다. 로컬 vLLM 로그인 취소 응답이 자격 행을 추가한 사례, 자체 서버가 가짜 키를 오류에 반사하자 실제 OMP 로그·JSONL에 원문이 남은 사례가 있다. `auth import -`는 해당 제공자의 API 키 전체를 교체한다. [인증 처리](https://github.com/can1357/oh-my-pi/blob/v19.6.0/packages/coding-agent/src/commands/auth.ts)
 
+## 기존 OpenAI 구독으로 보내기 전의 대조
+
+[AT11 기존 인증](../testing/acceptance-tests.md)의 실계정 전송은 보류한다. 별도의 로그인이나 설정 변경을 뜻하지 않는다. 아래는 [19.6.0 태그](https://github.com/can1357/oh-my-pi/tree/f8e5b80af1229795be26731e0904864a0090f3de)와 [19.6.1 태그](https://github.com/can1357/oh-my-pi/tree/5ab17fa19e9128932c8cf8a923704e82870fd913)를 읽은 결과다. 공식 태그와 서명 실행본의 판별 지문은 [연결 기준](../../src/main/runtime.ts)과 일치한다. 이 사실만으로 해당 커밋에서 빌드했다거나 실행본의 통신 방식이 같다고 단정할 수 없다.
+
+| OMP | 공개 태그의 커밋 | Windows 서명 실행본 SHA-256 |
+|---|---|---|
+| 19.6.0 | `f8e5b80af1229795be26731e0904864a0090f3de` | `691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3` |
+| 19.6.1 | `5ab17fa19e9128932c8cf8a923704e82870fd913` | `1404178962e67a778da5cbb4d83a4cae92e1e5cd56214caac8cd853fc1435107` |
+
+- 구독 경로의 API는 `openai-codex-responses`다. Desktop의 [전송 조건](../../src/main/omp/chat-options.ts)은 아직 `vllm`과 `openai-completions` 조합만 허용한다. 목록에 모델이 보이는 것과 그 모델로 보낼 수 있는 것은 다르다.
+- SSE에서는 기본 재시도 한도가 5라 최초 요청과 합쳐 6번 시도할 수 있다. WebSocket 재시도와 공백 반복 처리는 별도여서 한 번 보내기를 모든 경로에서 단일 요청 또는 최대 여섯 번으로 해석할 수 없다.
+- 사용 가능 모델을 받기 전에 레지스트리의 백그라운드 갱신을 기다린다. 로그인 제공자 요청은 제공자 목록 함수를 호출한다. 시작 옵션만으로 시작·목록 조회 때 원격 통신이 없음을 확인하지 못했다.
+- **해제 조건**: 실행본의 빌드 출처 확인, 격리 시작·목록·전송에서 다른 제공자 요청, 도구 실행, 자동 재시도·전환이 없다는 근거, 단일 계정과 모델의 직접 확인, 비용 조건과 전송 경계의 별도 심사를 먼저 갖춘다. 그전에는 실계정 전송·원본 인증 변경을 하지 않는다.
+
+동일 파일은 한 번만 내려받아 Git 객체 지문을 대조했다. 두 커밋에서 다른 파일은 각각 대조했다. 오른쪽 열의 ‘같음’은 왼쪽과 같은 지문이다.
+
+| 공개 소스 | 첫째 파일 지문 | 둘째 파일 지문 |
+|---|---|---|
+| [packages/ai/src/api-registry.ts](https://github.com/can1357/oh-my-pi/blob/f8e5b80af1229795be26731e0904864a0090f3de/packages/ai/src/api-registry.ts) | `27827f8cc5df279a340301b9c0a37a81bc69e039` | 같음 |
+| [packages/ai/src/providers/openai-codex-responses.ts](https://github.com/can1357/oh-my-pi/blob/f8e5b80af1229795be26731e0904864a0090f3de/packages/ai/src/providers/openai-codex-responses.ts) | `910b0adbf3e9387d0c04013d339895bfea1ad1cd` | [`1d3c214f2191999e56c60c12af3376b2afedebf7`](https://github.com/can1357/oh-my-pi/blob/5ab17fa19e9128932c8cf8a923704e82870fd913/packages/ai/src/providers/openai-codex-responses.ts) |
+| [packages/ai/src/providers/openai-codex-transport.ts](https://github.com/can1357/oh-my-pi/blob/f8e5b80af1229795be26731e0904864a0090f3de/packages/ai/src/providers/openai-codex-transport.ts) | `ef23e2ba5e0ee9d38e25cd09da0e61918c5ba60f` | 같음 |
+| [packages/coding-agent/src/config/model-registry.ts](https://github.com/can1357/oh-my-pi/blob/f8e5b80af1229795be26731e0904864a0090f3de/packages/coding-agent/src/config/model-registry.ts) | `644a5d46992cc5813c8c32a7fea0925cf17d0563` | 같음 |
+| [packages/coding-agent/src/main.ts](https://github.com/can1357/oh-my-pi/blob/f8e5b80af1229795be26731e0904864a0090f3de/packages/coding-agent/src/main.ts) | `44e9759388e80a3980d14569056f1ebb8e8dfd66` | [`5d1f0df3276dc27aedb8367b807e2db5ba85dbec`](https://github.com/can1357/oh-my-pi/blob/5ab17fa19e9128932c8cf8a923704e82870fd913/packages/coding-agent/src/main.ts) |
+| [packages/coding-agent/src/modes/rpc/rpc-mode.ts](https://github.com/can1357/oh-my-pi/blob/f8e5b80af1229795be26731e0904864a0090f3de/packages/coding-agent/src/modes/rpc/rpc-mode.ts) | `de30e0b4f6abf2fda75fb6d88d87571fe7db753a` | 같음 |
+
+
 ## 미검증 범위
 
 - `get_login_providers` 조회는 성공했지만 실제 로그인·로그아웃, 기존 계정·세션 이전은 시험하지 않았다.
