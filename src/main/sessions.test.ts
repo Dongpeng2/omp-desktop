@@ -33,6 +33,8 @@ import { readProfile } from "./omp/profile"
 import type { Rpc } from "./omp/rpc"
 import { bindProjects } from "./project-actions"
 import { Projects } from "./projects"
+import * as mutation from "./protection/mutation"
+import { objectHelper } from "./protection/object-helper.fixture"
 import { Requests } from "./requests"
 import { Runtime } from "./runtime"
 import { Sessions } from "./sessions"
@@ -114,7 +116,12 @@ async function connected(models = [model]) {
   }
 
   const request = vi.fn()
-  const cut: { afterHistory?: "state" | "file"; delayExit?: boolean; notify?: () => void } = {}
+  const cut: {
+    afterHistory?: "state" | "file"
+    nextState?: boolean
+    delayExit?: boolean
+    notify?: () => void
+  } = {}
   let latest: Rpc
   let firstFile = ""
   const { agent, fingerprint } = readProfile(cwd)
@@ -129,6 +136,7 @@ async function connected(models = [model]) {
       let sessionName = ""
       let messages: unknown[] = []
       let dumpTools: unknown[] = mode ? [ask] : []
+      let thinkingLevel: unknown
       let disconnected = false
       let readHistory = false
       const rpc = {
@@ -170,7 +178,10 @@ async function connected(models = [model]) {
           }
           if (command === "get_state") {
             const sessionFile = join(store, `${sessionId}.jsonl`)
-            if (readHistory && cut.afterHistory === "state") queueMicrotask(rpc.close)
+            if (cut.nextState || (readHistory && cut.afterHistory === "state")) {
+              cut.nextState = false
+              queueMicrotask(rpc.close)
+            }
             if (readHistory && cut.afterHistory === "file") {
               vi.mocked(open).mockImplementationOnce(async (...args) => {
                 const handle = await promises.open(...args)
@@ -186,6 +197,8 @@ async function connected(models = [model]) {
               messageCount: messages.length,
               model: { ...model, api: "openai-completions" },
               thinkingLevels: ["low"],
+              thinkingLevel,
+              configuredThinkingLevel: thinkingLevel,
               dumpTools,
               todoPhases: [],
               goal: null,
@@ -205,6 +218,11 @@ async function connected(models = [model]) {
             readHistory = true
             return { messages, totalMessages: messages.length }
           }
+          if (command === "set_thinking_level") {
+            thinkingLevel = input?.level
+            return
+          }
+          if (command === "prompt") return
           if (command === "set_interrupt_mode") return
           if (command === "get_available_models") return { models }
           if (command === "get_available_thinking_levels") return { levels: ["low"] }
@@ -355,6 +373,53 @@ test("R03-AC7 종료 알림 전에도 끊긴 세대로 조회하거나 보류 �
   expect(
     (await ok(chatApi.resolve, { ...active, id, action: "take", revision: blank.revision })).draft,
   ).toEqual({ body, revision: blank.revision + 1 })
+})
+
+test("R03-AC7 실행 중 재확인에서 끊기면 체크포인트를 정산하고 입력을 다시 연다", async () => {
+  const { SystemDrive, SystemRoot } = process.env
+  const { ok, invoke, key, scope, sender, cut, db } = await connected()
+  Object.assign(process.env, { SystemDrive, SystemRoot })
+  vi.stubGlobal("__MUTATION_SHA256__", objectHelper.sha256)
+  const start = mutation.startHelper
+  const helper = vi
+    .spyOn(mutation, "startHelper")
+    .mockImplementation((_, parent) => start(objectHelper, parent))
+  const confirm = vi.spyOn(dialogs, "confirm").mockResolvedValue(undefined)
+  onTestFinished(() => {
+    confirm.mockRestore()
+    helper.mockRestore()
+    vi.unstubAllGlobals()
+  })
+  const enabled = await ok(sessionApi.tools, { ...key, mode: "implement" })
+  const active = { ...scope, generation: enabled.generation }
+  await ok(chatApi.view, active)
+  const choice = { model: { provider: "vllm", id: "alpha" }, thinking: "low" }
+  await ok(chatApi.choose, { ...active, ...choice })
+  const body = "구현 실행 중인 입력"
+  const draft = await ok(sessionApi.draft, { ...scope, body, revision: 0 })
+  const sent = await ok(chatApi.send, {
+    ...active,
+    ...choice,
+    ...draft,
+    kind: "prompt",
+    mode: "always-ask",
+  })
+  const point = db.prepare("SELECT state FROM checkpoints WHERE runId=?")
+  expect(point.get(sent.runId)).toEqual({ state: "ready" })
+  const exit = Promise.withResolvers<void>()
+  sender.send.mockImplementation((channel, event) => {
+    if (channel === "session:disconnected" && event.generation === active.generation) exit.resolve()
+  })
+  cut.nextState = true
+  expect(await invoke(sessionApi.open.channel, scope)).toMatchObject(dropped)
+  await exit.promise
+  expect(point.get(sent.runId)).toEqual({ state: "interrupted" })
+  expect(await invoke(chatApi.view.channel, active)).toMatchObject(stale)
+  const resumed = await ok(sessionApi.open, scope)
+  expect(resumed.generation).not.toBe(active.generation)
+  expect(resumed.draft).toEqual(sent.draft)
+  const { chat } = await ok(chatApi.view, { ...scope, generation: resumed.generation })
+  expect(chat.held).toMatchObject([{ runId: sent.runId, body, reason: "unknown" }])
 })
 
 test.each(["open", "restore"] as const)(
