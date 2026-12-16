@@ -175,12 +175,30 @@ internal static class TerminalJob
         }
     }
 
-    static bool JobMissing(string name)
+    static bool OwnersGone(string[] parts)
     {
-        using (var job = OpenJobObjectW(4, false, name)) // JOB_OBJECT_QUERY
+        return Gone(parts[2], parts[3]) && Gone(parts[4], parts[5]);
+    }
+
+    static bool Released(string name, string[] parts)
+    {
+        bool settle = parts[0] == "SETTLE";
+        int start = Environment.TickCount;
+        if (settle && (parts[2] == "0" || parts[4] == "0" || !OwnersGone(parts))) return false;
+        for (;;)
         {
-            int error = Marshal.GetLastWin32Error();
-            return job.IsInvalid && error == 2; // ERROR_FILE_NOT_FOUND
+            using (var job = OpenJobObjectW(4, false, name)) // JOB_OBJECT_QUERY
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (job.IsInvalid)
+                    return error == 2 && OwnersGone(parts) && // ERROR_FILE_NOT_FOUND
+                        (!settle || unchecked((uint)(Environment.TickCount - start)) < 3000);
+                if (!settle || Active(job) != 0) return false;
+            }
+            // The observer must not keep an empty Job alive between queries.
+            uint elapsed = unchecked((uint)(Environment.TickCount - start));
+            if (elapsed >= 3000) return false;
+            Thread.Sleep(Math.Min(250, 3000 - (int)elapsed));
         }
     }
 
@@ -274,10 +292,9 @@ internal static class TerminalJob
                     Require(key.Length == 64);
                     foreach (char c in key) Require("0123456789abcdef".IndexOf(c) >= 0);
                     string name = "Local\\OMPDesktop-Terminal-" + key;
-                    if (parts.Length == 6 && parts[0] == "OBSERVE")
+                    if (parts.Length == 6 && (parts[0] == "OBSERVE" || parts[0] == "SETTLE"))
                     {
-                        bool empty = JobMissing(name) && Gone(parts[2], parts[3]) && Gone(parts[4], parts[5]);
-                        Reply(empty ? "EMPTY" : "HELD");
+                        Reply(Released(name, parts) ? "EMPTY" : "HELD");
                     }
                     else
                     {

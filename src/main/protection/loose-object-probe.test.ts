@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import {
@@ -24,9 +24,11 @@ import { afterAll, beforeAll, expect, test } from "vitest"
 import { directGit } from "../git/candidate-oracle.fixture"
 import { gitCommand, run } from "../git/command"
 import { read } from "./git-index"
+import { compileWitness } from "./ntfs-witness.fixture"
 
 let base: string
 let probe: string
+let observer: ReturnType<typeof compileWitness>
 beforeAll(() => {
   base = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-loose-probe-"))
   const output = join(base, "probe")
@@ -35,6 +37,9 @@ beforeAll(() => {
   })
   probe = join(output, "mutation.exe")
 })
+beforeAll(() => {
+  observer = compileWitness(base, "ObjectFilePolicy")
+}, 35000)
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
 })
@@ -114,27 +119,20 @@ test.each(["sha1", "sha256"] as const)(
 
 // 복사 시 DACL은 대상 부모에서 상속된다. 실제 대상의 소유자·그룹·DACL과 속성을 전후 대조한다.
 function policy(path: string) {
-  const windows = process.env.SystemRoot as string
-  const descriptor = execFileSync(
-    join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `$ErrorActionPreference='Stop'
-[Console]::WriteLine([int][IO.File]::GetAttributes($env:TARGET))
-[Console]::WriteLine([Convert]::ToBase64String([IO.File]::GetAccessControl($env:TARGET).GetSecurityDescriptorBinaryForm()))`,
-    ],
-    {
-      cwd: base,
-      windowsHide: true,
-      timeout: 3000,
-      env: { SystemRoot: windows, WINDIR: windows, TARGET: path, TEMP: base, TMP: base },
-    },
-  )
-  const [flags, acl] = descriptor.toString().trim().split(/\r?\n/)
-  if (!acl) throw new Error("객체 보안 정보 없음")
-  return { flags: Number(flags), acl: hash("sha256", acl) }
+  const { helper, options } = observer
+  const start = performance.now()
+  const result = spawnSync(helper, [], {
+    ...options,
+    env: { ...options.env, TARGET: path },
+    timeout: 3000,
+  })
+  const elapsed = Math.ceil(performance.now() - start)
+  if (result.error || result.status !== 0 || result.stderr || elapsed > 3000)
+    throw new Error(`객체 권한 관찰 실패 (실행, ${elapsed}ms)`)
+  const pair = /^(0|[1-9]\d{0,9})\r\n([0-9a-f]{64})\r\n$/.exec(result.stdout)
+  if (!pair || Number(pair[1]) > 0x7fffffff)
+    throw new Error(`객체 권한 관찰 실패 (응답, ${elapsed}ms)`)
+  return { flags: Number(pair[1]), acl: pair[2] }
 }
 
 test.each([
@@ -188,7 +186,8 @@ test.each([
         [kind === "hidden" ? "+H" : "+S", target],
         { cwd: base, windowsHide: true },
       )
-    if (kind === "ACL")
+    if (kind === "ACL") {
+      const original = policy(target)
       execFileSync(
         join(process.env.SystemRoot as string, "System32", "icacls.exe"),
         [target, "/inheritance:d"],
@@ -197,6 +196,10 @@ test.each([
           windowsHide: true,
         },
       )
+      const changed = policy(target)
+      expect(changed.flags).toBe(original.flags)
+      expect(changed.acl).not.toBe(original.acl)
+    }
     if (readonly) chmodSync(target, 0o444)
     const before = snapshot(target)
     const security = readonly ? policy(target) : undefined
