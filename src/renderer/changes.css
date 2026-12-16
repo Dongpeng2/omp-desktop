@@ -156,6 +156,12 @@
 .changes-hunk input:focus-visible {
   outline-offset: 2px;
 }
+section.changes-scroll:has(.changes-number) {
+  user-select: text;
+}
+.changes-line > :not(pre) {
+  user-select: none;
+}
 .changes-line {
   display: grid;
   grid-template-columns: 5ch 1ch minmax(0, 1fr) auto;
@@ -182,6 +188,7 @@
 }
 .changes-number:is(:hover, :focus-visible) {
   color: var(--accent);
+  outline-offset: 1px;
   text-decoration: underline;
 }
 .changes-line span:first-child {
