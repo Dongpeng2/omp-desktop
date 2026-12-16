@@ -11,7 +11,8 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { expect, onTestFinished, test } from "vitest"
+import { expect, onTestFailed, onTestFinished, test } from "vitest"
+import { failurePhases } from "../../tests/fixtures/failure-phases"
 import { legacyNotifications } from "../../tests/fixtures/legacy-notifications"
 import { openDatabase, transaction } from "./database"
 
@@ -357,20 +358,29 @@ test.each([
   ["종료 중복", "'r', 'completed', NULL", /UNIQUE/],
   ["종료 결과 충돌", "'r', 'error', NULL", /UNIQUE/],
 ] as const)("R07-AC3 v4 알림 %s 시 변환을 취소하고 원본과 백업을 보존한다", (_, row, failure) => {
-  const dir = directory()
-  using old = openDatabase(dir)
-  versionFour(old)
-  old.exec(`${legacyInbox}
+  const time = failurePhases("prepare")
+  onTestFailed(time.report)
+  try {
+    const dir = directory()
+    using old = openDatabase(dir)
+    time.next("old-rows")
+    versionFour(old)
+    old.exec(`${legacyInbox}
     INSERT INTO notifications VALUES('${requestId}', 's', ${row}, 106, NULL);`)
-  const rows = old.prepare("SELECT * FROM notifications ORDER BY id").all()
-  old.close()
+    const rows = old.prepare("SELECT * FROM notifications ORDER BY id").all()
+    old.close()
 
-  expectProtected(dir, failure)
-  const backup = readdirSync(dir).find((name) => name.startsWith("desktop-v4-"))
-  expect(backup).toBeDefined()
-  using saved = new DatabaseSync(join(dir, String(backup), "desktop.sqlite"), { readOnly: true })
-  expect(saved.prepare("PRAGMA user_version").get()?.user_version).toBe(4)
-  expect(saved.prepare("SELECT * FROM notifications ORDER BY id").all()).toEqual(rows)
+    time.next("verify-original")
+    expectProtected(dir, failure)
+    time.next("verify-backup")
+    const backup = readdirSync(dir).find((name) => name.startsWith("desktop-v4-"))
+    expect(backup).toBeDefined()
+    using saved = new DatabaseSync(join(dir, String(backup), "desktop.sqlite"), { readOnly: true })
+    expect(saved.prepare("PRAGMA user_version").get()?.user_version).toBe(4)
+    expect(saved.prepare("SELECT * FROM notifications ORDER BY id").all()).toEqual(rows)
+  } finally {
+    time.finish()
+  }
 })
 
 test("R07-AC3 알림에는 정확한 v4 UUID·종류별 대상·유효한 시각만 저장한다", () => {

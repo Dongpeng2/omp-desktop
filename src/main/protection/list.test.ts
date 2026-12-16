@@ -10,7 +10,8 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest"
+import { afterAll, beforeAll, describe, expect, onTestFailed, onTestFinished, test } from "vitest"
+import { failurePhases } from "../../../tests/fixtures/failure-phases"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
@@ -137,26 +138,60 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     await expect(moved).rejects.toMatchObject({ code: "stale" })
   })
 
-  test("실행당 복구 지점이 중복되거나 복원 ID와 겹치면 불가능한 비교를 제시하지 않는다", async () => {
-    const { ctx, db, start } = setup()
-    const ambiguous = await (await start()).finish(1)
-    const accessible = await (await start()).finish(2)
-    for (const change of [
-      `INSERT INTO checkpoints SELECT '${randomUUID()}',runId,state,createdAt,sourceRef FROM checkpoints WHERE id='${ambiguous}'`,
-      `INSERT INTO restores VALUES('${ambiguous}','${accessible}','completed')`,
-    ]) {
-      db.exec(`SAVEPOINT collision; ${change}`)
-      expect((await recoveryList(ctx)).view.items).toMatchObject([{ id: accessible }])
-      db.exec("ROLLBACK TO collision; RELEASE collision")
-    }
-  })
+  testMutation(
+    "실행당 복구 지점이 중복되거나 복원 ID와 겹치면 불가능한 비교를 제시하지 않는다",
+    undefined,
+    async (signal) => {
+      const time = failurePhases("prepare", signal)
+      onTestFailed(time.report)
+      try {
+        const { ctx, db, start } = setup()
+        time.next("checkpoint")
+        const first = await start()
+        time.next("finish-checkpoint")
+        const ambiguous = await first.finish(1)
+        time.next("checkpoint")
+        const second = await start()
+        time.next("finish-checkpoint")
+        const accessible = await second.finish(2)
+        for (const change of [
+          `INSERT INTO checkpoints SELECT '${randomUUID()}',runId,state,createdAt,sourceRef FROM checkpoints WHERE id='${ambiguous}'`,
+          `INSERT INTO restores VALUES('${ambiguous}','${accessible}','completed')`,
+        ]) {
+          time.next("collision")
+          db.exec(`SAVEPOINT collision; ${change}`)
+          time.next("lookup")
+          expect((await recoveryList(ctx)).view.items).toMatchObject([{ id: accessible }])
+          time.next("rollback")
+          db.exec("ROLLBACK TO collision; RELEASE collision")
+        }
+      } finally {
+        time.finish()
+      }
+    },
+  )
 
-  test("다른 세션의 실행을 옮겨도 원본 소유자가 다르면 목록을 반환하지 않는다", async () => {
-    const { ctx, db, start } = setup()
-    await (await start({ ...ctx, sessionId: "other" })).finish(2)
-    db.exec("UPDATE runs SET sessionId='s'")
-    await expect(recoveryList(ctx)).rejects.toMatchObject({ code: "conflict" })
-  })
+  testMutation(
+    "다른 세션의 실행을 옮겨도 원본 소유자가 다르면 목록을 반환하지 않는다",
+    undefined,
+    async (signal) => {
+      const time = failurePhases("prepare", signal)
+      onTestFailed(time.report)
+      try {
+        const { ctx, db, start } = setup()
+        time.next("checkpoint")
+        const point = await start({ ...ctx, sessionId: "other" })
+        time.next("finish-checkpoint")
+        await point.finish(2)
+        time.next("change-owner")
+        db.exec("UPDATE runs SET sessionId='s'")
+        time.next("lookup")
+        await expect(recoveryList(ctx)).rejects.toMatchObject({ code: "conflict" })
+      } finally {
+        time.finish()
+      }
+    },
+  )
 
   test("폐기·삭제·권한 철회 뒤에는 남은 자료를 노출하지 않고 세션을 복구하면 다시 조회한다", async () => {
     const { ctx, db, start } = setup()
