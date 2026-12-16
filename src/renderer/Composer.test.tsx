@@ -5,8 +5,10 @@ import userEvent from "@testing-library/user-event"
 import { type ComponentProps, useState } from "react"
 import { afterEach, expect, onTestFinished, test, vi } from "vitest"
 import type { ChatState, Options } from "../shared/chat"
+import { defaults } from "../shared/settings"
 import { Composer } from "./Composer"
 import { Palette, type RenderPalette } from "./Palette"
+import { Workspace } from "./Workspace"
 
 afterEach(cleanup)
 
@@ -339,10 +341,60 @@ test.each([
     reasoning: false,
   }))
   render(
-    <Palette ko commands={[]} picker={{ options: { ...options, models }, choose }} onClose={vi.fn()} />,
+    <Palette
+      ko
+      commands={[]}
+      picker={{ options: { ...options, models }, choose }}
+      onClose={vi.fn()}
+    />,
   )
   await userEvent.type(screen.getByRole("searchbox"), query + "{Enter}")
   expect(choose).toHaveBeenCalledExactlyOnceWith({ provider: "vllm", id })
+})
+test("R01-AC5 OMP 확인 중 프로젝트를 대신 열지 않고 확인이 끝나면 첫 대화를 연다", async () => {
+  setupPalette()
+  const inspect = Promise.withResolvers<unknown>()
+  const projectId = crypto.randomUUID()
+  const workspaceId = crypto.randomUUID()
+  const key = { projectId, workspaceId, sessionId: crypto.randomUUID() }
+  const project = { projectId, workspaceId, name: "나래", displayPath: "D:/나래", trusted: true }
+  const task = { ...key, kind: "local", folder: "active", state: "idle", title: "배치" }
+  const cancelled = { ok: false, error: { code: "cancelled" } }
+  const select = vi.fn().mockResolvedValue(cancelled)
+  const open = vi.fn().mockResolvedValue(cancelled)
+  vi.stubGlobal("desktop", {
+    project: {
+      list: async () => ({ ok: true, data: { projects: [project], storageReadOnly: false } }),
+      select,
+    },
+    session: { list: async () => ({ ok: true, data: [task] }), onDisconnect: vi.fn(), open },
+    runtime: { inspect: () => inspect.promise },
+    app: { onQuitBlocked: vi.fn() },
+    chat: { onFlush: vi.fn(), onUpdate: vi.fn() },
+    notifications: {
+      list: async () => ({ ok: true, data: { items: [], unread: 0 } }),
+      onOpen: vi.fn(),
+      onChanged: () => vi.fn(),
+    },
+    desktopUpdate: { state: async () => cancelled, onChanged: vi.fn() },
+  })
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
+  render(
+    <Workspace ko settings={defaults} readOnly={false} onChange={vi.fn()} onTransfer={vi.fn()} />,
+  )
+  const user = userEvent.setup()
+  await screen.findByText("배치")
+  await user.click(screen.getByRole("button", { name: "검색" }))
+  await user.type(screen.getByRole("searchbox", { name: "명령 검색" }), "나래{Enter}")
+  expect(select).not.toHaveBeenCalled()
+  expect(screen.getByText("세션 확인 중…")).not.toBeNull()
+  inspect.resolve({ ok: true, data: { state: "ready", candidates: [] } })
+  await screen.findByRole("button", { name: /배치 · 나래/ })
+  await user.keyboard("{Enter}")
+  expect(open).toHaveBeenCalledExactlyOnceWith(key)
+  expect(select).not.toHaveBeenCalled()
 })
 test("R01-AC5 같은 이름의 모델은 제공자로 구별하고 실행·연결 변경 뒤에는 다른 명령을 고르지 않는다", async () => {
   setupPalette()
