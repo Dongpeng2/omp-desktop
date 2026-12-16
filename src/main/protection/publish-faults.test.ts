@@ -61,8 +61,13 @@ function New-Private([string]$path,[string]$policy) {
   [void][IO.Directory]::CreateDirectory($path,$acl)
 }
 function Assert-Access($acl,$expected) {
-  $actual=$acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
-  if($actual -cne $expected){ throw "ACL mismatch: $kind" }
+  $section=[Security.AccessControl.AccessControlSections]::Access
+  $actual=$acl.GetSecurityDescriptorSddlForm($section)
+  $policy=[Security.AccessControl.RawSecurityDescriptor]::new($expected)
+  if($actual -cne $policy.GetSddlForm($section)) {
+    $flags=[Security.AccessControl.RawSecurityDescriptor]::new($actual).ControlFlags
+    throw "ACL mismatch: $kind ($flags)"
+  }
 }
 $private='D:P(A;OICI;FA;;;'+$sid+')'
 foreach($kind in $env:CASES.Split(',')) {
