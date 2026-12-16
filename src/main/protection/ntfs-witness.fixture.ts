@@ -3,7 +3,7 @@ import { join, resolve } from "node:path"
 
 export function compileWitness(
   base: string,
-  source: "ObjectFilePolicy" | "PublicationInheritance",
+  source: "ModelRoleFilePolicy" | "ObjectFilePolicy" | "PublicationInheritance",
 ) {
   const SystemRoot = process.env.SystemRoot as string
   const compiler = join(SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
