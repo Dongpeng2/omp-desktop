@@ -1321,6 +1321,21 @@ export class Sessions {
       const { projectId, workspaceId } = w
       this.trees.require(projectId, workspaceId)
       await link.source.verify(link.original)
+      if (link.rpc.disconnected) throw new DesktopError("disconnected")
+      // 복구가 끝나기 전에는 이전 선택과 보관 상태를 바꾸지 않는다.
+      const makeControl = (sessionId: string) =>
+        this.makeChat({ projectId, workspaceId, sessionId, generation: randomUUID() }, link)
+      let control = existing?.control
+      if (s && !control) {
+        control = makeControl(s.sessionId)
+        await control.reopen(
+          this.requests
+            .interrupted()
+            .filter((x) => x.sessionId === s.sessionId)
+            .map((x) => x.runId),
+        )
+        if (link.rpc.disconnected) throw new DesktopError("disconnected")
+      }
       const { title, model, thinking } = link.original
       const session = restore
         ? this.index.edit(restore, title)
@@ -1329,20 +1344,8 @@ export class Sessions {
           : this.index.add(projectId, workspaceId, link.original)
       if (!session) throw new DesktopError("stale")
       this.recovery.clear()
-      const key = existing?.control.key ?? {
-        projectId,
-        workspaceId,
-        sessionId: session.sessionId,
-        generation: randomUUID(),
-      }
-      const control = existing?.control ?? this.makeChat(key, link)
-      if (!existing)
-        await control.reopen(
-          this.requests
-            .interrupted()
-            .filter((x) => x.sessionId === session.sessionId)
-            .map((x) => x.runId),
-        )
+      control ??= makeControl(session.sessionId)
+      const key = control.key
       if (activation) {
         if (existing || activation.prior !== this.requests.tools(key))
           throw new DesktopError("stale")

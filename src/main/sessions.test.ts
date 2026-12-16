@@ -148,6 +148,7 @@ async function connected(models = [model]) {
             const path = String(input?.sessionPath)
             sessionId = basename(path, ".jsonl")
             const [slot, , message] = readFileSync(path, "utf8").split("\n")
+            if (!slot) throw new Error("missing title slot")
             sessionName = JSON.parse(slot).title
             messages = message ? [JSON.parse(message).message] : []
             return { cancelled: false }
