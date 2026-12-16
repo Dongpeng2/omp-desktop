@@ -141,7 +141,10 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("터미�
     const workerPair = `${worker.child.pid} ${workerTime}`
     const helperPair = `${job.child.pid} ${helperTime}`
     expect(await observe(key)).toBe("HELD")
-    expect(await observe(missing, `${workerPair} ${helperPair}`, "SETTLE", "2")).toBe("HELD")
+    expect(await observe(missing, `${workerPair} ${helperPair}`, "SETTLE", "215")).toBe("HELD")
+    expect(await observe(missing, `${worker.child.pid} 1 ${helperPair}`, "SETTLE", "225")).toBe(
+      "HELD",
+    )
     expect(await observe(key, `${worker.child.pid} 1 ${job.child.pid} 1`, "SETTLE", "6")).toBe(
       "HELD",
     )
