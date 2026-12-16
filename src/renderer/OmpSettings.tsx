@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import {
   type RecordedSettings,
@@ -95,9 +95,14 @@ function SelectedMenu({ ko, candidateId, target }: Selected) {
   )
 }
 
+const increment = (n: number) => n + 1
+
 function Menu({ ko, version, candidateId, target }: Selected & { version: SettingVersion }) {
   const [query, setQuery] = useState("")
   const [tab, setTab] = useState("all")
+  // Remount only the previous reader so late results are discarded without moving focus.
+  const [itemKey, clearItem] = useReducer(increment, 0)
+  const [tableKey, clearTable] = useReducer(increment, 0)
   const label = ko ? "OMP 설정 검색" : "Search OMP settings"
   const regular: SettingDefinition[] = []
   const conditional: SettingDefinition[] = []
@@ -111,6 +116,7 @@ function Menu({ ko, version, candidateId, target }: Selected & { version: Settin
     candidateId,
     target,
     version,
+    clearTable,
     context: JSON.stringify([
       candidateId,
       version,
@@ -118,6 +124,7 @@ function Menu({ ko, version, candidateId, target }: Selected & { version: Settin
       target.workspaceId,
       tab,
       query,
+      itemKey,
     ]),
   }
   const renderRow = (row: SettingDefinition) => (
@@ -133,7 +140,8 @@ function Menu({ ko, version, candidateId, target }: Selected & { version: Settin
       </p>
       {target && (
         <SavedSettings
-          key={`${target.projectId}:${target.workspaceId}`}
+          key={`${target.projectId}:${target.workspaceId}:${tableKey}`}
+          clearItem={clearItem}
           ko={ko}
           candidateId={candidateId}
           target={target}
@@ -288,6 +296,7 @@ type Inspection = {
   target: NonNullable<Props["target"]>
   version: SettingVersion
   context: string
+  clearTable: () => void
 }
 
 function SingleRecord({
@@ -309,6 +318,7 @@ function SingleRecord({
   const { candidateId, target, version } = inspect
   const { id } = row
   async function check() {
+    inspect.clearTable()
     setRecord("pending")
     try {
       const result = await window.desktop.runtime.settingRecord({ candidateId, ...target, id })
@@ -387,10 +397,16 @@ function SingleRecord({
   )
 }
 
-function SavedSettings({ ko, candidateId, target }: Required<Props>) {
+function SavedSettings({
+  ko,
+  candidateId,
+  target,
+  clearItem,
+}: Required<Props> & { clearItem: () => void }) {
   const button = useRef<HTMLButtonElement>(null)
   const [records, setRecords] = useState<RecordedSettings | "pending" | "failed">()
   async function check() {
+    clearItem()
     setRecords("pending")
     try {
       const response = await window.desktop.runtime.recordedSettings({ candidateId, ...target })
