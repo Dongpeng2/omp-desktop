@@ -34,6 +34,10 @@ export function categoryNames(ko: boolean) {
 }
 export type SettingsPage = keyof ReturnType<typeof categoryNames>
 
+function revealCategory(button: HTMLButtonElement | null) {
+  button?.scrollIntoView?.({ block: "nearest" })
+}
+
 export function SettingsDialog({
   ko,
   page,
@@ -121,6 +125,7 @@ export function SettingsDialog({
             <button
               key={id}
               type="button"
+              ref={page === id && !query ? revealCategory : undefined}
               aria-current={page === id ? "page" : undefined}
               data-group-start={!query && (id === "runtime" || id === "updates")}
               onClick={() => {
