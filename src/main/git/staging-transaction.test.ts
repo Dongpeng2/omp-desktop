@@ -959,7 +959,7 @@ function recover(hasObject: boolean, index: string) {
 }
 
 async function launchOwner(timeout = 5000) {
-  const { parent, closed, lines, finish } = await startWriter(
+  const { parent, closed, lines, finish, go } = await startWriter(
     base,
     owner,
     join(base, "probe", "mutation.exe"),
@@ -976,7 +976,6 @@ async function launchOwner(timeout = 5000) {
       )?.[0] ?? "응답"
     return line.value
   }
-  const go = () => parent.stdin.write("GO\n")
   return { parent, closed, readLine, go, finish }
 }
 
@@ -1662,8 +1661,11 @@ async function exerciseFresh(sample: Sample | Guarded, stop: string) {
     expect(await readLine()).toBe("DONE")
     expect(await readLine()).toBe("VERIFIED")
     expect(snapshot(target)).toStrictEqual(old)
+    const freshenStart = performance.now()
     go()
-    expect(await readLine()).toBe("PREPARED")
+    const prepared = await readLine()
+    const freshenMs = performance.now() - freshenStart
+    expect(prepared).toBe("PREPARED")
     expect(snapshot(index)).toStrictEqual(before)
     expect(reopen(db).saved).toBeUndefined()
     go()
@@ -1718,7 +1720,7 @@ async function exerciseFresh(sample: Sample | Guarded, stop: string) {
       expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined()
       return
     }
-    go()
+    go(freshenMs)
     const ready = await readLine()
     if (!ready?.startsWith("READY ")) throw new Error("잠금 준비 실패: " + ready)
     const id = ready.slice(6)
