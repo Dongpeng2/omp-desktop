@@ -3,12 +3,12 @@ import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect, create } from "./actions"
-import { expect, toolTest as test } from "./chat-fixture"
+import { expect, test } from "./chat-fixture"
 
 test("R05-AC3·4 실제 OMP 질문은 시작 전에도 보이고 답·다음 문맥은 사용자가 결정한다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   test.setTimeout(120000)
@@ -69,7 +69,7 @@ test("R05-AC3·4 실제 OMP 질문은 시작 전에도 보이고 답·다음 문
 test("R05-AC3·4 요청을 숨기고 세션을 바꿔도 다른 세션의 승인이나 이미 만료된 질문에 답하지 않는다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   test.setTimeout(180000)
@@ -154,7 +154,7 @@ test("R05-AC3·4 요청을 숨기고 세션을 바꿔도 다른 세션의 승인
 test("R05-AC2·4 / R14 종료를 취소하면 파일 승인이 유지되고 실제 중단 뒤에는 되살아나지 않는다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   test.setTimeout(150000)
@@ -211,7 +211,7 @@ test("R05-AC2·4 / R14 종료를 취소하면 파일 승인이 유지되고 실�
 test("R05-AC3·4·6 한 응답의 질문과 할 일 권한을 따로 확인하고 재개된 목록을 다시 센다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   const app = await launch("ko", ompEnv)
@@ -292,7 +292,7 @@ test("R05-AC3·4·6 한 응답의 질문과 할 일 권한을 따로 확인하�
 
 test("R05-AC2·5 계획 승인 본문만 전달하고 OMP 일회 허용과 파일 변경 전문 확인을 나눠 적용한다", async ({
   launch,
-  toolRoot: workspace,
+  project: workspace,
   ompEnv,
   chat,
 }, info) => {
@@ -388,7 +388,7 @@ test("R05-AC2·5 계획 승인 본문만 전달하고 OMP 일회 허용과 파�
 test("R05-AC1·2·4 기억한 읽기는 같은 파일에서만 재사용하고 해제 즉시 다시 묻는다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   test.setTimeout(150000)
@@ -468,7 +468,7 @@ test("R05-AC1·2·4 기억한 읽기는 같은 파일에서만 재사용하고 �
 test("R08-AC3 · R05-AC2 구현 도구가 닫힌 편집본을 덮지 않고 폐기 뒤 새 승인만 적용한다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   test.setTimeout(145000)
@@ -546,7 +546,7 @@ for (const mode of ["write", "yolo"] as const) {
   test(`R05-AC2 · ${mode} 보호된 쓰기에서도 거부된 두 번째 변경을 적용하지 않는다`, async ({
     launch,
     ompEnv,
-    toolRoot: workspace,
+    project: workspace,
     chat,
   }, info) => {
     test.setTimeout(120000)
@@ -617,7 +617,7 @@ for (const mode of ["write", "yolo"] as const) {
 test("R05-AC6 오른쪽 TODO는 승인한 현재 세션의 모든 단계를 접고 갱신한다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   test.setTimeout(120000)

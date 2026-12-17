@@ -1,12 +1,12 @@
 import { readdir } from "node:fs/promises"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect, create } from "./actions"
-import { expect, toolTest as test } from "./chat-fixture"
+import { expect, test } from "./chat-fixture"
 
 test("R05-AC5 수정 요청 뒤 새 계획만 검토하고 구현 확인을 취소한 뒤 거절한다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   const app = await launch("ko", ompEnv)

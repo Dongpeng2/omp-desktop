@@ -4,7 +4,7 @@ import type { ElectronApplication } from "playwright"
 
 import { answer, prompt } from "../e2e/consent"
 import { button, connect, create } from "./actions"
-import { expect, toolTest as test } from "./chat-fixture"
+import { expect, test } from "./chat-fixture"
 
 function observeTray(app: ElectronApplication) {
   // 실제 Tray가 받은 문구와 메뉴 명령만 관측한다. 시험 PC의 Windows 알림은 사용하지 않는다.
@@ -44,7 +44,7 @@ function observeTray(app: ElectronApplication) {
 
 test("R07-AC4·R14-AC1 숨긴 창에서 알림함을 열면 동명 세션 중 원래 질문과 다른 초안을 구별한다", async ({
   launch,
-  toolRoot: workspace,
+  project: workspace,
   ompEnv,
   chat,
 }, info) => {
@@ -144,7 +144,7 @@ test("R07-AC4·R14-AC1 숨긴 창에서 알림함을 열면 동명 세션 중 �
 
 test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에 각각 돌아간다", async ({
   launch,
-  toolRoot: workspace,
+  project: workspace,
   ompEnv,
   chat,
 }, info) => {
@@ -338,7 +338,7 @@ test("R07-AC3·4 다른 세션의 초안을 지키고 질문과 이전 결과에
 
 test("R07-AC3·4 승인 이동은 실행하지 않고 원본 오류와 보관·삭제 상태를 구별한다", async ({
   launch,
-  toolRoot: workspace,
+  project: workspace,
   ompEnv,
   chat,
 }, info) => {
