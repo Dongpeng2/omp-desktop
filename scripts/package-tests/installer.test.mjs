@@ -18,8 +18,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { installer } from "../installer.mjs"
+import { compile, compiler } from "./native.mjs"
 
-const csc = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe"
 const makensis = process.env.MAKENSIS
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 3072 })
 const version = "1.0.0-beta.1"
@@ -47,10 +47,7 @@ async function fixture(t) {
   await mkdir(output)
   const file = join(root, `OMP-Desktop-${version}-Installed-x64.exe`)
   await writeFile(join(root, "Sample.cs"), "class Sample { static int Main() { return 0; } }")
-  execFileSync(csc, ["/nologo", "/platform:x64", `/out:${file}`, "Sample.cs"], {
-    cwd: root,
-    timeout: 5000,
-  })
+  compile(root, compiler, ["/nologo", "/platform:x64", `/out:${file}`, "Sample.cs"])
   const pe = await readFile(file)
   async function seal(target) {
     const metadata = Buffer.from(
@@ -134,20 +131,16 @@ class Probe {
   }
 }`
   await writeFile(join(root, "Probe.cs"), harness)
-  execFileSync(
-    csc,
-    [
-      "/nologo",
-      "/platform:x64",
-      "/warnaserror+",
-      "/debug",
-      `/out:${runner}`,
-      join(root, "Probe.cs"),
-      join("native", "installer", "Files.cs"),
-      join("native", "installer", "Shortcut.cs"),
-    ],
-    { timeout: 5000, stdio: "inherit" },
-  )
+  compile(process.cwd(), compiler, [
+    "/nologo",
+    "/platform:x64",
+    "/warnaserror+",
+    "/debug",
+    `/out:${runner}`,
+    join(root, "Probe.cs"),
+    join("native", "installer", "Files.cs"),
+    join("native", "installer", "Shortcut.cs"),
+  ])
   const probe = (path, ...args) =>
     execFileSync(runner, [path, ...args], { timeout: 5000, encoding: "utf8" }).trim()
   const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
