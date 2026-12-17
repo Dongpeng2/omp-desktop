@@ -40,23 +40,41 @@ export function desktopOptions(home: string, lang: string, env: NodeJS.ProcessEn
   }
 }
 
+type DesktopFolders = { home: string; project?: string; inUse: boolean }
+
 export const test = base.extend<{
+  folders: DesktopFolders
   home: string
+  project: string
   launch: (
     lang?: string,
     env?: Record<string, string>,
     scale?: number,
   ) => Promise<ElectronApplication>
 }>({
-  home: async ({ browserName }, use) => {
+  folders: async ({ browserName }, use) => {
     const home = await mkdtemp(join(await realpath(tmpdir()), `omp-desktop-${browserName}-`))
+    const folders: DesktopFolders = { home, inUse: false }
     try {
-      await use(home)
+      await use(folders)
     } finally {
-      await rm(home, { recursive: true, force: true, maxRetries: 5 })
+      // Playwright는 실행기 정리가 실패해도 다음 fixture를 정리한다.
+      if (!folders.inUse) {
+        try {
+          if (folders.project)
+            await rm(folders.project, { recursive: true, force: true, maxRetries: 5 })
+        } finally {
+          await rm(home, { recursive: true, force: true, maxRetries: 5 })
+        }
+      }
     }
   },
-  launch: async ({ home }, use, info) => {
+  home: async ({ folders }, use) => use(folders.home),
+  project: async ({ folders }, use) => {
+    folders.project = await mkdtemp(join(folders.home, "..", "편집 작업-"))
+    await use(folders.project)
+  },
+  launch: async ({ home, folders }, use, info) => {
     let app: ElectronApplication | undefined
     // 실패한 흐름은 자식 프로세스나 응답하지 않은 확인창을 남길 수 있다.
     async function closeFailed(current: ElectronApplication) {
@@ -77,6 +95,7 @@ export const test = base.extend<{
     }
     try {
       await mkdir(join(home, "profile", ".omp", "agent"), { recursive: true })
+      folders.inUse = true
       await use(async (lang = "ko", env = {}, scale) => {
         await app?.close()
         const current = await electron.launch(desktopOptions(home, lang, env, scale))
@@ -93,6 +112,7 @@ export const test = base.extend<{
     } finally {
       if (app && info.status !== info.expectedStatus) await closeFailed(app)
       else await app?.close()
+      folders.inUse = false
     }
   },
 })
