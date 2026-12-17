@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
 import { consentDelay } from "../../src/shared/consent"
-import { answer, field, prompt } from "./consent"
+import { answer, field, leaveDocument, prompt } from "./consent"
 import { expect, test } from "./desktop"
 
 async function picker(app: ElectronApplication, path: string) {
@@ -148,20 +148,11 @@ test("R02-AC5 확인창 안에서 포커스가 돌아오면 취소를 기본으�
   const session = await panel.context().newCDPSession(panel)
   await session.send("Emulation.setFocusEmulationEnabled", { enabled: false })
   const win = await app.browserWindow(panel)
-  const other = await app.evaluateHandle(async ({ WebContentsView }, owner) => {
-    const view = new WebContentsView({
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
-    })
-    owner.contentView.addChildView(view)
-    view.setBounds({ x: 0, y: 0, width: 1, height: 1 })
-    await view.webContents.loadURL("about:blank")
-    return view
-  }, win)
   try {
     await expect(approve).toBeEnabled()
     await approve.hover()
     await panel.mouse.down()
-    await other.evaluate((view) => view.webContents.focus())
+    await leaveDocument(app, panel)
     await expect.poll(() => panel.evaluate(() => document.hasFocus())).toBe(false)
     expect(await win.evaluate((w) => w.isFocused() && !w.webContents.isFocused())).toBe(true)
     await expect(approve).toBeDisabled()
@@ -173,11 +164,6 @@ test("R02-AC5 확인창 안에서 포커스가 돌아오면 취소를 기본으�
     await panel.mouse.up()
     await expect(approve).toBeEnabled()
   } finally {
-    await win.evaluate((w, view) => {
-      w.contentView.removeChildView(view)
-      view.webContents.close()
-    }, other)
-    await other.dispose()
     await win.dispose()
     await session.detach()
   }

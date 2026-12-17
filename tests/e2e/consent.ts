@@ -24,6 +24,27 @@ export async function prompt(app: ElectronApplication, title?: string | RegExp) 
   return panel
 }
 
+// 별도 창을 띄우지 않고, 현재 확인창의 문서만 실제로 초점을 잃게 한다.
+export async function leaveDocument(app: ElectronApplication, panel: Page) {
+  const win = await app.browserWindow(panel)
+  try {
+    await app.evaluate(async ({ WebContentsView }, owner) => {
+      const view = new WebContentsView({
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+      })
+      owner.contentView.addChildView(view)
+      owner.once("closed", () => {
+        if (!view.webContents.isDestroyed()) view.webContents.close()
+      })
+      view.setBounds({ x: 0, y: 0, width: 1, height: 1 })
+      await view.webContents.loadURL("about:blank")
+      view.webContents.focus()
+    }, win)
+  } finally {
+    await win.dispose()
+  }
+}
+
 export function field(panel: Page, label: string) {
   return panel
     .locator("dl > div")
