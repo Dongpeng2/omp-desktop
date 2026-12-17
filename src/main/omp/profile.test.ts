@@ -17,7 +17,7 @@ import { expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
 import { readRecordedRoles } from "./model-roles"
 import { readProfile } from "./profile"
-import { readRecordedSettings } from "./settings-boolean"
+import { readRecordedSettings, readSettingRecord } from "./settings-boolean"
 
 function isolated() {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-profile-"))
@@ -33,6 +33,54 @@ const catalog = [
   { provider: "other", id: "alpha", name: "비공개 표시명", reasoning: false },
 ]
 
+test("R11-AC7 한 항목의 독립된 두 파일 기록에서 인용과 모호한 평문을 구별한다", () => {
+  const { agent, cwd, env } = isolated()
+  const project = join(cwd, ".omp")
+  mkdirSync(agent, { recursive: true })
+  mkdirSync(project)
+  const global = "tui:\n  autoGraph: 'off'\n  vimMode: true\napiKey: private-neighbor\n"
+  const local = "tui:\n  autoGraph: off\n  vimMode: false\n"
+  writeFileSync(join(agent, "config.yml"), global)
+  writeFileSync(join(project, "config.yml"), local)
+  const { fingerprint } = readProfile(cwd, env)
+  expect(readSettingRecord(cwd, fingerprint, "19.6.0", "tui.autoGraph", env)).toStrictEqual({
+    id: "tui.autoGraph",
+    global: 3,
+    project: "unknown",
+  })
+  expect(readSettingRecord(cwd, fingerprint, "19.6.0", "tui.vimMode", env)).toStrictEqual({
+    id: "tui.vimMode",
+    global: true,
+    project: false,
+  })
+  expect(readFileSync(join(agent, "config.yml"), "utf8")).toBe(global)
+  expect(readFileSync(join(project, "config.yml"), "utf8")).toBe(local)
+})
+test.each([
+  ["off", "unknown"],
+  ["Off", "unknown"],
+  ["no", "unknown"],
+  ["'off'", 3],
+  ['"always"', 2],
+  ["[off]", "unknown"],
+  ["|-\n    smart", "unknown"],
+  ['"o\\x66f"', "unknown"],
+  ["null", "unknown"],
+] as const)("R11-AC7 한 항목의 고정 선택지와 모호한 표기를 구분한다 (%#)", (text, expected) => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  const file = join(agent, "config.yml")
+  writeFileSync(file, `tui:\n  autoGraph: ${text}\n`)
+  const { fingerprint } = readProfile(cwd, env)
+  const read = () => readSettingRecord(cwd, fingerprint, "19.6.1", "tui.autoGraph", env)
+  expect(read()).toStrictEqual({ id: "tui.autoGraph", global: expected, project: "absent" })
+  writeFileSync(file, "tui.autoGraph: auto\n")
+  expect(read).toThrow("conflict")
+  expect(
+    readSettingRecord(cwd, readProfile(cwd, env).fingerprint, "19.6.1", "tui.autoGraph", env)
+      .global,
+  ).toBe("unknown")
+})
 test.each(["global", "project"])("R11-AC7 %s 파일 부재·미지정·네 항목 기록을 구별한다", (scope) => {
   const { agent, cwd, env, home } = isolated()
   const dir = scope === "global" ? agent : join(cwd, ".omp")

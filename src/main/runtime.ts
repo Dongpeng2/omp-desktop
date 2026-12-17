@@ -14,7 +14,13 @@ import {
 import { catalogApi } from "../shared/catalog"
 import type { ModelChoice } from "../shared/chat"
 import type { ApprovalMode, Project } from "../shared/runtime"
-import { type Offer, type RuntimeStatus, runtimeApi } from "../shared/runtime-api"
+import {
+  type Offer,
+  type RuntimeStatus,
+  runtimeApi,
+  type SettingVersion,
+} from "../shared/runtime-api"
+import { recordDefinition } from "../shared/setting-record"
 import { choose, confirm } from "./dialogs"
 import { type bindWindow, DesktopError } from "./ipc"
 import { readCatalog, readModels } from "./omp/catalog"
@@ -196,6 +202,10 @@ export class Runtime {
     return Array.from(this.connections, (rpc) => rpc.pid)
   }
 
+  get reportProcesses(): Iterable<{ readonly pid: number }> {
+    return this.connections.values()
+  }
+
   get status(): RuntimeStatus {
     const selected = this.selected
     return {
@@ -247,15 +257,26 @@ export class Runtime {
     handle(runtimeApi.settingsSource, ({ candidateId }) =>
       this.exclusive(async () => ({ version: this.settingsVersion(candidateId) })),
     )
-    handle(runtimeApi.recordedSettings, ({ candidateId, projectId, workspaceId }) =>
+    const withSettings = <T>(
+      candidateId: string,
+      read: (owner: Sessions, version: SettingVersion) => T,
+    ) =>
       this.exclusive(async () => {
-        this.settingsVersion(candidateId)
+        const version = this.settingsVersion(candidateId)
         const selected = this.selected
         if (!sessions) throw new DesktopError("disconnected")
-        const result = sessions.recordedSettings({ projectId, workspaceId })
-        if (this.selected !== selected) throw new DesktopError("stale")
-        this.settingsVersion(candidateId)
+        const result = read(sessions, version)
+        if (this.selected !== selected || this.settingsVersion(candidateId) !== version)
+          throw new DesktopError("stale")
         return result
+      })
+    handle(runtimeApi.recordedSettings, ({ candidateId, projectId, workspaceId }) =>
+      withSettings(candidateId, (owner) => owner.recordedSettings({ projectId, workspaceId })),
+    )
+    handle(runtimeApi.settingRecord, ({ candidateId, projectId, workspaceId, id }) =>
+      withSettings(candidateId, (owner, version) => {
+        if (!recordDefinition(id, version)) throw new DesktopError("unsupported")
+        return owner.settingRecord({ projectId, workspaceId }, version, id)
       }),
     )
     handle(agentDefinitionsApi, () => this.definitions.list())

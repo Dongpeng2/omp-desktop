@@ -18,24 +18,22 @@ import { openDatabase } from "../database"
 import { gitCommand } from "../git/command"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
-import { objectHelper } from "./object-helper.fixture"
+import { type Defer, objectHelper, testPreparedRecovery } from "./object-helper.fixture"
 import { Objects } from "./objects"
 import { type Context, readRef, saveRef } from "./records"
 import { checkpoint, finishCheckpoint, loadCheckpoint } from "./snapshot"
 import { fileRef, indexRef } from "./types"
 
-function setup() {
+function setup(defer: Defer = onTestFinished) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-snapshot-")))
+  defer(() => rmSync(base, { recursive: true, force: true }))
   const cwd = join(base, "작업")
   const data = join(base, "data")
   mkdirSync(cwd)
   mkdirSync(data)
   const root = inspectRoot(cwd)
   const db = openDatabase(data)
-  onTestFinished(() => {
-    db.close()
-    rmSync(base, { recursive: true, force: true })
-  })
+  defer(() => db.close())
   db.prepare(`INSERT INTO projects(id,rootKey,displayPath,name,trustedIdentity,sortOrder)
     VALUES('p',?,?,'fixture',?,0)`).run(root.rootKey, cwd, root.identity)
   db.prepare(`INSERT INTO workspaces(id,projectId,kind,rootKey,displayPath,identity)
@@ -201,42 +199,65 @@ test("R10-AC1 실행 중 색인에서 gitlink를 제거해도 최초 제외 경�
   await expect(ctx.objects.get(hash("sha256", "not part of workspace"))).rejects.toThrow("io")
 })
 
-test("R10-AC1 해시가 유효해도 잘못된 소유·상위 경로·별칭·제외 경계의 원본을 신뢰하지 않는다", async () => {
-  const { ctx, db, cwd } = setup()
-  mkdirSync(join(cwd, "dir"))
-  writeFileSync(join(cwd, "dir", "file"), "stored")
-  mkdirSync(join(cwd, "nested"))
-  mkdirSync(join(cwd, "nested", ".git"))
-  const { id, manifest } = await checkpoint(ctx, "r")
-  const { files, excluded } = manifest.tree
-  const item = files[0]
-  if (!item || !excluded[0]) throw new Error("missing fixture")
-  for (const patch of [
-    { sessionId: "other" },
-    { runId: "other" },
-    { rootIdentity: "1:1" },
-    { tree: { ...manifest.tree, files: [{ ...item, relativePath: "../file" }] } },
-    {
-      tree: {
-        ...manifest.tree,
-        files: [{ ...item, relativePath: "/file", parentIdentity: ctx.root.identity }],
-      },
-    },
-    { tree: { ...manifest.tree, files: [{ ...item, parentIdentity: ctx.root.identity }] } },
-    { tree: { ...manifest.tree, files: [item, { ...item, relativePath: "dir/File" }] } },
-    {
-      tree: {
-        ...manifest.tree,
-        files: [{ ...item, relativePath: "nested/file", parentIdentity: excluded[0].identity }],
-      },
-    },
-    { tree: { ...manifest.tree, excluded: [{ ...excluded[0], reason: "reserved" }] } },
-  ]) {
-    const ref = await saveRef(ctx, { ...manifest, ...patch })
+test.each([
+  "다른 세션",
+  "다른 실행",
+  "다른 루트 정체",
+  "상위 경로",
+  "절대 경로",
+  "잘못된 부모 정체",
+  "대소문자 별칭",
+  "중첩 저장소 진입",
+  "제외 사유를 reserved로 변경",
+] as const)(
+  "R10-AC1 해시가 유효해도 잘못된 소유·상위 경로·별칭·제외 경계의 원본을 신뢰하지 않는다: %s",
+  async (cause) => {
+    const { ctx, db, cwd } = setup()
+    mkdirSync(join(cwd, "dir"))
+    writeFileSync(join(cwd, "dir", "file"), "stored")
+    mkdirSync(join(cwd, "nested"))
+    mkdirSync(join(cwd, "nested", ".git"))
+    const { id, manifest } = await checkpoint(ctx, "r")
+    const { files, excluded } = manifest.tree
+    const item = files[0]
+    if (!item || !excluded[0]) throw new Error("missing fixture")
+    switch (cause) {
+      case "다른 세션":
+        manifest.sessionId = "other"
+        break
+      case "다른 실행":
+        manifest.runId = "other"
+        break
+      case "다른 루트 정체":
+        manifest.rootIdentity = "1:1"
+        break
+      case "상위 경로":
+        item.relativePath = "../file"
+        break
+      case "절대 경로":
+        item.relativePath = "/file"
+        item.parentIdentity = ctx.root.identity
+        break
+      case "잘못된 부모 정체":
+        item.parentIdentity = ctx.root.identity
+        break
+      case "대소문자 별칭":
+        files.push({ ...item, relativePath: "dir/File" })
+        break
+      case "중첩 저장소 진입":
+        if (excluded[0].identity === null) throw new Error("missing nested identity")
+        item.relativePath = "nested/file"
+        item.parentIdentity = excluded[0].identity
+        break
+      case "제외 사유를 reserved로 변경":
+        excluded[0].reason = "reserved"
+        break
+    }
+    const ref = await saveRef(ctx, manifest)
     db.prepare("UPDATE checkpoints SET sourceRef=? WHERE id=?").run(ref, id)
     await expect(loadCheckpoint(ctx, id)).rejects.toBeInstanceOf(DesktopError)
-  }
-})
+  },
+)
 
 test("R10-AC1 같은 작업 위치의 다른 세션에 미해결 기록이 있으면 새 실행을 거절한다", async () => {
   const { ctx, db } = setup()
@@ -329,67 +350,78 @@ test("R10-AC2 작업 파일이 같아도 인덱스만 바뀐 경로의 최초·�
   expect(readFileSync(file, "utf8")).toBe("current")
 })
 
-test("R10-AC1 완료 영수증의 연속성으로만 AI에 귀속하고 중간·최종 외부 편집을 분리한다", async () => {
-  const { ctx, cwd, db } = setup()
-  const files = ["owned", "between", "later"]
-  for (const name of files) writeFileSync(join(cwd, name), "base")
-  const { id: checkpointId, manifest } = await checkpoint(ctx, "r")
-  const index = await saveRef(ctx, manifest.index)
-  async function write(name: string, body: string) {
-    const id = randomUUID()
-    const actor = {
-      kind: "ai-write",
-      checkpointId,
-      runId: "r",
-      toolCallId: randomUUID(),
-      callId: randomUUID(),
-      argsHash: hash("sha256", body),
+testPreparedRecovery(
+  "R10-AC1 완료 영수증의 연속성으로만 AI에 귀속하고 중간·최종 외부 편집을 분리한다",
+  async (defer, time) => {
+    const { ctx, cwd, db } = setup(defer)
+    const files = ["owned", "between", "later"]
+    for (const name of files) writeFileSync(join(cwd, name), "base")
+    time.next("checkpoint")
+    const { id: checkpointId, manifest } = await checkpoint(ctx, "r")
+    time.next("build")
+    const index = await saveRef(ctx, manifest.index)
+    async function write(name: string, body: string) {
+      const id = randomUUID()
+      const actor = {
+        kind: "ai-write",
+        checkpointId,
+        runId: "r",
+        toolCallId: randomUUID(),
+        callId: randomUUID(),
+        argsHash: hash("sha256", body),
+      }
+      const pre = fileRef.parse(await ctx.objects.capture(ctx.root, name))
+      const path = join(cwd, name)
+      const stage = `.omp-desktop-${id}.stage`
+      const held = `.omp-desktop-${id}.held`
+      writeFileSync(join(cwd, stage), body)
+      renameSync(path, join(cwd, held))
+      renameSync(join(cwd, stage), path)
+      rmSync(join(cwd, held))
+      const observed = fileRef.parse(await ctx.objects.capture(ctx.root, name))
+      if (!observed.exists) throw new Error("missing write")
+      const expected = { exists: true, sha256: hash("sha256", body), size: Buffer.byteLength(body) }
+      db.prepare(`INSERT INTO mutations(id,sessionId,workspaceId,kind,checkpointId,runId,generation,toolCallId,
+        ordinal,relativePath,rootIdentity,parentIdentity,indexRef,preRef,expectedRef,observedRef,intent,stagedName,
+        detachedName,stagedIdentity,state,createdAt) VALUES(?,'s','w','ai-write',?,'r','initial',?,0,?,?,?,?,?,?,?,?,?,?,?,'completed',?)`).run(
+        id,
+        checkpointId,
+        actor.toolCallId,
+        name,
+        ctx.root.identity,
+        ctx.root.identity,
+        index,
+        await saveRef(ctx, pre),
+        await saveRef(ctx, expected),
+        await saveRef(ctx, observed),
+        JSON.stringify(actor),
+        stage,
+        held,
+        observed.identity,
+        Date.now(),
+      )
     }
-    const pre = fileRef.parse(await ctx.objects.capture(ctx.root, name))
-    const path = join(cwd, name)
-    const stage = `.omp-desktop-${id}.stage`
-    const held = `.omp-desktop-${id}.held`
-    writeFileSync(join(cwd, stage), body)
-    renameSync(path, join(cwd, held))
-    renameSync(join(cwd, stage), path)
-    rmSync(join(cwd, held))
-    const observed = fileRef.parse(await ctx.objects.capture(ctx.root, name))
-    if (!observed.exists) throw new Error("missing write")
-    const expected = { exists: true, sha256: hash("sha256", body), size: Buffer.byteLength(body) }
-    db.prepare(`INSERT INTO mutations(id,sessionId,workspaceId,kind,checkpointId,runId,generation,toolCallId,
-      ordinal,relativePath,rootIdentity,parentIdentity,indexRef,preRef,expectedRef,observedRef,intent,stagedName,
-      detachedName,stagedIdentity,state,createdAt) VALUES(?,'s','w','ai-write',?,'r','initial',?,0,?,?,?,?,?,?,?,?,?,?,?,'completed',?)`).run(
-      id,
-      checkpointId,
-      actor.toolCallId,
-      name,
-      ctx.root.identity,
-      ctx.root.identity,
-      index,
-      await saveRef(ctx, pre),
-      await saveRef(ctx, expected),
-      await saveRef(ctx, observed),
-      JSON.stringify(actor),
-      stage,
-      held,
-      observed.identity,
-      Date.now(),
-    )
-  }
-  for (const name of files) await write(name, "first")
-  writeFileSync(join(cwd, "between"), "external")
-  for (const name of files) await write(name, "second")
-  writeFileSync(join(cwd, "later"), "external")
-  await finishCheckpoint(ctx, checkpointId, false)
-  expect(
-    db.prepare("SELECT relativePath,attribution FROM changes ORDER BY relativePath").all(),
-  ).toEqual([
-    { relativePath: "between", attribution: "mixed" },
-    { relativePath: "later", attribution: "mixed" },
-    { relativePath: "owned", attribution: "ai" },
-  ])
-  expect(await loadCheckpoint(ctx, checkpointId)).toEqual(manifest)
-  const ref = await saveRef(ctx, { ...manifest, generation: "different" })
-  db.prepare("UPDATE checkpoints SET sourceRef=? WHERE id=?").run(ref, checkpointId)
-  await expect(loadCheckpoint(ctx, checkpointId)).rejects.toThrow("conflict")
-})
+    for (const name of files) await write(name, "first")
+    writeFileSync(join(cwd, "between"), "external")
+    time.next("build")
+    for (const name of files) await write(name, "second")
+    writeFileSync(join(cwd, "later"), "external")
+    return { ctx, db, checkpointId, manifest }
+  },
+  async ({ ctx, db, checkpointId, manifest }, time) => {
+    time.next("finish-checkpoint")
+    await finishCheckpoint(ctx, checkpointId, false)
+    expect(
+      db.prepare("SELECT relativePath,attribution FROM changes ORDER BY relativePath").all(),
+    ).toEqual([
+      { relativePath: "between", attribution: "mixed" },
+      { relativePath: "later", attribution: "mixed" },
+      { relativePath: "owned", attribution: "ai" },
+    ])
+    time.next("verify-original")
+    expect(await loadCheckpoint(ctx, checkpointId)).toEqual(manifest)
+    const ref = await saveRef(ctx, { ...manifest, generation: "different" })
+    db.prepare("UPDATE checkpoints SET sourceRef=? WHERE id=?").run(ref, checkpointId)
+    await expect(loadCheckpoint(ctx, checkpointId)).rejects.toThrow("conflict")
+  },
+)

@@ -422,11 +422,9 @@ export default function TerminalDeck({
   suspended: boolean
   onHide: () => void
 }) {
-  const [available, setChoices] = useState<{
-    projectId: string
-    workspaceId: string
-    shells: Shell[]
-  }>()
+  const [available, setChoices] = useState<
+    TerminalTarget & ({ shells: Shell[] } | { error: string })
+  >()
   const [shell, choose] = useState("")
   const [pending, lock] = useState(false)
   const [problem, setProblem] = useState("")
@@ -448,10 +446,12 @@ export default function TerminalDeck({
   const [selected, select] = useState("")
   const projectId = target?.projectId
   const workspaceId = target?.workspaceId
-  const choices =
+  const menu =
     available && available.projectId === projectId && available.workspaceId === workspaceId
-      ? available.shells
+      ? available
       : undefined
+  const choices = menu && "shells" in menu ? menu.shells : undefined
+  const issue = problem || (menu && "error" in menu && message(menu.error, ko))
   const own = tabs.filter((v) => v.key.workspaceId === workspaceId && v.key.projectId === projectId)
   const current = own.find((tab) => tab.key.terminalId === selected) ?? own.at(-1)
   const active = visible && !suspended && current && !current.exit ? current : undefined
@@ -469,6 +469,7 @@ export default function TerminalDeck({
     function load() {
       const current = ++generation
       setProblem("")
+      setChoices(undefined)
       void result(api.pending())
         .then((items) => {
           if (current === generation) recover(items)
@@ -484,7 +485,9 @@ export default function TerminalDeck({
             choose((old) => (shells.some((s) => s.id === old) ? old : (shells[0]?.id ?? "")))
           })
           .catch((e) => {
-            if (current === generation) fail(e)
+            if (current !== generation) return
+            const error = e instanceof Error ? e.message : "io"
+            setChoices({ projectId, workspaceId, error })
           })
     }
     retry.current = load
@@ -579,43 +582,44 @@ export default function TerminalDeck({
     const { shellId, displayPath, ...request } = entry
     recover(await result(api.recheck(request)))
   }
+  // 셸 조회는 기존 탭의 종료·유실 상태를 바꾸거나 콘솔 높이를 줄이지 않는다.
+  const shellStatus = !menu
+    ? ko
+      ? "셸 확인 중…"
+      : "Checking shells…"
+    : choices?.length === 0
+      ? ko
+        ? "사용 가능한 셸이 없습니다."
+        : "No supported shell was found."
+      : ""
   const status = !target
     ? ko
       ? "먼저 프로젝트 폴더를 열어 신뢰를 확인하세요."
       : "Open and trust a project folder first."
-    : !choices
-      ? ko
-        ? "셸 확인 중…"
-        : "Checking shells…"
-      : !choices.length
-        ? ko
-          ? "사용 가능한 셸이 없습니다."
-          : "No supported shell was found."
-        : !current
+    : !current
+      ? shellStatus ||
+        (ko ? "셸을 선택하고 새 터미널을 여세요." : "Choose a shell and open a new terminal.")
+      : current.exit
+        ? current.exit.delivery === "pending"
           ? ko
-            ? "셸을 선택하고 새 터미널을 여세요."
-            : "Choose a shell and open a new terminal."
-          : current.exit
-            ? current.exit.delivery === "pending"
-              ? ko
-                ? "종료 확인이 필요합니다."
-                : "Check that this terminal has closed."
-              : current.exit.code !== undefined
-                ? (ko ? "셸 종료 · 코드 " : "Shell exited · code ") + current.exit.code
-                : ko
-                  ? "터미널 연결이 끊겼습니다."
-                  : "Terminal disconnected."
-            : current.key.delivery === "lost"
-              ? ko
-                ? "일부 출력이 누락됐습니다."
-                : "Some output was lost."
-              : current.fixed
-                ? (ko ? "고정 · " : "Fixed · ") +
-                  current.size.cols +
-                  " × " +
-                  current.size.rows +
-                  (ko ? " · 크기 변경은 새 탭에서" : " · Open a new tab to resize")
-                : ""
+            ? "종료 확인이 필요합니다."
+            : "Check that this terminal has closed."
+          : current.exit.code !== undefined
+            ? (ko ? "셸 종료 · 코드 " : "Shell exited · code ") + current.exit.code
+            : ko
+              ? "터미널 연결이 끊겼습니다."
+              : "Terminal disconnected."
+        : current.key.delivery === "lost"
+          ? ko
+            ? "일부 출력이 누락됐습니다."
+            : "Some output was lost."
+          : current.fixed
+            ? (ko ? "고정 · " : "Fixed · ") +
+              current.size.cols +
+              " × " +
+              current.size.rows +
+              (ko ? " · 크기 변경은 새 탭에서" : " · Open a new tab to resize")
+            : ""
   const hide = ko ? "터미널 숨기기" : "Hide terminal"
   const add = ko ? "새 터미널" : "New terminal"
   const manage = ko ? "명령 관리" : "Manage commands"
@@ -651,6 +655,11 @@ export default function TerminalDeck({
         )}
         {target && (
           <>
+            {current && shellStatus && (
+              <span aria-live="polite" className="truncate">
+                {shellStatus}
+              </span>
+            )}
             {choices?.length ? (
               <select
                 aria-label={ko ? "셸" : "Shell"}
@@ -754,19 +763,18 @@ export default function TerminalDeck({
           </button>
         </div>
       ))}
-      {problem ? (
+      {issue && (
         <div className="term-status" role="alert">
-          <span>{problem}</span>
+          <span>{issue}</span>
           <button type="button" onClick={() => retry.current?.()}>
             {ko ? "다시 확인" : "Recheck"}
           </button>
         </div>
-      ) : (
-        status && (
-          <div className="term-status" role="status">
-            {status}
-          </div>
-        )
+      )}
+      {status && (!issue || current) && (
+        <div className="term-status" role="status">
+          {status}
+        </div>
       )}
       {tabs.map((t) => (
         <Viewport

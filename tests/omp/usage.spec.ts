@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { SessionKey } from "../../src/shared/chat"
 import { answer, field, prompt } from "../e2e/consent"
 import { desktopOptions } from "../e2e/desktop"
-import { button, chooseFolder, connect } from "./actions"
+import { button, chooseFolder, connect, expectConnected } from "./actions"
 import { expect, test } from "./chat-fixture"
 import { expectedVersion, inReleasedWindow } from "./environment"
 
@@ -47,7 +47,7 @@ measured(
       await expect(field(confirmation, "대상 버전")).toHaveText(expectedVersion)
       await expect(field(confirmation, "출처")).toHaveText("서명된 로컬 실행 파일")
       await answer(confirmation, "연결")
-      await expect(page.getByRole("dialog")).toContainText("RPC-UI v2")
+      await expectConnected(page.getByRole("dialog"))
       await page.keyboard.press("Escape")
       for (const [index, parent, input, output] of [
         [0, "alpha", 101, 12],
