@@ -365,49 +365,56 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       expect(readFileSync(path)).toEqual(Buffer.alloc(0))
     })
 
-    test.each(["before-go", "published"] as const)(
-      "규칙 최초 생성 중단(%s)은 작업 위치에서만 확인하고 실제 결과와 준비본을 구별한다",
-      async (stop) => {
-        const { ctx, id, path, stage } = await interrupt(stop, "rule-create")
-        const applied = stop === "published"
-        const state = applied ? "after" : "before"
-        const { view, pending } = await recoveryList(ctx)
-        expect(view.interruptions).toMatchObject([{ id, path: "AGENTS.md", state, before: null }])
-        const seen = pending.get(id)
-        if (!seen) throw new Error("missing observation")
-        expect(seen.stage).toBe(applied ? "none" : "owned")
-        await expect(inspectInterruption({ ...ctx, sessionId: "s" }, id)).rejects.toThrow("stale")
-        await acknowledge(ctx, seen)
-        expect(existsSync(stage)).toBe(false)
-        if (applied) expect(readFileSync(path)).toEqual(rules)
-        else expect(existsSync(path)).toBe(false)
-        expect(ctx.db.prepare("SELECT state FROM mutations WHERE id=?").get(id)?.state).toBe(
-          applied ? "completed" : "cancelled",
-        )
+    for (const stop of ["before-go", "published"] as const) {
+      testMutation(
+        `규칙 최초 생성 중단(${stop})은 작업 위치에서만 확인하고 실제 결과와 준비본을 구별한다`,
+        undefined,
+        async (_, defer) => {
+          const { ctx, id, path, stage } = await interrupt(stop, "rule-create", defer)
+          const applied = stop === "published"
+          const state = applied ? "after" : "before"
+          const { view, pending } = await recoveryList(ctx)
+          expect(view.interruptions).toMatchObject([{ id, path: "AGENTS.md", state, before: null }])
+          const seen = pending.get(id)
+          if (!seen) throw new Error("missing observation")
+          expect(seen.stage).toBe(applied ? "none" : "owned")
+          await expect(inspectInterruption({ ...ctx, sessionId: "s" }, id)).rejects.toThrow("stale")
+          await acknowledge(ctx, seen)
+          expect(existsSync(stage)).toBe(false)
+          if (applied) expect(readFileSync(path)).toEqual(rules)
+          else expect(existsSync(path)).toBe(false)
+          expect(ctx.db.prepare("SELECT state FROM mutations WHERE id=?").get(id)?.state).toBe(
+            applied ? "completed" : "cancelled",
+          )
+        },
+      )
+    }
+
+    testMutation(
+      "규칙 생성의 경로·부모·원본·결과·의도가 다르면 중단 확인을 거절한다",
+      undefined,
+      async (_, defer) => {
+        const { ctx, id, path } = await interrupt("pending", "rule-create", defer)
+        const { db, root, objects } = ctx
+        writeFileSync(join(root.displayPath, "other"), original)
+        const pre = await saveRef(ctx, await objects.capture(root, "other"))
+        for (const patch of [
+          "relativePath='WORKLOG.md'",
+          "parentIdentity='1:2'",
+          `preRef='${pre}'`,
+          `preRef='${pre}', expectedRef=preRef`,
+          "intent=json_set(intent,'$.sha256',indexRef)",
+          "intent=json_set(intent,'$.kind','editor-save')",
+          "intent=json_set(intent,'$.extra',1)",
+        ]) {
+          db.exec(`SAVEPOINT damage; UPDATE mutations SET ${patch}`)
+          await expect(inspectInterruption(ctx, id), patch).rejects.toThrow("invalid")
+          db.exec("ROLLBACK TO damage; RELEASE damage")
+        }
+        expect((await inspectInterruption(ctx, id)).state).toBe("before")
+        expect(existsSync(path)).toBe(false)
       },
     )
-
-    test("규칙 생성의 경로·부모·원본·결과·의도가 다르면 중단 확인을 거절한다", async () => {
-      const { ctx, id, path } = await interrupt("pending", "rule-create")
-      const { db, root, objects } = ctx
-      writeFileSync(join(root.displayPath, "other"), original)
-      const pre = await saveRef(ctx, await objects.capture(root, "other"))
-      for (const patch of [
-        "relativePath='WORKLOG.md'",
-        "parentIdentity='1:2'",
-        `preRef='${pre}'`,
-        `preRef='${pre}', expectedRef=preRef`,
-        "intent=json_set(intent,'$.sha256',indexRef)",
-        "intent=json_set(intent,'$.kind','editor-save')",
-        "intent=json_set(intent,'$.extra',1)",
-      ]) {
-        db.exec(`SAVEPOINT damage; UPDATE mutations SET ${patch}`)
-        await expect(inspectInterruption(ctx, id), patch).rejects.toThrow("invalid")
-        db.exec("ROLLBACK TO damage; RELEASE damage")
-      }
-      expect((await inspectInterruption(ctx, id)).state).toBe("before")
-      expect(existsSync(path)).toBe(false)
-    })
 
     testMutation(
       "부분 복원의 게시 대상과 미시도 대상을 각각 확인해야 복원이 종결된다",

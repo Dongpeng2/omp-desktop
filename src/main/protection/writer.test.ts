@@ -11,7 +11,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest"
+import { beforeAll, describe, expect, onTestFinished, test, vi } from "vitest"
 import type { ToolCall } from "../../shared/tools"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
@@ -23,21 +23,26 @@ import { fileAction } from "../tools/file-action"
 import { captureIndex } from "./git-index"
 import { acknowledge } from "./interrupted"
 import { recoveryList } from "./list"
-import { objectHelper as helper } from "./object-helper.fixture"
+import {
+  afterMutations,
+  type Defer,
+  objectHelper as helper,
+  testMutation,
+} from "./object-helper.fixture"
 import { Objects, scan } from "./objects"
 import { type Context, type Manifest, saveRef, type Write } from "./records"
 import { publish } from "./writer"
 
 let suite: string
 
-function setup() {
+function setup(defer: Defer = onTestFinished) {
   const dir = mkdtempSync(join(suite, "case-"))
   const cwd = join(dir, "작업 폴더")
   const data = join(dir, "private")
   mkdirSync(cwd)
   mkdirSync(data)
   const db = openDatabase(data)
-  onTestFinished(() => db.close())
+  defer(() => db.close())
   const projects = new Projects(db)
   const { projectId, workspaceId } = projects.accept(projects.candidate(cwd).candidateId)
   const sessionId = randomUUID()
@@ -130,7 +135,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
     beforeAll(() => {
       suite = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-writer-")))
     })
-    afterAll(() => rmSync(suite, { recursive: true, force: true }))
+    afterMutations(() => rmSync(suite, { recursive: true, force: true }))
 
     test("R05-AC2·R10-AC1 읽기는 별도 보존 없이, 정확한 변경을 승인한 뒤에만 보호 기록과 함께 쓴다", async () => {
       const { ctx, cwd, db, checkpoint } = setup()
@@ -235,40 +240,44 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       expect(readFileSync(absolute, "utf8")).toBe("changed")
       expect(db.prepare("SELECT * FROM mutations").get()).toBeUndefined()
     })
-    test("R10·R12-AC9 검토 값과 해시를 안다고 새 규칙을 게시할 수 없다", async () => {
-      const { ctx, db, cwd, edit } = setup()
-      const result = Buffer.from("# 규칙\n")
-      const ordinary = await edit("AGENTS.md", result)
-      const forged: Write = {
-        ...ordinary,
-        actor: {
-          kind: "rule-create",
-          reviewId: randomUUID(),
-          planId: randomUUID(),
-          sha256: hash("sha256", result),
-        },
-      }
-      const workspace = { ...ctx, sessionId: null }
-      await expect(publish(ctx, [forged])).rejects.toThrow("denied")
-      for (const write of [
-        ordinary,
-        forged,
-        forged,
-        { ...forged, relativePath: "docs/AGENTS.md" },
-        { ...forged, relativePath: "WORKLOG.md" },
-        { ...forged, after: null },
-      ]) {
-        await expect(publish(workspace, [write])).rejects.toThrow("denied")
-      }
-      expect(existsSync(join(cwd, "AGENTS.md"))).toBe(false)
-      writeFileSync(join(cwd, "AGENTS.md"), "다른 편집")
-      const existing = await edit("AGENTS.md", result)
-      await expect(publish(workspace, [{ ...existing, actor: forged.actor }])).rejects.toThrow(
-        "denied",
-      )
-      expect(readFileSync(join(cwd, "AGENTS.md"), "utf8")).toBe("다른 편집")
-      expect(db.prepare("SELECT 1 FROM mutations").get()).toBeUndefined()
-    })
+    testMutation(
+      "R10·R12-AC9 검토 값과 해시를 안다고 새 규칙을 게시할 수 없다",
+      undefined,
+      async (_, defer) => {
+        const { ctx, db, cwd, edit } = setup(defer)
+        const result = Buffer.from("# 규칙\n")
+        const ordinary = await edit("AGENTS.md", result)
+        const forged: Write = {
+          ...ordinary,
+          actor: {
+            kind: "rule-create",
+            reviewId: randomUUID(),
+            planId: randomUUID(),
+            sha256: hash("sha256", result),
+          },
+        }
+        const workspace = { ...ctx, sessionId: null }
+        await expect(publish(ctx, [forged])).rejects.toThrow("denied")
+        for (const write of [
+          ordinary,
+          forged,
+          forged,
+          { ...forged, relativePath: "docs/AGENTS.md" },
+          { ...forged, relativePath: "WORKLOG.md" },
+          { ...forged, after: null },
+        ]) {
+          await expect(publish(workspace, [write])).rejects.toThrow("denied")
+        }
+        expect(existsSync(join(cwd, "AGENTS.md"))).toBe(false)
+        writeFileSync(join(cwd, "AGENTS.md"), "다른 편집")
+        const existing = await edit("AGENTS.md", result)
+        await expect(publish(workspace, [{ ...existing, actor: forged.actor }])).rejects.toThrow(
+          "denied",
+        )
+        expect(readFileSync(join(cwd, "AGENTS.md"), "utf8")).toBe("다른 편집")
+        expect(db.prepare("SELECT 1 FROM mutations").get()).toBeUndefined()
+      },
+    )
     test("미선택 대화 없이 작업 위치만으로 저장하고 대화 명의의 편집과 작업 위치 명의의 AI 요청은 거절한다", async () => {
       const { ctx, db, cwd, edit, checkpoint } = setup()
       const file = join(cwd, "기존")
@@ -299,63 +308,66 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
         { sessionId: null, workspaceId: ctx.workspaceId },
       ])
     })
-    test.each([
+    for (const [phase, state] of [
       ["pending", "before"],
       ["ready", "before"],
       ["prepared", "before"],
       ["detached", "after"],
       ["published", "after"],
-    ] as const)(
-      "R10·R12-AC10 새 규칙 %s 직후 중단을 작업 위치에서 %s로 대조한다",
-      async (phase, state) => {
-        const { ctx, db, cwd } = setup()
-        const workspace = { ...ctx, sessionId: null }
-        const target = { projectId: ctx.projectId, workspaceId: ctx.workspaceId }
-        const preview = new RulePreview(
-          () => workspace,
-          () => "ko",
-        )
-        const { reviewId } = await preview.inspect(target)
-        const { planId } = await preview.compare({ ...target, reviewId, keys: ["tdd"] })
-        const request = { ...target, reviewId, planId, document: "AGENTS.md" as const }
-        const path = join(cwd, request.document)
-        const item = db.prepare(
-          "SELECT id,state,stagedName,detachedName FROM mutations WHERE kind='editor-save'",
-        )
-        let interrupted = false
-        const stop = () => {
-          if (!interrupted && item.get()?.state === phase) {
-            interrupted = true
-            throw new DesktopError("stale")
+    ] as const) {
+      testMutation(
+        `R10·R12-AC10 새 규칙 ${phase} 직후 중단을 작업 위치에서 ${state}로 대조한다`,
+        undefined,
+        async (_, defer) => {
+          const { ctx, db, cwd } = setup(defer)
+          const workspace = { ...ctx, sessionId: null }
+          const target = { projectId: ctx.projectId, workspaceId: ctx.workspaceId }
+          const preview = new RulePreview(
+            () => workspace,
+            () => "ko",
+          )
+          const { reviewId } = await preview.inspect(target)
+          const { planId } = await preview.compare({ ...target, reviewId, keys: ["tdd"] })
+          const request = { ...target, reviewId, planId, document: "AGENTS.md" as const }
+          const path = join(cwd, request.document)
+          const item = db.prepare(
+            "SELECT id,state,stagedName,detachedName FROM mutations WHERE kind='editor-save'",
+          )
+          let interrupted = false
+          const stop = () => {
+            if (!interrupted && item.get()?.state === phase) {
+              interrupted = true
+              throw new DesktopError("stale")
+            }
           }
-        }
-        let expected = ""
-        const confirm = async (_owner: unknown, _name: unknown, text: string) => {
-          expected = text
-        }
-        await expect(preview.create(request, confirm, stop)).resolves.toEqual({
-          status: "uncertain",
-        })
-        expect(interrupted).toBe(true)
-        const receipt = item.get()
-        if (!receipt || typeof receipt.id !== "string") throw Error("새 문서 기록 누락")
-        expect(receipt.state).toBe(phase)
-        const { view, pending } = await recoveryList(workspace)
-        expect(view.interruptions).toMatchObject([
-          { id: receipt.id, path: request.document, state },
-        ])
-        const observed = pending.get(receipt.id)
-        if (!observed) throw Error("복구 대상 누락")
-        await acknowledge(workspace, observed)
-        const applied = state === "after"
-        expect(item.get()?.state).toBe(applied ? "completed" : "cancelled")
-        expect(existsSync(path)).toBe(applied)
-        if (applied) expect(readFileSync(path, "utf8")).toBe(expected)
-        expect(existsSync(join(cwd, String(receipt.stagedName)))).toBe(false)
-        expect(existsSync(join(cwd, String(receipt.detachedName)))).toBe(false)
-        await expect(preview.create(request, confirm, stop)).rejects.toThrow("stale")
-      },
-    )
+          let expected = ""
+          const confirm = async (_owner: unknown, _name: unknown, text: string) => {
+            expected = text
+          }
+          await expect(preview.create(request, confirm, stop)).resolves.toEqual({
+            status: "uncertain",
+          })
+          expect(interrupted).toBe(true)
+          const receipt = item.get()
+          if (!receipt || typeof receipt.id !== "string") throw Error("새 문서 기록 누락")
+          expect(receipt.state).toBe(phase)
+          const { view, pending } = await recoveryList(workspace)
+          expect(view.interruptions).toMatchObject([
+            { id: receipt.id, path: request.document, state },
+          ])
+          const observed = pending.get(receipt.id)
+          if (!observed) throw Error("복구 대상 누락")
+          await acknowledge(workspace, observed)
+          const applied = state === "after"
+          expect(item.get()?.state).toBe(applied ? "completed" : "cancelled")
+          expect(existsSync(path)).toBe(applied)
+          if (applied) expect(readFileSync(path, "utf8")).toBe(expected)
+          expect(existsSync(join(cwd, String(receipt.stagedName)))).toBe(false)
+          expect(existsSync(join(cwd, String(receipt.detachedName)))).toBe(false)
+          await expect(preview.create(request, confirm, stop)).rejects.toThrow("stale")
+        },
+      )
+    }
     test("편집기 저장은 원본과 실제 게시 정체를 별도로 보존한다", async () => {
       const { ctx, db, cwd, objects, edit } = setup()
       const file = join(cwd, "한글.txt")
