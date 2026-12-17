@@ -50,7 +50,8 @@ for (const denied of [false, true]) {
       await page.screenshot({ path: info.outputPath("checkpoints-workspace.png") })
       await mode.selectOption("session")
       await expect(panel).toContainText("이 세션에 체크포인트가 없습니다.")
-      await app.close()    },
+      await app.close()
+    },
   )
 }
 
