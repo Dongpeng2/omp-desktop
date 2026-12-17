@@ -13,7 +13,7 @@ import {
 import { assertDocument } from "../files/browse"
 import { decodeFile } from "../files/codec"
 import { DesktopError } from "../ipc"
-import { captureIndex, indexVersion, inspectIndex } from "../protection/git-index"
+import { captureIndex, indexVersion, inspectIndex, isIndexLink } from "../protection/git-index"
 import { inspectFile } from "../protection/objects"
 import type { OwnerContext, WorkspaceContext, Write } from "../protection/records"
 import { publish } from "../protection/writer"
@@ -242,7 +242,13 @@ export class RulePreview {
       return { planId, files }
     }
     const { root, repository, objects } = this.check(slot)
-    const index = await inspectIndex(root, repository, objects).catch((error) => {
+    const creation = changes.get("AGENTS.md")?.kind === "create"
+    const index = await inspectIndex(
+      root,
+      repository,
+      objects,
+      creation ? "AGENTS.md" : undefined,
+    ).catch((error) => {
       if (
         error instanceof DesktopError &&
         (error.code === "conflict" || error.code === "unsupported")
@@ -319,13 +325,7 @@ export class RulePreview {
       assertAccess()
       if (
         !isDeepStrictEqual(indexVersion(index), plan.index) ||
-        (kind === "create" &&
-          index.git &&
-          index.entries.some(
-            (entry) =>
-              (entry.mode === "120000" || entry.mode === "160000") &&
-              entry.relativePath.toUpperCase() === "AGENTS.MD",
-          ))
+        (kind === "create" && isIndexLink(index, document))
       )
         throw new DesktopError("conflict")
       const actor: Write["actor"] =

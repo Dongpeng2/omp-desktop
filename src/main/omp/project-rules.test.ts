@@ -511,8 +511,8 @@ test("R12-AC10 최초 생성은 열린 편집기와 삭제 뒤 남은 미저장�
   expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
 })
 
-test("R12-AC10 최초 생성은 인덱스 변경과 추적 중인 링크를 거부한다", async () => {
-  const { preview, compare, cwd, db, git } = setup()
+test("R12-AC10 최초 생성은 인덱스 변경과 추적 중인 링크·하위 모듈를 거부한다", async () => {
+  const { preview, compare, cwd, db, git, target, objects } = setup()
   writeFileSync(join(cwd, "other"), "문서")
   git("init", "--quiet")
   const first = await compare()
@@ -521,9 +521,33 @@ test("R12-AC10 최초 생성은 인덱스 변경과 추적 중인 링크를 거�
   }
   await expect(preview.create(first.request, stage, guard)).rejects.toThrow("conflict")
   const oid = git("hash-object", "other").toString().trim()
-  git("update-index", "--add", "--cacheinfo", `120000,${oid},AGENTS.md`)
-  const { request } = await compare()
-  await expect(preview.create(request, async () => {}, guard)).rejects.toThrow("conflict")
+  for (const [mode, name] of [
+    ["120000", "AGENTS.md"],
+    ["160000", "agents.md"],
+  ] as const) {
+    const ready = await compare()
+    const trackLink = async () => {
+      git("update-index", "--add", "--cacheinfo", `${mode},${oid},${name}`)
+    }
+    await expect(preview.create(ready.request, trackLink, guard)).rejects.toThrow("conflict")
+    const { reviewId } = await preview.inspect(target)
+    const input = { ...target, reviewId, keys: ["tdd" as const] }
+    const view = await preview.compare(input)
+    expect(view.readOnly).toBe("unsupported")
+    expect(view.files).toMatchObject([{ name: "AGENTS.md", kind: "create" }])
+    const request = { ...target, reviewId, planId: view.planId, document: "AGENTS.md" as const }
+    await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+    git("update-index", "--force-remove", "--", name)
+    await expect(preview.create(request, unexpectedConsent, guard)).rejects.toThrow("stale")
+    expect((await preview.compare(input)).readOnly).toBeUndefined()
+  }
+  git("update-index", "--add", "--cacheinfo", `120000,${oid},other-link`)
+  git("update-index", "--add", "--cacheinfo", `100644,${oid},AGENTS.md`)
+  const { reviewId } = await preview.inspect(target)
+  const regular = await preview.compare({ ...target, reviewId, keys: ["sdd"] })
+  expect(regular.readOnly).toBeUndefined()
+  expect(regular.files).toMatchObject([{ name: "AGENTS.md", kind: "create" }])
+  expect(readdirSync(objects.directory)).toEqual([])
   expect(readdirSync(cwd).sort()).toEqual([".git", "other"])
   expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
 })

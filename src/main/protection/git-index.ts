@@ -495,8 +495,25 @@ export function indexVersion(ref: IndexRef) {
   return { git: true as const, commonIdentity, adminIdentity, index }
 }
 
-export async function inspectIndex(root: Root, repository: Root | undefined, objects: Objects) {
-  return indexVersion(await readIndex(root, repository, objects, false))
+export function isIndexLink(ref: IndexRef, path: string) {
+  if (!ref.git) return false
+  const key = path.toUpperCase()
+  return ref.entries.some(
+    (entry) =>
+      (entry.mode === "120000" || entry.mode === "160000") &&
+      entry.relativePath.toUpperCase() === key,
+  )
+}
+
+export async function inspectIndex(
+  root: Root,
+  repository: Root | undefined,
+  objects: Objects,
+  regularFile?: string,
+) {
+  const ref = await readIndex(root, repository, objects, false)
+  if (regularFile && isIndexLink(ref, regularFile)) throw new DesktopError("unsupported")
+  return indexVersion(ref)
 }
 
 export function captureIndex(root: Root, repository: Root | undefined, objects: Objects) {
