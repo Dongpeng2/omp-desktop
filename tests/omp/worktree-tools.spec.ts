@@ -23,7 +23,9 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
   launch,
   ompEnv,
 }) => {
-  test.setTimeout(180000)
+  // 2행에서는 xterm 접근성 갱신(초당 1회)과 전환 전후 전체 왕복에 184초가 걸렸다.
+  // 이 시나리오 전체만 제한한다. 입력·표시·승인별 기한은 그대로 둔다.
+  test.setTimeout(240000)
   const folder = join(workspace, "source")
   await mkdir(folder)
   const ProgramFiles = process.env.ProgramFiles ?? "C:\\Program Files"
@@ -58,9 +60,22 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     rows.locator(":scope > div").filter({ hasText: new RegExp(`^\\s*${marker}\\s*$`) })
   const pane = panel.getByRole("tabpanel")
   const input = pane.locator("textarea.xterm-helper-textarea")
+  const cursor = rows.locator(":scope > div:has(.xterm-cursor)")
+  async function command(text: string) {
+    await expect(input).toBeFocused()
+    await expect(cursor).toHaveText(/>\s*$/)
+    await expect(pane).toHaveAttribute("aria-busy", "false")
+    await page.keyboard.type(text)
+    await expect(rows).toContainText(text)
+    // 같은 경로의 프롬프트가 다시 그려질 때 이전 행 번호를 새 출력으로 읽지 않는다.
+    await expect(pane.locator(".xterm-accessibility-tree")).toContainText(text)
+    await page.keyboard.press("Enter")
+    await expect(cursor).toHaveText(/>\s*$/)
+  }
   // xterm은 보이는 행만 DOM에 둔다. 보조 기술의 행 번호와 실제 그려진 행이
   // 일치한 뒤 한 행씩 겹쳐 읽고, 다시 프롬프트가 있는 마지막 화면으로 돌려놓는다.
-  async function transcript() {
+  async function transcript(marker: string, scope: "marker" | "all") {
+    let shown = false
     await expect(input).toBeFocused()
     const lines: string[] = []
     let start = 0
@@ -69,62 +84,71 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     let down = false
     for (;;) {
       await expect
-        .poll(async () => {
-          const frame = await pane.evaluate((host) => {
-            const grid = Array.from(host.querySelectorAll(".xterm-rows > div"))
-            const list = host.querySelectorAll(".xterm-accessibility-tree > *")
-            if (host.ariaBusy !== "false" || list.length !== grid.length || grid.length < 2) return
-            const top = Number(list[0]?.ariaPosInSet)
-            const size = Number(list[0]?.ariaSetSize)
-            if (!top || top + grid.length - 1 > size) return
-            const rect = host.getBoundingClientRect()
-            const range = document.createRange()
-            const text: string[] = []
-            for (const [i, row] of grid.entries()) {
-              const value = row.textContent.trimEnd()
-              const item = list[i]
-              if (
-                Number(item?.ariaPosInSet) !== top + i ||
-                Number(item?.ariaSetSize) !== size ||
-                item?.textContent.trimEnd() !== value
-              )
+        .poll(
+          async () => {
+            const frame = await pane.evaluate((host) => {
+              const grid = Array.from(host.querySelectorAll(".xterm-rows > div"))
+              const list = host.querySelectorAll(".xterm-accessibility-tree > *")
+              if (host.ariaBusy !== "false" || list.length !== grid.length || grid.length < 2)
                 return
-              if (value) {
-                range.selectNodeContents(row)
-                const box = range.getBoundingClientRect()
+              const top = Number(list[0]?.ariaPosInSet)
+              const size = Number(list[0]?.ariaSetSize)
+              if (!top || top + grid.length - 1 > size) return
+              const rect = host.getBoundingClientRect()
+              const range = document.createRange()
+              const text: string[] = []
+              for (const [i, row] of grid.entries()) {
+                const value = row.textContent.trimEnd()
+                const item = list[i]
                 if (
-                  !box.width ||
-                  !box.height ||
-                  box.top < Math.max(0, rect.top) ||
-                  box.bottom > Math.min(innerHeight, rect.top + host.clientHeight) ||
-                  box.left < Math.max(0, rect.left) ||
-                  box.right > Math.min(innerWidth, rect.left + host.clientWidth)
+                  Number(item?.ariaPosInSet) !== top + i ||
+                  Number(item?.ariaSetSize) !== size ||
+                  item?.textContent.trimEnd() !== value
                 )
                   return
+                if (value) {
+                  range.selectNodeContents(row)
+                  const box = range.getBoundingClientRect()
+                  if (
+                    !box.width ||
+                    !box.height ||
+                    box.top < Math.max(0, rect.top) ||
+                    box.bottom > Math.min(innerHeight, rect.top + host.clientHeight) ||
+                    box.left < Math.max(0, rect.left) ||
+                    box.right > Math.min(innerWidth, rect.left + host.clientWidth)
+                  )
+                    return
+                }
+                text.push(value)
               }
-              text.push(value)
+              return { top, size, text }
+            })
+            if (!frame) return false
+            const { top, size, text } = frame
+            const last = top + text.length - 1
+            if (!total && last !== size) return false
+            if (total && size !== total) return `기록 행 수 변경: ${total} → ${size}`
+            if (total && (down ? top <= start : top >= start)) return false
+            if (total && (down ? top > end : last < start)) return false
+            for (const [i, value] of text.entries()) {
+              const index = top + i - 1
+              if (lines[index] !== undefined && lines[index] !== value) return false
             }
-            return { top, size, text }
-          })
-          if (!frame) return false
-          const { top, size, text } = frame
-          const last = top + text.length - 1
-          if (!total && last !== size) return false
-          if (total && (size !== total || (down ? top <= start : top >= start))) return false
-          if (total && (down ? top > end : last < start)) return false
-          for (const [i, value] of text.entries()) {
-            const index = top + i - 1
-            if (lines[index] !== undefined && lines[index] !== value) return false
-          }
-          for (const [i, value] of text.entries()) lines[top + i - 1] = value
-          start = top
-          end = last
-          total = size
-          return true
-        })
+            for (const [i, value] of text.entries()) lines[top + i - 1] = value
+            start = top
+            end = last
+            total = size
+            return true
+          },
+          { intervals: [100, 250, 350, 350, 1000] },
+        )
         .toBe(true)
-      if (start === 1) down = true
-      if (down && end === total) return lines
+      if (!down && !shown) shown = await outputLine(marker).isVisible()
+      if (start === 1 || (scope === "marker" && shown)) down = true
+      if (down && end === total) {
+        expect(shown, `단독 출력행 표시: ${marker}, 전체 ${total}행`).toBe(true)
+        return lines
+      }
       await page.keyboard.press(down ? "Shift+PageDown" : "Shift+PageUp")
     }
   }
@@ -200,17 +224,14 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     await answer(open, "터미널 열기")
     await expect(tabs).toHaveText([tab])
     await expect(input).toBeFocused({ timeout: 16000 })
-    await page.keyboard.type("type hello.txt")
-    await page.keyboard.press("Enter")
-    await expect(outputLine(marker)).toBeVisible()
-    await page.keyboard.type(`echo ${marker}>${file}`)
-    await page.keyboard.press("Enter")
+    await command("type hello.txt")
+    const first = await transcript(marker, "marker")
+    expect(first.some((line) => line.trim() === marker)).toBe(true)
+    await command(`echo ${marker}>${file}`)
     await expect
       .poll(() => readFile(join(target, file), "utf8").catch(() => undefined))
       .toBe(`${marker}\r\n`)
-    await expect(rows).toContainText(file)
-    await expect(rows.locator(":scope > div:has(.xterm-cursor)")).toHaveText(/>\s*$/)
-    const before = await transcript()
+    const before = await transcript(marker, "all")
     expect(before.some((line) => line.trim() === marker)).toBe(true)
     expect(before.join("").includes(file)).toBe(true)
     saved.set(name, before)
@@ -231,7 +252,7 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     await expect(panel.getByRole("combobox", { name: "셸" })).toBeEnabled()
     await expect(tabs).toHaveAttribute("aria-selected", "true")
     await expect(pane).toHaveAccessibleName(tab)
-    const after = await transcript()
+    const after = await transcript(marker, "all")
     expect(after.some((line) => line.trim() === marker)).toBe(true)
     const output = after.join("")
     expect(output.includes(file)).toBe(true)
