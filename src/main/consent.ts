@@ -67,14 +67,19 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
     let generation = 0
     let timer: NodeJS.Timeout | undefined
     const timeout = setTimeout(cancel, 300_000)
-    function finish(accepted: boolean | string) {
+    function finish(accepted: boolean | string, fromBlur = false) {
       if (phase === "done") return
       phase = "done"
       signal.removeEventListener("abort", cancel)
       clearTimeout(timeout)
       clearTimeout(timer)
-      if (!panel.isDestroyed()) panel.destroy()
-      resolve(accepted)
+      function close() {
+        if (!panel.isDestroyed()) panel.destroy()
+        resolve(accepted)
+      }
+      // 취소는 즉시 확정하되 Windows가 초점을 옮기는 도중에 뷰를 파괴하지 않는다.
+      if (fromBlur) setImmediate(close)
+      else close()
     }
     function cancel() {
       finish(false)
@@ -98,18 +103,23 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
       generation++
       armedAt = Number.POSITIVE_INFINITY
     }
+    function focused() {
+      return panel.isVisible() && panel.isFocused() && contents.isFocused()
+    }
     function focus() {
-      if (phase !== "open" || !panel.isVisible() || !panel.isFocused()) return
+      if (phase !== "open" || !focused()) return
       disarm()
       armedAt = performance.now() + consentDelay
       timer = setTimeout(() => {
-        if (ownsDocument() && panel.isVisible() && panel.isFocused())
-          contents.send("consent:arm", generation)
+        if (ownsDocument() && focused()) contents.send("consent:arm", generation)
       }, consentDelay)
     }
     signal.addEventListener("abort", cancel, { once: true })
+    const blur = draft ? () => finish(false, true) : disarm
     panel.on("focus", focus)
-    panel.on("blur", draft ? cancel : disarm)
+    panel.on("blur", blur)
+    contents.on("focus", focus)
+    contents.on("blur", blur)
     panel.on("hide", cancel)
     panel.on("closed", cancel)
     contents.on("render-process-gone", cancel)
@@ -125,8 +135,7 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
         phase === "open" &&
         value === generation &&
         performance.now() >= armedAt &&
-        panel.isVisible() &&
-        panel.isFocused()
+        focused()
       )
     }
     if (data.login)

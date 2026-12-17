@@ -136,14 +136,12 @@ test("R12-AC9 새 규칙 문서 하나를 별도로 승인하고 다른 파일�
       path: info.outputPath("create-first.png"),
       mask: [field(panel, "파일")],
     })
-    await panel.locator("main").focus()
-    await panel.keyboard.press("End")
-    await expect(panel.getByRole("button", { name: "만들기", exact: true })).toBeEnabled()
-    await panel.screenshot({
-      path: info.outputPath("create-last.png"),
-      mask: [field(panel, "파일")],
+    await answer(panel, "만들기", true, async () => {
+      await panel.screenshot({
+        path: info.outputPath("create-last.png"),
+        mask: [field(panel, "파일")],
+      })
     })
-    await answer(panel, "만들기")
   }
   const [result] = await Promise.all([create(plan), confirmCreation()])
   expect(result).toEqual({
@@ -205,18 +203,16 @@ for (const approve of [false, true]) {
     await expect(panel.getByRole("alertdialog")).toContainText("원본이 없습니다")
     expect(await readdir(folder)).toEqual([".git"])
     expect(creationJournal(home, folder)).toBeUndefined()
-    if (approve) {
-      await panel.locator("main").focus()
-      await panel.keyboard.press("End")
-      await expect(button(panel, "만들기")).toBeEnabled()
+    const capture = async () => {
+      await panel.screenshot({
+        path: info.outputPath("r1-consent.png"),
+        mask: [field(panel, "파일")],
+      })
     }
-    await panel.screenshot({
-      path: info.outputPath("r1-consent.png"),
-      mask: [field(panel, "파일")],
-    })
     const pid = await app.evaluate(() => process.pid)
     const closed = app.waitForEvent("close")
-    if (approve) await answer(panel, "만들기")
+    if (approve) await answer(panel, "만들기", true, capture)
+    else await capture()
     expect(process.kill(pid, "SIGKILL")).toBe(true)
     await closed
 

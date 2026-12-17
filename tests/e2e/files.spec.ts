@@ -1,9 +1,9 @@
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import type { ElectronApplication } from "playwright"
+import type { ElectronApplication, Page } from "playwright"
 import { editorProbe } from "../../src/main/files/external.fixture"
 import { chooseFolder } from "../omp/actions"
-import { answer, prompt } from "./consent"
+import { answer, leaveDocument, prompt } from "./consent"
 import { expect, test } from "./desktop"
 
 async function files(project: string, app: ElectronApplication, ko: boolean) {
@@ -277,23 +277,34 @@ test("R08-AC3 원본이 없어진 편집본은 격리된 창에서 읽은 뒤 �
   await review.click()
   await answer(await prompt(app), "확인", false)
   await expect(review).toBeEnabled()
-  const preview = await show()
-  const next = preview.getByRole("button", { name: "폐기 검토로" })
-  const closed = preview.waitForEvent("close")
-  await Promise.race([next.click(), closed])
-  await closed
-  const final = await prompt(app, "이 편집본을 영구히 폐기할까요?")
+  const loseFocus = async (dialog: Page) => {
+    const closed = dialog.waitForEvent("close")
+    await leaveDocument(app, dialog)
+    await closed
+    await expect(panel).toContainText("편집본을 유지했습니다.")
+    await expect(review).toBeEnabled()
+    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
+  }
+  const confirmDiscard = async () => {
+    const preview = await show()
+    const next = preview.getByRole("button", { name: "폐기 검토로" })
+    const closed = preview.waitForEvent("close")
+    await Promise.race([next.click(), closed])
+    await closed
+    return prompt(app, "이 편집본을 영구히 폐기할까요?")
+  }
+  await loseFocus(await show())
+  await loseFocus(await confirmDiscard())
+  const final = await confirmDiscard()
   const discard = final.getByRole("button", { name: "폐기", exact: true })
   await expect(final.getByRole("button", { name: "취소" })).toBeFocused()
-  await final.locator("main").focus()
-  await final.keyboard.press("End")
-  await expect(discard).toBeEnabled()
-  await discard.focus()
-  await final.keyboard.press("Enter")
-  await final.keyboard.press("Space")
-  await expect(discard).toBeVisible()
-  await final.screenshot({ path: info.outputPath("review-final.png") })
-  await answer(final, "폐기")
+  await answer(final, "폐기", true, async () => {
+    await discard.focus()
+    await final.keyboard.press("Enter")
+    await final.keyboard.press("Space")
+    await expect(discard).toBeVisible()
+    await final.screenshot({ path: info.outputPath("review-final.png") })
+  })
   await expect(review).toHaveCount(0)
   await expect(panel).toContainText("편집본을 폐기했습니다.")
   await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" })
