@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { writeFile } from "node:fs/promises"
 import { createServer, type ServerResponse } from "node:http"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test as desktop } from "./environment"
 
@@ -164,19 +163,4 @@ export const test = desktop.extend<{ chat: ReturnType<typeof provider> }>({
       await chat.close()
     }
   },
-})
-
-// 파일·도구 시험의 프로젝트는 앱 데이터 보호 영역과 겹치면 안 된다.
-export const toolTest = test.extend<{ toolRoot: string }>({
-  toolRoot: [
-    async ({ browserName }, use) => {
-      const dir = await mkdtemp(join(await realpath(tmpdir()), `omp-tools-${browserName}-`))
-      try {
-        await use(dir)
-      } finally {
-        await rm(dir, { recursive: true, force: true, maxRetries: 5 })
-      }
-    },
-    { auto: true },
-  ],
 })

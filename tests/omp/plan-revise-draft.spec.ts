@@ -1,12 +1,12 @@
 import { readdir } from "node:fs/promises"
 import { answer, prompt } from "../e2e/consent"
 import { button, connect, create } from "./actions"
-import { expect, toolTest as test } from "./chat-fixture"
+import { expect, test } from "./chat-fixture"
 
 test("R05-AC5 영문 다크와 강제 색에서 키보드로 수정을 요청해도 한글 초안이 남는다", async ({
   launch,
   ompEnv,
-  toolRoot: workspace,
+  project: workspace,
   chat,
 }, info) => {
   const app = await launch("ko", ompEnv, 1.5)
