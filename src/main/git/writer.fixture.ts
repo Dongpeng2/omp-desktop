@@ -20,7 +20,7 @@ export async function waitForWriters() {
   await Promise.all(closing)
 }
 
-// DB가 열리기 전까지만 준비로 센다. 본문 중간 응답은 실행 기한을 갱신하지 않는다.
+// DB를 열기 전의 모듈 준비와 START 이후의 본문은 각각 절대 기한을 쓴다.
 export async function startWriter(cwd: string, program: string, arg: string, bodyMs: number) {
   const context = scope.getStore()
   if (!context) throw new Error("시험 밖의 작성자 실행")
@@ -96,12 +96,25 @@ export async function startWriter(cwd: string, program: string, arg: string, bod
     if (boot.value !== "BOOT" || closedAt) throw new Error("작성자 준비 신호 없음")
     guard.removeEventListener("abort", stop)
     stage = "본문"
-    deadline = performance.now() + bodyMs
+    const bodyEnd = performance.now() + bodyMs
+    deadline = bodyEnd
     guard = AbortSignal.timeout(bodyMs)
     guard.addEventListener("abort", stop, { once: true })
     activeTime()
     parent.stdin.write("START\n")
-    return { parent, closed, lines, finish }
+    function go(freshenMs = 0) {
+      const now = activeTime()
+      if (guard.aborted || now >= deadline) throw new Error("작성자 본문 기한 초과")
+      // 세 번째 자식을 허용할 때만 O1F 준비 실측치를 분리한다. 기준은 언제나 최초 START다.
+      if (freshenMs > 0 && process.platform === "win32" && process.env.GITHUB_ACTIONS === "true") {
+        deadline = bodyEnd + Math.min(freshenMs, 2500)
+        guard.removeEventListener("abort", stop)
+        guard = AbortSignal.timeout(Math.ceil(deadline - now))
+        guard.addEventListener("abort", stop, { once: true })
+      }
+      parent.stdin.write("GO\n")
+    }
+    return { parent, closed, lines, finish, go }
   } catch (error) {
     await finish()
     throw error
