@@ -52,7 +52,12 @@ export function field(panel: Page, label: string) {
     .locator("dd")
 }
 
-export async function answer(panel: Page, action: string, accept = true) {
+export async function answer(
+  panel: Page,
+  action: string,
+  accept = true,
+  beforeClick?: () => Promise<void>,
+) {
   const approve = panel.getByRole("button", { name: action, exact: true })
   const cancel = panel.getByRole("button", { name: /^(취소|Cancel)$/ })
   await expect(approve).toBeVisible()
@@ -72,6 +77,7 @@ export async function answer(panel: Page, action: string, accept = true) {
         .toBeLessThanOrEqual(1)
     }
     await expect(approve).toBeEnabled()
+    await beforeClick?.()
   }
   const closed = panel.waitForEvent("close")
   await Promise.race([(accept ? approve : cancel).click(), closed])
