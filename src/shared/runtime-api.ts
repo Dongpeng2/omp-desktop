@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { operation } from "./ipc"
 import { approvalMode, connectionState, projectSchema } from "./runtime"
+import { recordDefinition } from "./setting-record"
 
 const empty = z.strictObject({})
 const path = z.string().min(1).max(32767)
@@ -66,7 +67,44 @@ const recordedFile = z.strictObject({
 const records = z.strictObject({ global: recordedFile, project: recordedFile })
 export type RecordedSettings = z.infer<typeof records>
 
+const settingId = z
+  .string()
+  .max(100)
+  .regex(/^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)*$/)
+  .refine(
+    (id) =>
+      !id
+        .split(".")
+        .some((part) => part === "constructor" || part === "prototype" || part === "__proto__") &&
+      !!recordDefinition(id),
+  )
+const recordValue = z.union([recordedFlag, z.int().min(0).max(99)])
+export const singleRecord = z
+  .strictObject({ id: settingId, global: recordValue, project: recordValue })
+  .refine((record) => {
+    const row = recordDefinition(record.id)
+    if (!row) return false
+    function valid(value: z.infer<typeof recordValue>) {
+      if (typeof value === "string") return true
+      return row?.type === "boolean"
+        ? typeof value === "boolean"
+        : typeof value === "number" && value < (row?.choices?.length ?? 0)
+    }
+    return valid(record.global) && valid(record.project)
+  })
+export type SettingRecord = z.infer<typeof singleRecord>
+
 export const runtimeApi = {
+  settingRecord: operation(
+    "runtime:settingRecord",
+    z.strictObject({
+      candidateId: z.uuid(),
+      projectId: z.uuid(),
+      workspaceId: z.uuid(),
+      id: settingId,
+    }),
+    singleRecord,
+  ),
   recordedSettings: operation(
     "runtime:recordedSettings",
     z.strictObject({ candidateId: z.uuid(), projectId: z.uuid(), workspaceId: z.uuid() }),

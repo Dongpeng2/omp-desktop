@@ -1038,6 +1038,32 @@ test("R11-AC7 열려 있는 세션과 선택한 작업 위치의 파일만 읽�
   expect(start).not.toHaveBeenCalled()
 })
 
+test("R11-AC7 한 항목 확인도 현재 위치와 신뢰를 재검사하고 다른 경로의 기록을 반환하지 않는다", async () => {
+  const { key, sessions, request, start, db, file, project, projects } = await connected()
+  const original =
+    "tui:\n  autoGraph: smart\n  vimMode: true\nmodelRoles: {default: private/other}\n"
+  writeFileSync(file, original)
+  const target = { projectId: key.projectId, workspaceId: key.workspaceId }
+  const read = () => sessions.settingRecord(target, "19.6.1", "tui.autoGraph")
+  expect(read()).toStrictEqual({ id: "tui.autoGraph", global: "unset", project: 1 })
+  expect(() =>
+    sessions.settingRecord({ ...target, workspaceId: randomUUID() }, "19.6.1", "tui.autoGraph"),
+  ).toThrow("stale")
+  db.exec("UPDATE appState SET selectedSessionId=NULL")
+  expect(read()).toMatchObject({ project: 1 })
+  await expect(
+    sessions.revoke(key.projectId, async () => {
+      expect(read).toThrow("stale")
+      throw new DesktopError("cancelled")
+    }),
+  ).rejects.toThrow("cancelled")
+  projects.revoke(key.projectId, project.revision)
+  expect(read).toThrow("denied")
+  expect(readFileSync(file, "utf8")).toBe(original)
+  expect(request).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+})
+
 test("R11-AC7 신뢰 철회 중과 확정 뒤에는 저장된 설정을 확인하지 않는다", async () => {
   const { key, sessions, project, projects } = await connected()
   const read = () => sessions.recordedSettings(key)

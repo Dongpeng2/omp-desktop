@@ -5,6 +5,7 @@ import type { ChatState } from "../../src/shared/chat"
 import { answer, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
+import { expectedVersion } from "./environment"
 
 test.describe.configure({ timeout: 120_000 })
 
@@ -52,11 +53,30 @@ test("R04-AC6·7 대기 제거와 중단: 중복의 첫 항목만 제거하고 �
   ompEnv,
   chat,
 }, info) => {
+  // 같은 버전의 전후 화면은 같은 배율로 비교한다. CI의 19.6.0은 기본 배율이다.
+  const app = await launch("ko", ompEnv, expectedVersion === "19.6.1" ? 1.5 : undefined)
   const { page, input, history, queue, held, status, send, pair } = await begin(
-    await launch("ko", ompEnv),
+    app,
     workspace,
     chat,
   )
+  const window = await app.browserWindow(page)
+  const initial = await window.evaluate((win) => win.getBounds())
+  try {
+    await window.evaluate((win) => win.setSize(640, 440))
+    await input.focus()
+    await expect(input).toBeFocused()
+    await expect(button(page, "추가 지시")).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("steering-small.png") })
+    const guidance = page.getByText(/^OMP는 충돌 시/)
+    await guidance.scrollIntoViewIfNeeded()
+    await expect(guidance).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("steering-hint-small.png") })
+    await input.scrollIntoViewIfNeeded()
+    await expect(input).toBeFocused()
+  } finally {
+    await window.evaluate((win, bounds) => win.setBounds(bounds), initial)
+  }
   await pair()
   await send("남은 후속", "후속 요청")
   await send("첫 지시", "추가 지시")

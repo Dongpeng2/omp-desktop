@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import { isMap, isScalar, type YAMLMap } from "yaml"
+import type { SettingVersion } from "../../shared/runtime-api"
+import { recordDefinition } from "../../shared/setting-record"
 import { settings } from "../../shared/settings-definitions"
 import { DesktopError } from "../ipc"
 import { parseConfig, type RecordedFile, readRecordedProfile } from "./profile"
@@ -27,7 +29,56 @@ function block(node: unknown, path: string) {
   return node
 }
 
-// 19.6.0·19.6.1에서 이주·환경 덮어쓰기 없는 네 기록만 읽는다. 쓰기 목록과 별개다.
+function scalar(file: RecordedFile | undefined, path: string) {
+  if (!file) return "absent"
+  if (!file.doc.contents) return "unset"
+  let node: unknown = file.doc.contents
+  let key = path
+  for (;;) {
+    const parent = block(node, key)
+    if (!parent) return "unknown"
+    const dot = key.indexOf(".")
+    node = parent.get(dot < 0 ? key : key.slice(0, dot), true)
+    if (node === undefined) return "unset"
+    if (dot < 0) break
+    key = key.slice(dot + 1)
+  }
+  if (!isScalar(node) || !node.range) return "unknown"
+  const { value, range } = node
+  return { value, raw: file.text.slice(range[0], range[1]) }
+}
+
+function flag({ value, raw }: { value: unknown; raw: string }) {
+  return typeof value === "boolean" && raw === String(value) ? value : ("unknown" as const)
+}
+
+export function readSettingRecord(
+  cwd: string,
+  expectedFingerprint: string,
+  version: SettingVersion,
+  id: string,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const row = recordDefinition(id, version)
+  if (!row) throw new DesktopError("unsupported")
+  const records = readRecordedProfile(cwd, expectedFingerprint, env, (file) => {
+    const node = scalar(file, id)
+    if (typeof node === "string") return node
+    if (row.type === "boolean") return flag(node)
+    const { value, raw } = node
+    if (typeof value !== "string") return "unknown" as const
+    const plain =
+      raw === value &&
+      /^[a-z][a-z0-9_-]*$/i.test(raw) &&
+      !/^(y|n|yes|no|on|off|true|false|null)$/i.test(raw)
+    if (!plain && raw !== `'${value}'` && raw !== `"${value}"`) return "unknown" as const
+    const index = row.choices?.findIndex(([option]) => option === value) ?? -1
+    return index >= 0 ? index : ("unknown" as const)
+  })
+  return { id, ...records }
+}
+
+// 요약표와 쓰기 허용 목록은 개별 항목 판독과 무관하다.
 type Status = "absent" | "unset" | "unknown"
 type Preset = "unicode" | "nerd" | "ascii"
 
@@ -37,24 +88,10 @@ function projectSettings(file: RecordedFile | undefined) {
     path: "colorBlindMode" | "tui.scrollbar" | "model.loopGuard.checkAssistantContent",
   ): boolean | Status
   function read(path: string) {
-    if (!file) return "absent"
-    if (!file.doc.contents) return "unset"
-    let node: unknown = file.doc.contents
-    let key = path
-    for (;;) {
-      const parent = block(node, key)
-      if (!parent) return "unknown"
-      const dot = key.indexOf(".")
-      node = parent.get(dot < 0 ? key : key.slice(0, dot), true)
-      if (node === undefined) return "unset"
-      if (dot < 0) break
-      key = key.slice(dot + 1)
-    }
-    if (!isScalar(node) || !node.range) return "unknown"
-    const { value, range } = node
-    const raw = file.text.slice(range[0], range[1])
-    if (path !== "symbolPreset")
-      return typeof value === "boolean" && raw === String(value) ? value : "unknown"
+    const node = scalar(file, path)
+    if (typeof node === "string") return node
+    if (path !== "symbolPreset") return flag(node)
+    const { value, raw } = node
     if (value !== "unicode" && value !== "nerd" && value !== "ascii") return "unknown"
     return raw === value || raw === `'${value}'` || raw === `"${value}"` ? value : "unknown"
   }

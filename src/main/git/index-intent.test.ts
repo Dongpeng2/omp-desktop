@@ -1,13 +1,11 @@
-import { spawn } from "node:child_process"
 import { hash, randomUUID } from "node:crypto"
-import { once } from "node:events"
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
 import { expect, test } from "vitest"
 import { bindIndexLock, confirmIndexIntent, indexIntent } from "./index-intent"
+import { startWriter } from "./writer.fixture"
 
 const original = Buffer.alloc(64, 3)
 const candidate = Buffer.alloc(64, 7)
@@ -153,6 +151,9 @@ import { DatabaseSync } from "node:sqlite"
 import { createInterface } from "node:readline"
 import assert from "node:assert/strict"
 import { indexIntent, bindIndexLock } from ${JSON.stringify(new URL("./index-intent.ts", import.meta.url).href)}
+const lines = createInterface({input:process.stdin})[Symbol.asyncIterator]()
+console.log("BOOT")
+assert.equal((await lines.next()).value, "START")
 const [approval, current, bytes] = JSON.parse(process.argv[1])
 const db = new DatabaseSync("intent.db")
 db.exec(\`PRAGMA synchronous=FULL;
@@ -163,7 +164,6 @@ const row = indexIntent(approval, current)
 assert(row)
 const saved = JSON.stringify(row)
 db.prepare("INSERT INTO intents VALUES(?)").run(saved)
-const lines = createInterface({input:process.stdin})[Symbol.asyncIterator]()
 console.log("CREATE")
 const bound = bindIndexLock(row, current, (await lines.next()).value)
 assert(bound)
@@ -191,18 +191,14 @@ function reopen(path: string) {
 
 test.each(["created", "received", "prepared", "interrupted", "published", "reused"])(
   "SQLite: %s 시점 부모 종료 뒤 DB를 다시 열어 의도·잠금 기록과 합성 인덱스를 대조한다",
+  { timeout: 20000 },
   async (step) => {
     const home = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-index-intent-"))
     const path = join(home, "intent.db")
     const args = JSON.stringify([approved, current, candidate.toString("hex")])
-    const parent = spawn(process.execPath, ["--input-type=module", "-e", writer, args], {
-      cwd: home,
-      env: { SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home },
-      windowsHide: true,
-      timeout: 4000,
-    })
-    const closed = once(parent, "close")
-    const lines = createInterface({ input: parent.stdout })[Symbol.asyncIterator]()
+    using cleanup = new DisposableStack()
+    cleanup.defer(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
+    const { parent, closed, lines, finish } = await startWriter(home, writer, args, 4000)
     try {
       expect((await lines.next()).value).toBe("CREATE")
       expect(reopen(path)).toStrictEqual({ ...approved, lockIdentity: null })
@@ -251,9 +247,8 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
           : { index: "original", lock: "unverified" },
       )
     } finally {
-      if (parent.exitCode === null && !parent.signalCode) parent.kill()
-      await closed
-      rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+      // 합성 인덱스는 다시 연 원장의 판독까지 4초 안에 확인한다.
+      await finish(performance.now())
     }
   },
 )
