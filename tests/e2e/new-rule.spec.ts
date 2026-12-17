@@ -382,9 +382,7 @@ for (const lang of ["ko", "en"]) {
       await rm(lock)
       git(home, folder, "config", "core.splitIndex", "true")
       await compare.click()
-      await expect(preview.getByRole("status")).toContainText(
-        ko ? "이 Git 구성" : "this Git setup",
-      )
+      await expect(preview.getByRole("status")).toContainText(ko ? "이 Git 구성" : "this Git setup")
       await expect(preview).toContainText(tddHeading)
       await expect(preview.getByRole("button")).toHaveCount(0)
       await shot("split")
@@ -566,9 +564,7 @@ test("R01-AC3·R12-AC9 자동 언어에서는 앱 표시 언어로 작성하고 
   await button(initial, "문서 확인").click()
   await initial.getByRole("checkbox", { name: "TDD" }).check()
   await button(initial, "변경 내용 비교").click()
-  await expect(initial.getByRole("region", { name: "변경 내용" })).toContainText(
-    "테스트 우선 개발",
-  )
+  await expect(initial.getByRole("region", { name: "변경 내용" })).toContainText("테스트 우선 개발")
   await initial.keyboard.press("Escape")
 
   const app = await launch("fr")
