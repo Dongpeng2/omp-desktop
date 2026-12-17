@@ -5,6 +5,7 @@ import type { ElectronApplication } from "playwright"
 import { chooseFolder } from "../omp/actions"
 import { answer, field, prompt } from "./consent"
 import { expect, test } from "./desktop"
+import { typeShell } from "./terminal"
 
 test("R08-AC4·5 확인한 CMD 한 탭의 실제 경로와 접기·다시 열기, 명령 실행과 종료 취소", async ({
   home,
@@ -32,7 +33,7 @@ test("R08-AC4·5 확인한 CMD 한 탭의 실제 경로와 접기·다시 열기
   await expect(panel.locator(".xterm-rows:visible")).toContainText("terminal-work")
   await expect(input).toBeFocused()
   const path = join(root, "direct.txt")
-  await page.keyboard.type("echo DIRECT>direct.txt")
+  await typeShell(app, page, "echo DIRECT>direct.txt")
   await page.keyboard.press("Enter")
   await expect.poll(() => readFile(path, "utf8").catch(() => undefined)).toBe("DIRECT\r\n")
   await page.keyboard.press("Control+Backquote")
@@ -95,9 +96,9 @@ test("R08-AC4 셸 재조회에 실패해도 종료 코드와 탭을 닫은 뒤 �
   home,
   launch,
 }, info) => {
-  const { page, panel, root, open, tabs, shell } = await singleShell(launch, home)
+  const { app, page, panel, root, open, tabs, shell } = await singleShell(launch, home)
   await open("cmd")
-  await page.keyboard.type("exit 17")
+  await typeShell(app, page, "exit 17")
   await page.keyboard.press("Enter")
   const stopped = panel.getByText("셸 종료 · 코드 17", { exact: true })
   await expect(stopped).toBeVisible({ timeout: 14000 })
@@ -134,7 +135,9 @@ test("R08-AC4 접힌 터미널은 출력 창 8개를 넘겨도 트레이에서 �
   await open("powershell")
   // 호스팅 Windows의 Management 자동 로드 대신 PowerShell의 기본 .NET 스트림을 쓴다.
   // 쓰기와 동시에 읽을 수 있게 하고 마지막 줄의 일부는 다음 변경까지 남겨 둔다.
-  await page.keyboard.type(
+  await typeShell(
+    app,
+    page,
     [
       "$r=[IO.StreamReader]::new([IO.File]::Open(($pwd.Path+'\\build.log'),'Open','Read','ReadWrite'))",
       "$watch=[IO.FileSystemWatcher]::new($pwd.Path,'build.log')",
@@ -223,7 +226,7 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
   const { app, page, tabs, live, root, open, shell } = await singleShell(launch, home)
   await open("cmd")
   const cmd = live.locator(".xterm-rows")
-  await page.keyboard.type("chcp 65001")
+  await typeShell(app, page, "chcp 65001")
   await page.keyboard.press("Enter")
   await expect(cmd).toContainText("65001")
   await page.keyboard.type("echo ")
@@ -266,7 +269,9 @@ test("R08-AC4 복수 탭은 키 조합·한글 확정·여러 줄 입력·종료
       .toBe(n.toUpperCase() + "\r\n")
   await open("powershell")
   await expect(tabs).toHaveText(["CMD · 1", "Windows PowerShell · 2"])
-  await page.keyboard.type(
+  await typeShell(
+    app,
+    page,
     "'SECOND' | ForEach-Object { [IO.File]::WriteAllText(($pwd.Path+'\\from-ps.txt'), $_+[Environment]::NewLine) }",
   )
   await page.keyboard.press("Enter")
@@ -430,7 +435,9 @@ test("R08-AC4·5 / R14 강제 종료는 셸 자식까지 회수하고 원래 탭
   const { app, page, open, root } = await singleShell(launch, home)
   await open("cmd")
   const childPath = join(root, "owned.txt")
-  await page.keyboard.type(
+  await typeShell(
+    app,
+    page,
     "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText(($pwd.Path+'\\owned.txt'),$PID);[Threading.Thread]::Sleep(90000)\"",
   )
   await page.keyboard.press("Enter")
@@ -488,7 +495,7 @@ test("R08-AC4·5 Git Bash와 CMD는 선택한 폴더에서만 입력을 받고 �
   const next = join(home, "shell-second")
   await mkdir(next)
   await open("cmd")
-  await page.keyboard.type("echo ONLY_FIRST")
+  await typeShell(app, page, "echo ONLY_FIRST")
   await page.keyboard.press("Enter")
   const nav = page.getByRole("navigation")
   await chooseFolder(app, next)
@@ -505,7 +512,7 @@ test("R08-AC4·5 Git Bash와 CMD는 선택한 폴더에서만 입력을 받고 �
   await answer(permit, "터미널 열기")
   const focus = live.locator("textarea.xterm-helper-textarea")
   await expect(focus).toBeFocused({ timeout: 18000 })
-  await page.keyboard.type("echo SECOND >second.txt")
+  await typeShell(app, page, "echo SECOND >second.txt")
   await page.keyboard.press("Enter")
   await expect
     .poll(() => readFile(join(next, "second.txt"), "utf8").catch(() => ""), { timeout: 10000 })
@@ -516,7 +523,7 @@ test("R08-AC4·5 Git Bash와 CMD는 선택한 폴더에서만 입력을 받고 �
   await expect(tabs).toHaveText(["CMD · 1"])
   await expect(focus).toBeFocused()
   await expect(live).toContainText("ONLY_FIRST")
-  await page.keyboard.type("echo FIRST >first.txt")
+  await typeShell(app, page, "echo FIRST >first.txt")
   await page.keyboard.press("Enter")
   await expect
     .poll(() => readFile(join(root, "first.txt"), "utf8").catch(() => ""))
@@ -549,7 +556,7 @@ test("R08-AC4·5 Git Bash와 CMD는 선택한 폴더에서만 입력을 받고 �
   expect(compact?.width).toBe(original?.width)
   expect(compact?.height).toBe(original?.height)
   await page.screenshot({ path: info.outputPath("terminal-bash.png") })
-  await page.keyboard.type("exit 7")
+  await typeShell(app, page, "exit 7")
   await page.keyboard.press("Enter")
   await expect(panel.getByRole("status")).toContainText("코드 7", { timeout: 13000 })
   await page.screenshot({ path: info.outputPath("terminal-bash-ended.png") })
@@ -601,7 +608,7 @@ test("R08-AC4·5 150% Git Bash가 좁은 패널에서 커서와 전체 명령을
       }, command.length),
     )
     .toEqual({ compact: true, scrollable: true, oneLine: true, crossesViewport: true })
-  await page.keyboard.type(command)
+  await typeShell(app, page, command)
   await expect.poll(() => live.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
   await expect
     .poll(() =>
