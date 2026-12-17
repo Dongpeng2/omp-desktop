@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [작업 추적표](development/task-tracker.md)의 기능별 병합 지점은 [기존 규칙 승인 #17](work-log/2026-12-15.md#t12-기존-문서의-검토와-한-번의-승인), [하버 블루·P5 #18](https://github.com/Dongpeng2/omp-desktop/pull/18), [CLI 공유 기준 #19](work-log/2026-12-15.md#t11-cli와-공유하는-설정과-인증), [변경 보기 #20](https://github.com/Dongpeng2/omp-desktop/pull/20), [에이전트 정의 비교 #21](work-log/2026-12-15.md#t06-정의-비교-병합과-todo-인계), [오른쪽 TODO #22](https://github.com/Dongpeng2/omp-desktop/pull/22), [인덱스 미리보기 #24](https://github.com/Dongpeng2/omp-desktop/pull/24), [Windows 시험 복구 #26](https://github.com/Dongpeng2/omp-desktop/pull/26), [복구 시험 정리 #27](https://github.com/Dongpeng2/omp-desktop/pull/27), [CLI 설정 탐색·파일 기록 #25](https://github.com/Dongpeng2/omp-desktop/pull/25)까지다. [#31 한도 표시 계약](https://github.com/Dongpeng2/omp-desktop/pull/31)과 [#35 기존 인증 검증 근거](https://github.com/Dongpeng2/omp-desktop/pull/35)는 실제 계정 연결을 의미하지 않는다. [#36 독립 검토 기준](work-log/2026-12-15.md#독립-검토-역할-전환과-windows-재개-조건)부터 reviewer는 GPT-6.3 ASTRA다. v1.0은 미완료다.
+**현재 상태**: [중간 안정화 병합 기록](work-log/2026-12-17.md#중간-안정화와-기존-pr-통합) · [작업 추적표](development/task-tracker.md). 기존 13건 중 12건을 병합하고 #37은 #54와 대조해 중복으로 닫았다. [S02](https://github.com/Dongpeng2/omp-desktop/pull/53)의 두 Worktree 편집기·셸 격리는 완료했다. AT08 전체나 v1.0 출시는 인수하지 않았다.
 
-**다음 행동**: [일반 PR과 전체 검사 기준](testing/test-strategy.md#windows-ci-선택)과 [기존 실패의 재검증 범위](work-log/2026-12-16.md#일반-pr과-전체-windows-검사-분리)를 대조하고 [S02 #53](https://github.com/Dongpeng2/omp-desktop/pull/53)과 #48·#40의 최종 실행을 확인한다. S02 병합 전에는 S03을 시작하지 않는다. [기존 보류 근거](work-log/2026-12-16.md#세션별-작업-지시로-인계) · [기존 화면 전후 비교](work-log/2026-12-14.md#q19-기존-화면-검수) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: [최종 main 검증 기록](work-log/2026-12-17.md#중간-안정화와-기존-pr-통합)을 확인한 뒤 [S03](development/session-prompts.md#s03--작업-위치의-skill-폴더-확인--t12)으로 재개한다. `feat/t12-skills-inspection`(`bd8d901`)과 최신 main의 차이를 확인한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
