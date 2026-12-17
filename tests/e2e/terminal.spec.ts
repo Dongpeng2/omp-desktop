@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process"
-import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
 import { chooseFolder } from "../omp/actions"
@@ -91,6 +91,38 @@ async function singleShell(launch: (lang?: string) => Promise<ElectronApplicatio
   return { app, page, panel, shell, tabs, live, root, open }
 }
 
+test("R08-AC4 셸 재조회에 실패해도 종료 코드와 탭을 닫은 뒤 다시 확인할 방법이 남는다", async ({
+  home,
+  launch,
+}, info) => {
+  const { page, panel, root, open, tabs, shell } = await singleShell(launch, home)
+  await open("cmd")
+  await page.keyboard.type("exit 17")
+  await page.keyboard.press("Enter")
+  const stopped = panel.getByText("셸 종료 · 코드 17", { exact: true })
+  await expect(stopped).toBeVisible({ timeout: 14000 })
+  await page.keyboard.press("Control+Backquote")
+  await expect(panel).toBeHidden()
+  const moved = root + "-moved"
+  await rename(root, moved)
+  await page.keyboard.press("Control+Backquote")
+  const alert = panel.getByRole("alert")
+  const retry = alert.getByRole("button", { name: "다시 확인" })
+  await expect(retry).toBeVisible()
+  await expect(alert).toContainText("폴더 신뢰와 실제 경로를 다시 확인하세요.")
+  await panel.screenshot({ path: info.outputPath("shell-moved.png") })
+  await expect(stopped).toBeVisible()
+  await panel.getByRole("button", { name: "탭 닫기", exact: true }).click()
+  await expect(tabs).toHaveCount(0)
+  await panel.screenshot({ path: info.outputPath("shell-stopped-closed.png") })
+  await expect(alert).toContainText("폴더 신뢰와 실제 경로를 다시 확인하세요.")
+  await expect(panel.getByRole("button", { name: "새 터미널" })).toBeDisabled()
+  await rename(moved, root)
+  await retry.click()
+  await expect(shell).toBeEnabled({ timeout: 9500 })
+  await expect(alert).toHaveCount(0)
+  await expect(tabs).toHaveCount(0)
+})
 test("R08-AC4 접힌 터미널은 출력 창 8개를 넘겨도 트레이에서 정상 종료한다", async ({
   home,
   launch,

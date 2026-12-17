@@ -47,7 +47,7 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
   git("add", "hello.txt")
   git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
   const initial = git("rev-parse", "HEAD")
-  const indexEntry = git("ls-files", "--stage", "--", "hello.txt")
+  const initialIndex = git("ls-files", "--stage")
   const app = await launch("ko", { ...ompEnv, ProgramFiles })
   const page = await connect(app, folder)
   const main = page.getByRole("main")
@@ -251,7 +251,7 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     await expect(stat(join(folder, file))).rejects.toMatchObject({ code: "ENOENT" })
   }
   expect(await readFile(join(folder, "hello.txt"), "utf8")).toBe("BASE")
-  expect(git("ls-files", "--stage", "--", "hello.txt")).toBe(indexEntry)
+  expect(git("ls-files", "--stage")).toBe(initialIndex)
   expect(git("rev-parse", "HEAD")).toBe(initial)
   expect(git("branch", "--show-current")).toBe("main")
 })
