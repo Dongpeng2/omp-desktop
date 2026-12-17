@@ -2,6 +2,7 @@ import { constants } from "node:fs"
 import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import { DesktopError } from "../ipc"
+import { matchesReceipt } from "./interrupted"
 import { validateName } from "./objects"
 import { actor, assertScope, type Context, expected, type Manifest, readRef } from "./records"
 import { loadCheckpoint, verifyIndex } from "./snapshot"
@@ -167,16 +168,7 @@ function proofs(ctx: Context, point: Manifest) {
         row.stagedName === `.omp-desktop-${id}.stage` &&
         row.detachedName === `.omp-desktop-${id}.held`,
     )
-    check(
-      intent.kind === row.kind &&
-        JSON.stringify(intent) === row.intent &&
-        row.checkpointId === ("checkpointId" in intent ? intent.checkpointId : null) &&
-        row.runId === ("runId" in intent ? intent.runId : null) &&
-        row.toolCallId === ("toolCallId" in intent ? intent.toolCallId : null) &&
-        row.sourceId === ("sourceId" in intent ? intent.sourceId : null) &&
-        row.restoreId === ("restoreId" in intent ? intent.restoreId : null) &&
-        ("restoreId" in intent || row.ordinal === 0),
-    )
+    check(matchesReceipt(row, intent) && JSON.stringify(intent) === row.intent)
     const atWrite = await index(row.indexRef)
     if (atWrite.git) {
       const path = relativePath.toUpperCase()
@@ -193,6 +185,7 @@ function proofs(ctx: Context, point: Manifest) {
     const expectedHash = desired.exists ? desired.sha256 : "absent"
     check(
       preHash !== expectedHash &&
+        (intent.kind !== "rule-create" || (!pre.exists && expectedHash === intent.sha256)) &&
         (!pre.exists ||
           (pre.identity !== row.stagedIdentity && pre.identity !== row.parentIdentity)) &&
         row.stagedIdentity !== row.parentIdentity,

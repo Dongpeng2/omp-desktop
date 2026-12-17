@@ -13,34 +13,81 @@ import {
 import { assertDocument } from "../files/browse"
 import { decodeFile } from "../files/codec"
 import { DesktopError } from "../ipc"
-import { captureIndex, indexVersion, inspectIndex } from "../protection/git-index"
+import { captureIndex, indexVersion, inspectIndex, isIndexLink } from "../protection/git-index"
 import { inspectFile } from "../protection/objects"
-import type { WorkspaceContext } from "../protection/records"
+import type { OwnerContext, WorkspaceContext, Write } from "../protection/records"
 import { publish } from "../protection/writer"
 import { captureProjectDocuments } from "./project-documents"
-import { previewProjectTemplates, siblings } from "./project-templates"
+import { previewProjectTemplates, siblings, type TemplateLanguage } from "./project-templates"
 
 type Request = FileTarget & { reviewId: string }
-type PlannedChange = RuleChange & { output?: { after: Buffer; sha256: string } }
+export type Application = Request & { planId: string; document: RuleDocument }
+type Confirm = (ctx: WorkspaceContext, document: RuleDocument, suggestion: string) => Promise<void>
+type Guard = (ctx: WorkspaceContext, document: RuleDocument) => void
+type PlannedChange = Extract<RuleChange, { kind: "create" | "append" }> & {
+  after: Buffer
+  sha256: string
+}
 type Plan = {
   keys: readonly RuleKey[]
-  index?: object
+  index: object
   changes: Map<RuleDocument, PlannedChange>
 }
 type Review = {
+  language: TemplateLanguage
   reviewId: string
   target: FileTarget
   generation: string
   context: WorkspaceContext
   snapshot?: object
   planId?: string
-  plan?: Plan
+  plan?: Plan | "unsupported"
+}
+
+function canCreate(document: RuleDocument, keys: readonly RuleKey[]) {
+  return document === "AGENTS.md" && keys.every((key) => key === "tdd" || key === "sdd")
+}
+
+type CreationGrant = {
+  owner: WorkspaceContext
+  workspaceId: string
+  rootIdentity: string
+  generation: string
+  reviewId: string
+  planId: string
+  sha256: string
+  indexRef: string
+}
+
+const creations = new WeakMap<Write, CreationGrant>()
+
+export function consumeRuleCreation(ctx: OwnerContext, write: Write): boolean {
+  const grant = creations.get(write)
+  if (!grant) return false
+  creations.delete(write)
+  const { actor, after, index } = write
+  return (
+    ctx === grant.owner &&
+    ctx.workspaceId === grant.workspaceId &&
+    ctx.root.identity === grant.rootIdentity &&
+    ctx.generation === grant.generation &&
+    actor.kind === "rule-create" &&
+    actor.reviewId === grant.reviewId &&
+    actor.planId === grant.planId &&
+    actor.sha256 === grant.sha256 &&
+    after !== null &&
+    hash("sha256", after) === grant.sha256 &&
+    hash("sha256", JSON.stringify(index)) === grant.indexRef
+  )
 }
 
 export class RulePreview {
   private slot?: Review
 
-  constructor(private readonly context: (target: FileTarget) => WorkspaceContext) {}
+  constructor(
+    private readonly context: (target: FileTarget) => WorkspaceContext,
+    private readonly language: () => TemplateLanguage,
+  ) {}
 
   reset() {
     if (this.slot) {
@@ -48,6 +95,19 @@ export class RulePreview {
       this.slot.plan = undefined
     }
     this.slot = undefined
+  }
+
+  reject({ projectId, workspaceId, reviewId, planId }: Application) {
+    const slot = this.slot
+    // 진행 중인 승인은 이미 plan을 꺼냈다. 뒤늦게 거절된 중복 요청으로 닫지 않는다.
+    if (
+      slot?.plan &&
+      slot.reviewId === reviewId &&
+      slot.planId === planId &&
+      slot.target.projectId === projectId &&
+      slot.target.workspaceId === workspaceId
+    )
+      this.reset()
   }
 
   close(reviewId: string, planId?: string) {
@@ -62,7 +122,7 @@ export class RulePreview {
   }
 
   private check(slot: Review, current?: WorkspaceContext) {
-    if (this.slot !== slot) throw new DesktopError("stale")
+    if (this.slot !== slot || this.language() !== slot.language) throw new DesktopError("stale")
     const ctx = current ?? this.context(slot.target)
     if (
       ctx.projectId !== slot.target.projectId ||
@@ -81,7 +141,13 @@ export class RulePreview {
     const target = { projectId, workspaceId }
     const context = this.context(target)
     const reviewId = randomUUID()
-    const slot: Review = { reviewId, target, generation: context.generation, context }
+    const slot: Review = {
+      reviewId,
+      target,
+      generation: context.generation,
+      context,
+      language: this.language(),
+    }
     this.slot = slot
     try {
       this.check(slot, context)
@@ -107,10 +173,12 @@ export class RulePreview {
     return slot
   }
 
-  private async verified(slot: Review) {
+  private async verified(slot: Review, kind?: "create" | "append") {
     try {
       const snapshot = await captureProjectDocuments(this.check(slot))
       this.check(slot)
+      if (kind === "create" && snapshot.documents["AGENTS.md"].kind !== "missing")
+        throw new DesktopError("conflict")
       if (!isDeepStrictEqual(slot.snapshot, snapshot)) throw new DesktopError("stale")
       return snapshot.documents
     } catch (error) {
@@ -140,11 +208,6 @@ export class RulePreview {
 
     const changes = new Map<RuleDocument, PlannedChange>()
     const files: RuleChange[] = []
-    function add(file: RuleChange, after?: Buffer) {
-      const output = after && { after, sha256: hash("sha256", after) }
-      changes.set(file.name, { ...file, output })
-      files.push(file)
-    }
     for (const name of ruleNames) {
       if (
         name !== "AGENTS.md" &&
@@ -153,52 +216,66 @@ export class RulePreview {
         continue
       const source = documents[name]
       if (source.kind === "name" || source.kind === "unreadable") {
-        add({ name, kind: "blocked", reason: source.kind })
+        files.push({ name, kind: "blocked", reason: source.kind })
         continue
       }
-      const result = previewProjectTemplates(name, source.document, keys, {})
+      const result = previewProjectTemplates(slot.language, name, source.document, keys)
       const { kind } = result
-      if (kind === "conflict") add({ name, kind: "blocked", reason: result.reason })
-      else if (kind === "unchanged") add({ name, kind })
+      if (kind === "conflict") files.push({ name, kind: "blocked", reason: result.reason })
+      else if (kind === "unchanged") files.push({ name, kind })
       else if (kind === "review")
-        add({
+        files.push({
           name: "AGENTS.md",
           kind,
           blocked: result.blocked,
           suggestion: result.suggestion,
         })
-      else
-        add(
-          { name, kind, suggestion: result.suggestion },
-          kind === "append" ? result.bytes : undefined,
-        )
-    }
-    let index: object | undefined
-    if (files.some((file) => file.kind === "append")) {
-      const { root, repository, objects } = this.check(slot)
-      let readOnly: RuleComparison["readOnly"]
-      try {
-        index = await inspectIndex(root, repository, objects)
-      } catch (error) {
-        if (
-          !(error instanceof DesktopError) ||
-          (error.code !== "conflict" && error.code !== "unsupported")
-        )
-          throw error
-        readOnly = error.code
+      else {
+        const file: RuleChange = { name, kind, suggestion: result.suggestion }
+        files.push(file)
+        if (kind === "append" || canCreate(name, keys))
+          changes.set(name, { ...file, after: result.bytes, sha256: hash("sha256", result.bytes) })
       }
-      this.check(slot)
-      if (slot.planId !== planId) throw new DesktopError("stale")
-      if (readOnly) return { planId, files, readOnly }
     }
+    if (!changes.size) {
+      slot.plan = "unsupported"
+      return { planId, files }
+    }
+    const { root, repository, objects } = this.check(slot)
+    const creation = changes.get("AGENTS.md")?.kind === "create"
+    const index = await inspectIndex(
+      root,
+      repository,
+      objects,
+      creation ? "AGENTS.md" : undefined,
+    ).catch((error) => {
+      if (
+        error instanceof DesktopError &&
+        (error.code === "conflict" || error.code === "unsupported")
+      )
+        return error.code
+      throw error
+    })
+    this.check(slot)
+    if (slot.planId !== planId) throw new DesktopError("stale")
+    if (typeof index === "string") return { planId, files, readOnly: index }
     slot.plan = { keys, index, changes }
     return { planId, files }
   }
 
-  async apply(
-    request: Request & { planId: string; document: RuleDocument },
-    confirm: (ctx: WorkspaceContext, document: RuleDocument, suggestion: string) => Promise<void>,
-    guard: (ctx: WorkspaceContext, document: RuleDocument) => void,
+  apply(request: Application, confirm: Confirm, guard: Guard) {
+    return this.commit("append", request, confirm, guard)
+  }
+
+  create(request: Application, confirm: Confirm, guard: Guard) {
+    return this.commit("create", request, confirm, guard)
+  }
+
+  private async commit(
+    kind: "append" | "create",
+    request: Application,
+    confirm: Confirm,
+    guard: Guard,
   ): Promise<RuleApplication> {
     const slot = this.review(request)
     const { planId, document } = request
@@ -206,25 +283,30 @@ export class RulePreview {
     if (!plan || slot.planId !== planId) throw new DesktopError("stale")
     slot.plan = undefined
     try {
+      if (plan === "unsupported") throw new DesktopError("unsupported")
       const change = plan.changes.get(document)
-      if (change?.kind !== "append" || !change.output || !plan.index)
+      if (change?.kind !== kind || (kind === "create" && !canCreate(document, plan.keys)))
         throw new DesktopError("unsupported")
-      const { suggestion } = change
-      const { after, sha256 } = change.output
+      const { suggestion, after, sha256 } = change
       const { root, repository, objects, db } = ctx
+      const editing =
+        kind === "create" &&
+        db.prepare(`SELECT 1 WHERE EXISTS (SELECT 1 FROM openEditor)
+          OR EXISTS (SELECT 1 FROM editorDrafts WHERE rootIdentity=? AND pathKey='AGENTS.MD')`)
       const assertAccess = () => {
         if (slot.planId !== planId) throw new DesktopError("stale")
         this.check(slot)
         assertDocument(ctx, document)
+        if (editing && editing.get(root.identity)) throw new DesktopError("conflict")
         guard(ctx, document)
       }
       const verify = async () => {
         assertAccess()
-        const source = (await this.verified(slot))[document]
-        if (source.kind !== "present") throw new DesktopError("stale")
-        const result = previewProjectTemplates(document, source.document, plan.keys)
+        const source = (await this.verified(slot, kind))[document]
+        if (source.kind !== "present" && source.kind !== "missing") throw new DesktopError("stale")
+        const result = previewProjectTemplates(slot.language, document, source.document, plan.keys)
         if (
-          result.kind !== "append" ||
+          result.kind !== kind ||
           result.suggestion !== suggestion ||
           hash("sha256", result.bytes) !== sha256
         )
@@ -232,19 +314,40 @@ export class RulePreview {
         const current = await inspectIndex(root, repository, objects)
         assertAccess()
         if (!isDeepStrictEqual(current, plan.index)) throw new DesktopError("conflict")
-        return source.evidence
+        return source.kind === "present"
+          ? source.evidence
+          : { before: { exists: false } as const, parentIdentity: root.identity }
       }
       await verify()
       await confirm(ctx, document, suggestion)
       const { before, parentIdentity } = await verify()
       const index = await captureIndex(root, repository, objects)
       assertAccess()
-      if (!isDeepStrictEqual(indexVersion(index), plan.index)) throw new DesktopError("conflict")
-      const actor = { kind: "editor-save", draftId: planId, revision: 0 } as const
+      if (
+        !isDeepStrictEqual(indexVersion(index), plan.index) ||
+        (kind === "create" && isIndexLink(index, document))
+      )
+        throw new DesktopError("conflict")
+      const actor: Write["actor"] =
+        kind === "create"
+          ? { kind: "rule-create", reviewId: slot.reviewId, planId, sha256 }
+          : { kind: "editor-save", draftId: planId, revision: 0 }
+      const owner = { ...ctx, assertAccess }
+      const write = { actor, relativePath: document, before, parentIdentity, after, index }
+      if (kind === "create")
+        creations.set(write, {
+          owner,
+          workspaceId: slot.target.workspaceId,
+          rootIdentity: root.identity,
+          generation: slot.generation,
+          reviewId: slot.reviewId,
+          planId,
+          sha256,
+          indexRef: hash("sha256", JSON.stringify(index)),
+        })
       // 게시 오류만으로는 파일이 바뀌지 않았다고 판정할 수 없다.
-      const ids = await publish({ ...ctx, assertAccess }, [
-        { actor, relativePath: document, before, parentIdentity, after, index },
-      ]).catch(() => undefined)
+      const ids = await publish(owner, [write]).catch(() => undefined)
+      if (kind === "create") creations.delete(write)
       try {
         assertAccess()
         const currentIndex = await inspectIndex(root, repository, objects)

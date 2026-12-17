@@ -10,7 +10,7 @@ import {
 const all = ["tdd", "sdd", "log", "docs", "handoff"] as const
 
 function created(path: TemplatePath, selected: readonly TemplateKey[], targets?: TemplateTargets) {
-  const result = previewProjectTemplates(path, null, selected, targets)
+  const result = previewProjectTemplates("ko", path, null, selected, targets)
   if (result.kind !== "create") throw new Error(result.kind)
   return result.bytes
 }
@@ -30,7 +30,7 @@ test("R12-AC9 새 AGENTS.md에는 선택한 TDD 원문을 한 번만 제안한�
   expect(hash("sha256", created("AGENTS.md", ["tdd", "tdd"]))).toBe(
     "c3495dae60e05d4cddc5ce28d7e12c553fbb7aca9f8c17a6bb84e989feac2114",
   )
-  expect(previewProjectTemplates("AGENTS.md", null, [])).toEqual({ kind: "unchanged" })
+  expect(previewProjectTemplates("ko", "AGENTS.md", null, [])).toEqual({ kind: "unchanged" })
 })
 
 test("R12-AC9 검토한 v1 구역과 전체 결과의 바이트는 선택 순서와 무관하다", () => {
@@ -58,7 +58,7 @@ test("R12-AC9 검토한 v1 구역과 전체 결과의 바이트는 선택 순서
 })
 
 test("R12-AC10 대상 문서가 빠지거나 쓰기에 실패하면 남은 제안도 재검토한다", () => {
-  expect(previewProjectTemplates("AGENTS.md", null, ["log", "docs", "handoff"])).toEqual({
+  expect(previewProjectTemplates("ko", "AGENTS.md", null, ["log", "docs", "handoff"])).toEqual({
     kind: "review",
     blocked: ["WORKLOG.md", "DOCUMENTATION.md", "HANDOFF.md"],
     suggestion: "",
@@ -72,7 +72,7 @@ test("R12-AC10 대상 문서가 빠지거나 쓰기에 실패하면 남은 제�
     { ...worklog, current: { ...worklog.current, name: "worklog.md" } },
     { ...worklog, current: { ...worklog.current, bytes: Buffer.from("외부 수정") } },
   ] as const) {
-    const result = previewProjectTemplates("AGENTS.md", null, all, {
+    const result = previewProjectTemplates("ko", "AGENTS.md", null, all, {
       ...targets,
       "WORKLOG.md": rejected,
       "HANDOFF.md": "created-externally",
@@ -87,9 +87,12 @@ test("R12-AC10 대상 문서가 빠지거나 쓰기에 실패하면 남은 제�
 })
 
 function agents(text: string) {
-  return previewProjectTemplates("AGENTS.md", { name: "AGENTS.md", bytes: Buffer.from(text) }, [
-    "tdd",
-  ])
+  return previewProjectTemplates(
+    "ko",
+    "AGENTS.md",
+    { name: "AGENTS.md", bytes: Buffer.from(text) },
+    ["tdd"],
+  )
 }
 
 const tdd = created("AGENTS.md", ["tdd"]).toString()
@@ -99,17 +102,17 @@ test("R12-AC9 이미 있는 구역과 링크는 다시 제안하지 않고 없�
   const full = created("AGENTS.md", all, targets).toString()
   for (const text of [full, full.trimEnd()]) {
     const current = { name: "AGENTS.md", bytes: Buffer.from(text) }
-    expect(previewProjectTemplates("AGENTS.md", current, all, targets).kind).toBe("unchanged")
+    expect(previewProjectTemplates("ko", "AGENTS.md", current, all, targets).kind).toBe("unchanged")
   }
   const existing = created("AGENTS.md", ["log"], targets).toString()
   const current = { name: "AGENTS.md", bytes: Buffer.from(existing) }
-  expect(previewProjectTemplates("AGENTS.md", current, ["log", "tdd"], targets)).toEqual({
+  expect(previewProjectTemplates("ko", "AGENTS.md", current, ["log", "tdd"], targets)).toEqual({
     kind: "append",
     bytes: Buffer.from(`${existing}\n${tdd}`),
     suggestion: tdd,
   })
   for (const { current } of Object.values(targets)) {
-    expect(previewProjectTemplates(current.name, current, all).kind).toBe("unchanged")
+    expect(previewProjectTemplates("ko", current.name, current, all).kind).toBe("unchanged")
   }
 })
 
@@ -126,14 +129,14 @@ test("R12-AC9 기존 링크도 대상 확인 전에는 검토로 남기며 링�
       [["log"], ""],
       [["log", "tdd"], tdd],
     ] as const) {
-      expect(previewProjectTemplates("AGENTS.md", current, keys, unverified)).toEqual({
+      expect(previewProjectTemplates("ko", "AGENTS.md", current, keys, unverified)).toEqual({
         kind: "review",
         blocked: ["WORKLOG.md"],
         suggestion,
       })
     }
   }
-  expect(previewProjectTemplates("AGENTS.md", current, ["log"], targets)).toEqual({
+  expect(previewProjectTemplates("ko", "AGENTS.md", current, ["log"], targets)).toEqual({
     kind: "unchanged",
   })
   expect(current.bytes).toEqual(bytes)
@@ -170,7 +173,7 @@ test("R12-AC10 변형·반복·중첩·고립·구버전·코드 안 표식은 �
     created("WORKLOG.md", ["log"]).toString(),
   ]) {
     const current = { name: "AGENTS.md", bytes: Buffer.from(text) }
-    const result = previewProjectTemplates("AGENTS.md", current, ["sdd", "tdd"])
+    const result = previewProjectTemplates("ko", "AGENTS.md", current, ["sdd", "tdd"])
     expect(result.kind).toBe("conflict")
     expect(result).toEqual({ kind: "conflict", reason: "marker", suggestion: `${tdd}\n${sdd}` })
     expect(current.bytes.toString()).toBe(text)
@@ -210,12 +213,12 @@ test("R12-AC10 잘못된 파일명과 지원하지 않는 인코딩은 덮지 �
     ["AGENTS.md", Buffer.from([0xff, 0xfe]), "encoding"],
     ["AGENTS.md", Buffer.from("본문\0"), "encoding"],
   ] as const) {
-    const result = previewProjectTemplates("AGENTS.md", { name, bytes }, ["tdd"])
+    const result = previewProjectTemplates("ko", "AGENTS.md", { name, bytes }, ["tdd"])
     expect(result.kind).toBe("conflict")
     expect(result).toEqual({ kind: "conflict", reason, suggestion: tdd })
   }
   const sibling = { name: "worklog.md", bytes: Buffer.from("작업") }
-  expect(previewProjectTemplates("WORKLOG.md", sibling, ["log"])).toMatchObject({
+  expect(previewProjectTemplates("ko", "WORKLOG.md", sibling, ["log"])).toMatchObject({
     kind: "conflict",
     reason: "name",
   })
@@ -240,10 +243,65 @@ test("R12-AC10 원본과 BOM·줄 끝을 복원한 제안이 각각 1 MiB 이하
 test("R12-AC10 대상 문서 자체가 충돌 상태라면 새 링크도 보류한다", () => {
   for (const bytes of [Buffer.from("~~~"), Buffer.from("잘못된\0내용"), Buffer.from(tdd)]) {
     const current = { name: "WORKLOG.md", bytes }
-    const result = previewProjectTemplates("AGENTS.md", null, ["log"], {
+    const result = previewProjectTemplates("ko", "AGENTS.md", null, ["log"], {
       "WORKLOG.md": { status: "unchanged", reviewed: bytes, current },
     })
     expect(result.kind).toBe("review")
     expect(result).toEqual({ kind: "review", blocked: ["WORKLOG.md"], suggestion: "" })
   }
 })
+
+test("R12-AC9 영문 규칙과 연결 문서가 같은 뜻과 대상 경로를 유지한다", () => {
+  const en = previewProjectTemplates("en", "AGENTS.md", null, all, targets)
+  if (en.kind !== "create") throw new Error(en.kind)
+  expect(en.bytes.toString()).toBe(en.suggestion)
+  expect(en.suggestion).not.toMatch(/[가-힣]|\r|\uFEFF/u)
+  expect(en.suggestion).toMatch(/## Test-driven development[\s\S]*## Spec-driven development/)
+  for (const [path, heading] of [
+    ["WORKLOG.md", "Work log"],
+    ["DOCUMENTATION.md", "Documentation guide"],
+    ["HANDOFF.md", "Handoff"],
+  ] as const) {
+    expect(en.suggestion).toContain(`](${path})`)
+    const sibling = previewProjectTemplates("en", path, null, all)
+    if (sibling.kind !== "create") throw new Error(sibling.kind)
+    expect(sibling.suggestion).toContain(`## ${heading}`)
+    expect(sibling.suggestion).not.toMatch(/[가-힣]/u)
+    const current = { name: path, bytes: sibling.bytes }
+    expect(previewProjectTemplates("ko", path, current, all).kind).toBe("unchanged")
+  }
+  expect(
+    previewProjectTemplates("ko", "AGENTS.md", { name: "AGENTS.md", bytes: en.bytes }, all, targets)
+      .kind,
+  ).toBe("unchanged")
+})
+
+test.each(["ko", "en"] as const)(
+  "R12-AC9·10 %s 구역을 다른 언어로 중복 추가하거나 바꿔 쓰지 않는다",
+  (language) => {
+    const other = language === "en" ? "ko" : "en"
+    const name = "AGENTS.md"
+    const original = previewProjectTemplates(language, name, null, ["tdd"])
+    const sdd = previewProjectTemplates(other, name, null, ["sdd"])
+    if (original.kind !== "create" || sdd.kind !== "create") throw new Error("템플릿 누락")
+    const marked = original.suggestion
+    const plain = marked.split("\n").slice(1, 4).join("\n")
+    for (const section of [marked, plain]) {
+      const bytes = Buffer.from(`\uFEFF본문\n\n${section}`.replaceAll("\n", "\r\n"))
+      const current = { name, bytes }
+      expect(previewProjectTemplates(other, name, current, ["tdd"]).kind).toBe("unchanged")
+      const result = previewProjectTemplates(other, name, current, ["tdd", "sdd"])
+      if (result.kind !== "append") throw new Error(result.kind)
+      expect(result.suggestion).toBe(sdd.suggestion)
+      expect(result.bytes.subarray(0, bytes.length)).toEqual(bytes)
+      expect(
+        previewProjectTemplates(language, name, { name, bytes: result.bytes }, ["tdd", "sdd"]).kind,
+      ).toBe("unchanged")
+    }
+    const altered = { name, bytes: Buffer.from(marked.replace("## ", "## Edited ")) }
+    expect(previewProjectTemplates(other, name, altered, ["tdd"])).toMatchObject({
+      kind: "conflict",
+      reason: "marker",
+    })
+  },
+)

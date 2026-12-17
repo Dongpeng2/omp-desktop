@@ -69,5 +69,10 @@ export const rulesApi = {
   read: operation("rules:read", inspected.extend({ document: name }), z.strictObject({ text })),
   compare: operation("rules:compare", inspected.extend({ keys }), comparison),
   apply: operation("rules:apply", inspected.extend({ planId: id, document: name }), application),
+  create: operation(
+    "rules:create",
+    inspected.extend({ planId: id, document: z.literal("AGENTS.md") }),
+    application,
+  ),
   close: operation("rules:close", review.extend({ planId: id.optional() }), z.null()),
 }

@@ -85,7 +85,9 @@ test("R12-AC8·9 루트 원문과 정체를 보존하고 없는 문서만 생성
   const handoff = documents["HANDOFF.md"]
   expect(handoff.kind).toBe("missing")
   if (handoff.kind !== "missing") throw new Error("missing")
-  expect(previewProjectTemplates("HANDOFF.md", handoff.document, ["handoff"]).kind).toBe("create")
+  expect(previewProjectTemplates("ko", "HANDOFF.md", handoff.document, ["handoff"]).kind).toBe(
+    "create",
+  )
   expect(readFileSync(path)).toEqual(bytes)
   expect(readdirSync(cwd).sort()).toEqual(["AGENTS.md", "WORKLOG.md", "하위"])
   expect(readdirSync(ctx.objects.directory)).toEqual([])

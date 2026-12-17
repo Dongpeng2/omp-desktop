@@ -179,7 +179,8 @@ function createWindow(userData: string, boot?: ReturnType<typeof launch>) {
       if (
         ((channel === filesApi.read.channel ||
           channel === filesApi.review.channel ||
-          channel === rulesApi.apply.channel) &&
+          channel === rulesApi.apply.channel ||
+          channel === rulesApi.create.channel) &&
           (runtime.active || closing || win.getChildWindows().length > 0)) ||
         (channel === runtimeApi.install.channel && terminals?.locked) ||
         (channel === terminalApi.open.channel && (runtime.active || closing))

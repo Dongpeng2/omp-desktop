@@ -40,24 +40,55 @@ export function desktopOptions(home: string, lang: string, env: NodeJS.ProcessEn
   }
 }
 
+type DesktopFolders = { home: string; project?: string; inUse: boolean }
+
 export const test = base.extend<{
+  folders: DesktopFolders
   home: string
+  project: string
   launch: (
     lang?: string,
     env?: Record<string, string>,
     scale?: number,
   ) => Promise<ElectronApplication>
 }>({
-  home: async ({ browserName }, use) => {
+  folders: async ({ browserName }, use) => {
     const home = await mkdtemp(join(await realpath(tmpdir()), `omp-desktop-${browserName}-`))
+    const folders: DesktopFolders = { home, inUse: false }
     try {
-      await use(home)
+      await use(folders)
     } finally {
-      await rm(home, { recursive: true, force: true, maxRetries: 5 })
+      // Playwright는 실행기 정리가 실패해도 다음 fixture를 정리한다.
+      if (!folders.inUse) {
+        try {
+          if (folders.project)
+            await rm(folders.project, { recursive: true, force: true, maxRetries: 5 })
+        } finally {
+          await rm(home, { recursive: true, force: true, maxRetries: 5 })
+        }
+      }
     }
   },
-  launch: async ({ home }, use, info) => {
+  home: async ({ folders }, use) => use(folders.home),
+  project: async ({ folders }, use) => {
+    folders.project = await mkdtemp(join(folders.home, "..", "편집 작업-"))
+    await use(folders.project)
+  },
+  launch: async ({ home, folders }, use, info) => {
     let app: ElectronApplication | undefined
+    let stopping = false
+    let pending: Promise<ElectronApplication | undefined> | undefined
+    // 본문 만료로 정리가 먼저 시작돼도 생성한 자식은 실행기가 인계받아 닫는다.
+    async function acquire(options: ReturnType<typeof desktopOptions>) {
+      await app?.close()
+      if (stopping) return
+      const current = await electron.launch(options)
+      app = current
+      current.once("close", () => {
+        if (app === current) app = undefined
+      })
+      return current
+    }
     // 실패한 흐름은 자식 프로세스나 응답하지 않은 확인창을 남길 수 있다.
     async function closeFailed(current: ElectronApplication) {
       const child = current.process()
@@ -77,13 +108,13 @@ export const test = base.extend<{
     }
     try {
       await mkdir(join(home, "profile", ".omp", "agent"), { recursive: true })
+      folders.inUse = true
       await use(async (lang = "ko", env = {}, scale) => {
-        await app?.close()
-        const current = await electron.launch(desktopOptions(home, lang, env, scale))
-        app = current
-        current.once("close", () => {
-          if (app === current) app = undefined
-        })
+        if (stopping || pending) throw Error("앱을 실행할 수 없는 상태입니다.")
+        pending = acquire(desktopOptions(home, lang, env, scale))
+        const current = await pending
+        pending = undefined
+        if (stopping || !current) throw Error("앱을 실행하던 시험이 종료됐습니다.")
         const page = await current.firstWindow()
         await page.waitForLoadState("domcontentloaded")
         // Playwright의 기본 라이트 강제 설정 대신 실제 Electron 테마를 사용한다.
@@ -91,8 +122,14 @@ export const test = base.extend<{
         return current
       })
     } finally {
-      if (app && info.status !== info.expectedStatus) await closeFailed(app)
-      else await app?.close()
+      stopping = true
+      try {
+        await pending
+      } finally {
+        if (app && info.status !== info.expectedStatus) await closeFailed(app)
+        else await app?.close()
+      }
+      folders.inUse = false
     }
   },
 })

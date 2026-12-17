@@ -17,6 +17,8 @@ import {
   type OwnerContext,
   readRef,
   saveRef,
+  storedKind,
+  type Write,
 } from "./records"
 import { verifyCheckpointSource } from "./snapshot"
 import { entry, type FileRef, fileRef, indexRef } from "./types"
@@ -76,6 +78,21 @@ function failure(error: unknown): never {
   throw new DesktopError("io")
 }
 
+export function matchesReceipt(row: Record<string, unknown>, intent: Write["actor"]) {
+  return (
+    row.kind === storedKind(intent) &&
+    (row.kind === "editor-save") === (row.sessionId === null) &&
+    (intent.kind !== "rule-create" ||
+      (row.relativePath === "AGENTS.md" && row.parentIdentity === row.rootIdentity)) &&
+    ("restoreId" in intent || row.ordinal === 0) &&
+    row.checkpointId === ("checkpointId" in intent ? intent.checkpointId : null) &&
+    row.runId === ("runId" in intent ? intent.runId : null) &&
+    row.toolCallId === ("toolCallId" in intent ? intent.toolCallId : null) &&
+    row.sourceId === ("sourceId" in intent ? intent.sourceId : null) &&
+    row.restoreId === ("restoreId" in intent ? intent.restoreId : null)
+  )
+}
+
 function pending(ctx: OwnerContext, id: string) {
   assertOwner(ctx)
   separate(ctx.root, ctx.objects.directory)
@@ -114,15 +131,9 @@ function pending(ctx: OwnerContext, id: string) {
   const m = journal.parse(row)
   const intent = actor.parse(JSON.parse(m.intent))
   if (
-    m.kind !== intent.kind ||
-    (intent.kind === "editor-save") !== (m.sessionId === null) ||
+    !matchesReceipt(m, intent) ||
+    (intent.kind === "rule-create" && JSON.stringify(intent) !== m.intent) ||
     (intent.kind === "ai-write" && m.checkpointRun !== intent.runId) ||
-    (!("restoreId" in intent) && m.ordinal !== 0) ||
-    m.checkpointId !== ("checkpointId" in intent ? intent.checkpointId : null) ||
-    m.runId !== ("runId" in intent ? intent.runId : null) ||
-    m.toolCallId !== ("toolCallId" in intent ? intent.toolCallId : null) ||
-    m.sourceId !== ("sourceId" in intent ? intent.sourceId : null) ||
-    m.restoreId !== ("restoreId" in intent ? intent.restoreId : null) ||
     m.stagedName !== `.omp-desktop-${id}.stage` ||
     m.detachedName !== `.omp-desktop-${id}.held`
   )
@@ -157,7 +168,7 @@ function pending(ctx: OwnerContext, id: string) {
     )
       throw new DesktopError("stale")
   }
-  return m
+  return { row: m, intent }
 }
 
 function stamp(stat: BigIntStats) {
@@ -207,7 +218,7 @@ async function verifyBytes(ctx: OwnerContext, ref: Expected) {
 
 // 파일을 관찰하지 못한 경우에도 현재 권한으로 확인한 원장의 상대 경로만 알린다.
 export function recordedPath(ctx: OwnerContext, id: string) {
-  const { relativePath } = pending(ctx, id)
+  const { relativePath } = pending(ctx, id).row
   for (const part of relativePath.split("/")) validateName(part)
   return relativePath
 }
@@ -218,7 +229,7 @@ export async function inspectInterruption(ctx: OwnerContext, id: string): Promis
 
 async function observe(ctx: OwnerContext, id: string, cleaned: boolean): Promise<Observation> {
   try {
-    const m = pending(ctx, id)
+    const { row: m, intent } = pending(ctx, id)
     const { relativePath, stagedIdentity } = m
     const { path, parentIdentity } = await safeFile(ctx.root, relativePath)
     if (m.parentIdentity !== parentIdentity) throw new DesktopError("stale")
@@ -267,6 +278,7 @@ async function observe(ctx: OwnerContext, id: string, cleaned: boolean): Promise
     const identities = [stagedIdentity, before.exists ? before.identity : null]
     if (
       preHash === expectedHash ||
+      (intent.kind === "rule-create" && (before.exists || expectedHash !== intent.sha256)) ||
       (m.restoreId && (m.preHash !== preHash || m.expectedHash !== expectedHash)) ||
       (stagedIdentity && (!desired.exists || m.state === "pending")) ||
       (!stagedIdentity && desired.exists && m.state !== "pending" && m.state !== "conflict") ||
@@ -302,7 +314,7 @@ async function observe(ctx: OwnerContext, id: string, cleaned: boolean): Promise
     )
     if (
       (await safeFile(ctx.root, relativePath)).parentIdentity !== parentIdentity ||
-      !isDeepStrictEqual(m, pending(ctx, id))
+      !isDeepStrictEqual(m, pending(ctx, id).row)
     )
       throw new DesktopError("stale")
     let state: Observation["state"] = "conflict"
@@ -379,7 +391,7 @@ export async function reattach(ctx: OwnerContext, previous: Observation): Promis
     const fresh = await inspectInterruption(ctx, row.id)
     if (!isDeepStrictEqual(fresh, previous)) throw new DesktopError("stale")
     function check(expected: Journal) {
-      if (ctx.generation !== generation || !isDeepStrictEqual(pending(ctx, row.id), expected))
+      if (ctx.generation !== generation || !isDeepStrictEqual(pending(ctx, row.id).row, expected))
         throw new DesktopError("stale")
     }
     // prepared describes either side of the original detach. A kill after the
@@ -434,7 +446,7 @@ export async function acknowledge(ctx: OwnerContext, previous: Observation): Pro
     throw new DesktopError("conflict")
   const { row: m, generation } = proof
   function check() {
-    if (ctx.generation !== generation || !isDeepStrictEqual(m, pending(ctx, m.id)))
+    if (ctx.generation !== generation || !isDeepStrictEqual(m, pending(ctx, m.id).row))
       throw new DesktopError("stale")
   }
   try {

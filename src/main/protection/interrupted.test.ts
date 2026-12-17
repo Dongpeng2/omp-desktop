@@ -14,13 +14,14 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { beforeAll, describe, expect, onTestFinished, test } from "vitest"
 import { openDatabase } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { captureIndex } from "./git-index"
 import { acknowledge, inspectInterruption, reattach } from "./interrupted"
+import { recoveryList } from "./list"
 import { mutate, type Phase } from "./mutation"
 import {
   afterMutations,
@@ -35,14 +36,16 @@ import { fileRef } from "./types"
 
 const original = Buffer.from("원본\r\n")
 const changed = Buffer.from([0, 13, 10, 255])
+const rules = Buffer.from("## TDD\n먼저 시험을 작성한다.\n")
 const relativePath = "하위/한글-e\u0301.txt"
 let base: string
 
-function setup(defer: Defer) {
+function setup(target: string, defer: Defer) {
   const directory = mkdtempSync(join(base, "격리-"))
   const data = join(directory, "private")
   const work = join(directory, "작업")
-  const parent = join(work, "하위")
+  const path = join(work, target)
+  const parent = dirname(path)
   mkdirSync(parent, { recursive: true })
   mkdirSync(data)
   const root = inspectRoot(work)
@@ -70,7 +73,7 @@ function setup(defer: Defer) {
       if (!db.isOpen) throw new DesktopError("stale")
     },
   }
-  return { ctx, parent, path: join(work, relativePath) }
+  return { ctx, parent, path }
 }
 
 function git(cwd: string, ...args: string[]) {
@@ -88,10 +91,12 @@ function git(cwd: string, ...args: string[]) {
 
 async function interrupt(
   stop: Phase | "done" | "pending" | "before-go",
-  operation: "replace" | "create" | "delete" | "restore" | "git" | "ai" = "replace",
+  operation: "replace" | "create" | "delete" | "restore" | "git" | "ai" | "rule-create" = "replace",
   defer: Defer = onTestFinished,
 ) {
-  const { ctx, parent, path } = setup(defer)
+  const rule = operation === "rule-create"
+  const target = rule ? "AGENTS.md" : relativePath
+  const { ctx, parent, path } = setup(target, defer)
   const { db, objects, root } = ctx
   const id = randomUUID()
   const parentIdentity = inspectRoot(parent).identity
@@ -110,7 +115,7 @@ async function interrupt(
     db.exec("UPDATE runs SET state='completed',endedAt=2")
     db.prepare("INSERT INTO restores VALUES(?,?,'pending')").run(restoreId, point.id)
   }
-  if (operation !== "create" && operation !== "restore") writeFileSync(path, original)
+  if (!rule && operation !== "create" && operation !== "restore") writeFileSync(path, original)
   if (operation === "git") {
     ctx.repository = root
     git(root.displayPath, "init", "-q")
@@ -120,14 +125,14 @@ async function interrupt(
     db.exec("INSERT INTO runs VALUES('run','s','running',1,NULL,NULL)")
     await checkpoint({ ...ctx, generation: "previous" }, "run")
   }
-  const before = await objects.capture(root, relativePath)
-  const bytes = operation === "create" ? Buffer.alloc(0) : changed
+  const before = await objects.capture(root, target)
+  const bytes = rule ? rules : operation === "create" ? Buffer.alloc(0) : changed
   const next = operation === "delete" ? null : { bytes, sha256: await objects.put(bytes) }
   db.prepare(`INSERT INTO mutations(id,sessionId,workspaceId,kind,generation,ordinal,relativePath,rootIdentity,
       parentIdentity,indexRef,preRef,expectedRef,intent,stagedName,detachedName,state,createdAt)
     VALUES(?,NULL,'w','editor-save','previous',0,?,?,?,?,?,?,?,?,?,'pending',1)`).run(
     id,
-    relativePath,
+    target,
     root.identity,
     parentIdentity,
     await saveRef(ctx, await captureIndex(root, ctx.repository, objects)),
@@ -136,7 +141,16 @@ async function interrupt(
       ctx,
       next ? { exists: true, sha256: next.sha256, size: bytes.length } : { exists: false },
     ),
-    JSON.stringify({ kind: "editor-save", draftId: "draft", revision: 1 }),
+    JSON.stringify(
+      rule
+        ? {
+            kind: "rule-create",
+            reviewId: randomUUID(),
+            planId: randomUUID(),
+            sha256: next?.sha256,
+          }
+        : { kind: "editor-save", draftId: "draft", revision: 1 },
+    ),
     stagedName,
     detachedName,
   )
@@ -195,7 +209,7 @@ async function interrupt(
         root: root.displayPath,
         rootIdentity: root.identity,
         parentIdentity,
-        relativePath,
+        relativePath: target,
         previous: before.exists ? before : null,
         next,
       },
@@ -350,6 +364,57 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       await acknowledge(ctx, after)
       expect(readFileSync(path)).toEqual(Buffer.alloc(0))
     })
+
+    for (const stop of ["before-go", "published"] as const) {
+      testMutation(
+        `규칙 최초 생성 중단(${stop})은 작업 위치에서만 확인하고 실제 결과와 준비본을 구별한다`,
+        undefined,
+        async (_, defer) => {
+          const { ctx, id, path, stage } = await interrupt(stop, "rule-create", defer)
+          const applied = stop === "published"
+          const state = applied ? "after" : "before"
+          const { view, pending } = await recoveryList(ctx)
+          expect(view.interruptions).toMatchObject([{ id, path: "AGENTS.md", state, before: null }])
+          const seen = pending.get(id)
+          if (!seen) throw new Error("missing observation")
+          expect(seen.stage).toBe(applied ? "none" : "owned")
+          await expect(inspectInterruption({ ...ctx, sessionId: "s" }, id)).rejects.toThrow("stale")
+          await acknowledge(ctx, seen)
+          expect(existsSync(stage)).toBe(false)
+          if (applied) expect(readFileSync(path)).toEqual(rules)
+          else expect(existsSync(path)).toBe(false)
+          expect(ctx.db.prepare("SELECT state FROM mutations WHERE id=?").get(id)?.state).toBe(
+            applied ? "completed" : "cancelled",
+          )
+        },
+      )
+    }
+
+    testMutation(
+      "규칙 생성의 경로·부모·원본·결과·의도가 다르면 중단 확인을 거절한다",
+      undefined,
+      async (_, defer) => {
+        const { ctx, id, path } = await interrupt("pending", "rule-create", defer)
+        const { db, root, objects } = ctx
+        writeFileSync(join(root.displayPath, "other"), original)
+        const pre = await saveRef(ctx, await objects.capture(root, "other"))
+        for (const patch of [
+          "relativePath='WORKLOG.md'",
+          "parentIdentity='1:2'",
+          `preRef='${pre}'`,
+          `preRef='${pre}', expectedRef=preRef`,
+          "intent=json_set(intent,'$.sha256',indexRef)",
+          "intent=json_set(intent,'$.kind','editor-save')",
+          "intent=json_set(intent,'$.extra',1)",
+        ]) {
+          db.exec(`SAVEPOINT damage; UPDATE mutations SET ${patch}`)
+          await expect(inspectInterruption(ctx, id), patch).rejects.toThrow("invalid")
+          db.exec("ROLLBACK TO damage; RELEASE damage")
+        }
+        expect((await inspectInterruption(ctx, id)).state).toBe("before")
+        expect(existsSync(path)).toBe(false)
+      },
+    )
 
     testMutation(
       "부분 복원의 게시 대상과 미시도 대상을 각각 확인해야 복원이 종결된다",

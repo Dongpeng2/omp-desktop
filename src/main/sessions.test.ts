@@ -22,6 +22,7 @@ import { changesApi } from "../shared/changes"
 import { chatApi } from "../shared/chat"
 import { filesApi } from "../shared/files"
 import type { Operation } from "../shared/ipc"
+import { rulesApi } from "../shared/rules"
 import { projectApi } from "../shared/runtime-api"
 import { sessionApi } from "../shared/session"
 import { Chat } from "./chat"
@@ -59,7 +60,7 @@ vi.mock("electron", () => ({
 const model = { provider: "vllm", id: "alpha", name: "private-name", reasoning: true }
 const channel = "runtime:recorded-roles"
 
-async function connected(models = [model]) {
+async function connected(models = [model], enter?: Parameters<typeof bindWindow>[3]) {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-roles-"))
   const data = join(home, "data")
   mkdirSync(data)
@@ -99,7 +100,7 @@ async function connected(models = [model]) {
   const runtime = new Runtime(win, db, data, () => true, new OmpUpdates(vi.fn()))
   const sessions = new Sessions(win, db, projects, runtime, () => true, data)
   const log = vi.fn()
-  const handle = bindWindow(win, mainFrame.url, log)
+  const handle = bindWindow(win, mainFrame.url, log, enter)
   sessions.bind(handle)
   bindProjects(handle, win, db, projects, runtime, () => true, sessions)
   const invoke = (name: string, input: unknown) => {
@@ -601,6 +602,78 @@ test.each([null, "implement"] as const)(
     const view = await ok(chatApi.view, { ...scope, generation: switched.generation })
     expect(view.options).toBeDefined()
     expect(view.chat.tools?.mode).toBe(mode ?? undefined)
+  },
+)
+
+test.each(["apply", "create"] as const)(
+  "R12-AC9 규칙 %s와 전송은 서로 배제하고 승인 전 거절도 비교를 소비한다",
+  async (action) => {
+    let blocked = false
+    const { ok, invoke, key, where, scope, cwd, db } = await connected(undefined, (channel) => {
+      if (blocked && channel === rulesApi[action].channel) throw new DesktopError("busy")
+      return () => {}
+    })
+    vi.stubGlobal("__MUTATION_SHA256__", objectHelper.sha256)
+    const confirm = vi.spyOn(dialogs, "confirm").mockRejectedValue(new DesktopError("cancelled"))
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+      confirm.mockRestore()
+    })
+    const path = join(cwd, "AGENTS.md")
+    if (action === "apply") writeFileSync(path, "기존 내용\n")
+    const prepare = async () => {
+      const { reviewId } = await ok(rulesApi.inspect, where)
+      const review = { ...where, reviewId }
+      const { planId } = await ok(rulesApi.compare, { ...review, keys: ["tdd"] })
+      return { ...review, planId, document: "AGENTS.md" }
+    }
+    const write = (request: unknown) => invoke(rulesApi[action].channel, request)
+    const busy = { ok: false, error: { code: "busy" } }
+    const denied = await prepare()
+    blocked = true
+    expect(await write(denied)).toMatchObject(busy)
+    blocked = false
+    expect(await write(denied)).toMatchObject(stale)
+
+    const choice = { model: { provider: "vllm", id: "alpha" }, thinking: "low" }
+    await ok(chatApi.choose, { ...key, ...choice })
+    const draft = await ok(sessionApi.draft, { ...scope, body: "질문", revision: 0 })
+    const send = () =>
+      invoke(chatApi.send.channel, {
+        ...key,
+        ...choice,
+        ...draft,
+        kind: "prompt",
+        mode: "always-ask",
+      })
+    const pending = await prepare()
+    blocked = true
+    expect(await write({ ...pending, workspaceId: randomUUID() })).toMatchObject(busy)
+    expect(await write(denied)).toMatchObject(busy)
+    blocked = false
+    confirm.mockImplementationOnce(async () => {
+      expect(await send()).toMatchObject(busy)
+      expect(await write(pending)).toMatchObject(busy)
+      throw new DesktopError("cancelled")
+    })
+    expect(await write(pending)).toMatchObject({ ok: false, error: { code: "cancelled" } })
+    expect(await write(pending)).toMatchObject(stale)
+
+    const reading = await prepare()
+    const view = ok(chatApi.view, key)
+    expect(await write(reading)).toMatchObject(busy)
+    await view
+    expect(await write(reading)).toMatchObject(stale)
+
+    const queued = await prepare()
+    const sent = send()
+    expect(await write(queued)).toMatchObject(busy)
+    expect(await sent).toMatchObject({ ok: true })
+    expect(await write(await prepare())).toMatchObject(busy)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(db.prepare("SELECT 1 FROM mutations").get()).toBeUndefined()
+    if (action === "apply") expect(readFileSync(path, "utf8")).toBe("기존 내용\n")
+    else expect(existsSync(path)).toBe(false)
   },
 )
 

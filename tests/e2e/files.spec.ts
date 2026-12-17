@@ -1,21 +1,10 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
 import { editorProbe } from "../../src/main/files/external.fixture"
 import { chooseFolder } from "../omp/actions"
 import { answer, prompt } from "./consent"
-import { test as desktop, expect } from "./desktop"
-
-const test = desktop.extend<{ project: string }>({
-  project: async ({ home }, use) => {
-    const root = await mkdtemp(join(home, "..", "편집 작업-"))
-    try {
-      await use(root)
-    } finally {
-      await rm(root, { recursive: true, force: true, maxRetries: 5 })
-    }
-  },
-})
+import { expect, test } from "./desktop"
 
 async function files(project: string, app: ElectronApplication, ko: boolean) {
   const file = join(project, "notes", "문서.md")

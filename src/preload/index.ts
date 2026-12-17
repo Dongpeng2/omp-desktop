@@ -59,6 +59,7 @@ const desktop = {
     read: method(rulesApi.read),
     compare: method(rulesApi.compare),
     apply: method(rulesApi.apply),
+    create: method(rulesApi.create),
     close: method(rulesApi.close),
   },
   files: {
