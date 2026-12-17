@@ -98,18 +98,22 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
       generation++
       armedAt = Number.POSITIVE_INFINITY
     }
+    function focused() {
+      return panel.isVisible() && panel.isFocused() && contents.isFocused()
+    }
     function focus() {
-      if (phase !== "open" || !panel.isVisible() || !panel.isFocused()) return
+      if (phase !== "open" || !focused()) return
       disarm()
       armedAt = performance.now() + consentDelay
       timer = setTimeout(() => {
-        if (ownsDocument() && panel.isVisible() && panel.isFocused())
-          contents.send("consent:arm", generation)
+        if (ownsDocument() && focused()) contents.send("consent:arm", generation)
       }, consentDelay)
     }
     signal.addEventListener("abort", cancel, { once: true })
     panel.on("focus", focus)
     panel.on("blur", draft ? cancel : disarm)
+    contents.on("focus", focus)
+    contents.on("blur", draft ? cancel : disarm)
     panel.on("hide", cancel)
     panel.on("closed", cancel)
     contents.on("render-process-gone", cancel)
@@ -125,8 +129,7 @@ export function showConsent(owner: BrowserWindow, data: ConsentPrompt, signal: A
         phase === "open" &&
         value === generation &&
         performance.now() >= armedAt &&
-        panel.isVisible() &&
-        panel.isFocused()
+        focused()
       )
     }
     if (data.login)

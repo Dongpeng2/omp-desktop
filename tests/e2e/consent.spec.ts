@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { ElectronApplication } from "playwright"
+import { consentDelay } from "../../src/shared/consent"
 import { answer, field, prompt } from "./consent"
 import { expect, test } from "./desktop"
 
@@ -128,4 +129,58 @@ test("R02-AC5 키보드 순환·Esc 취소와 새 조작으로만 승인", async
   await Promise.race([next.keyboard.down("Space"), accepted])
   await accepted
   await expect(page.getByRole("navigation").getByText("important", { exact: true })).toBeVisible()
+})
+
+test("R02-AC5 확인창 안에서 포커스가 돌아오면 취소를 기본으로 새 조작만 허용한다", async ({
+  launch,
+  home,
+}) => {
+  const folder = join(home, "초점 복귀")
+  await mkdir(folder)
+  const app = await launch()
+  const page = await app.firstWindow()
+  await picker(app, folder)
+  await page.getByRole("button", { name: "폴더 열기", exact: true }).click()
+  const panel = await prompt(app, "이 폴더를 신뢰할까요?")
+  const approve = panel.getByRole("button", { name: "폴더 신뢰" })
+  const cancel = panel.getByRole("button", { name: "취소" })
+  // Playwright의 전면 모사 대신 Windows가 실제로 옮긴 포커스를 관찰한다.
+  const session = await panel.context().newCDPSession(panel)
+  await session.send("Emulation.setFocusEmulationEnabled", { enabled: false })
+  const win = await app.browserWindow(panel)
+  const other = await app.evaluateHandle(async ({ WebContentsView }, owner) => {
+    const view = new WebContentsView({
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    })
+    owner.contentView.addChildView(view)
+    view.setBounds({ x: 0, y: 0, width: 1, height: 1 })
+    await view.webContents.loadURL("about:blank")
+    return view
+  }, win)
+  try {
+    await expect(approve).toBeEnabled()
+    await approve.hover()
+    await panel.mouse.down()
+    await other.evaluate((view) => view.webContents.focus())
+    await expect.poll(() => panel.evaluate(() => document.hasFocus())).toBe(false)
+    expect(await win.evaluate((w) => w.isFocused() && !w.webContents.isFocused())).toBe(true)
+    await expect(approve).toBeDisabled()
+    const start = performance.now()
+    await win.evaluate((w) => w.webContents.focus())
+    await expect(cancel).toBeFocused()
+    await expect(approve).toBeEnabled()
+    expect(performance.now() - start).toBeGreaterThanOrEqual(consentDelay)
+    await panel.mouse.up()
+    await expect(approve).toBeEnabled()
+  } finally {
+    await win.evaluate((w, view) => {
+      w.contentView.removeChildView(view)
+      view.webContents.close()
+    }, other)
+    await other.dispose()
+    await win.dispose()
+    await session.detach()
+  }
+  await answer(panel, "폴더 신뢰")
+  await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toHaveValue("always-ask")
 })
