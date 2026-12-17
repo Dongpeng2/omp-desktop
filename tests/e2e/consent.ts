@@ -3,7 +3,44 @@ import type { ElectronApplication, Page } from "playwright"
 
 export async function prompt(app: ElectronApplication, title?: string | RegExp) {
   const main = await app.firstWindow()
-  await expect.poll(() => app.windows().length, { timeout: 10000 }).toBe(2)
+  try {
+    await expect.poll(() => app.windows().length, { timeout: 10000 }).toBe(2)
+  } catch (error) {
+    // 판정 뒤 한 번만 관찰한다. 제목·경로·본문과 진단 조회 자체의 오류는 기록하지 않는다.
+    try {
+      const state = { pages: app.windows().length, closed: main.isClosed() }
+      const reads = [
+        app.evaluate(({ BrowserWindow }) => {
+          const all = BrowserWindow.getAllWindows()
+          return {
+            native: all.length,
+            modal: all.filter((w) => w.isModal()).length,
+            visible: all.filter((w) => w.isVisible()).length,
+            focused: all.some((w) => w.isFocused()),
+            disabled: all.some((w) => !w.isModal() && !w.isEnabled()),
+          }
+        }),
+        main
+          .locator(
+            ".term-tabs [role=tab]:visible, .term-head select:disabled:visible, [role=alert]:visible, .term-status[role=status]:visible",
+          )
+          .evaluateAll((items) => ({
+            tabs: items.filter((e) => e.matches("[role=tab]")).length,
+            pending: items.some((e) => e.matches("select:disabled")),
+            alerts: items.filter((e) => e.matches("[role=alert]")).length,
+            status: items.some((e) => e.matches("[role=status]")),
+          })),
+      ].map((read) => read.then((result) => Object.assign(state, result)))
+      const limit = Promise.withResolvers<void>()
+      const timer = setTimeout(limit.resolve, 250)
+      await Promise.race([Promise.allSettled(reads), limit.promise])
+      clearTimeout(timer)
+      console.error("확인창 대기 실패", state)
+    } catch {
+      // 관찰 실패로 원래의 확인창 오류를 가리지 않는다.
+    }
+    throw error
+  }
   const panel = app.windows().find((page) => page !== main)
   if (!panel) throw Error("Missing confirmation window")
   const win = await app.browserWindow(panel)
