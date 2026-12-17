@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import type { NoticeDisplay } from "../shared/notifications"
 import type { ToolState } from "../shared/tools"
 import { PlanDialog } from "./PlanDialog"
@@ -106,7 +107,7 @@ export function ToolBar({
           }}
           onClose={close}
           onRevise={() => {
-            close()
+            flushSync(close)
             document.querySelector<HTMLTextAreaElement>(".composer-input textarea")?.focus()
           }}
         />
