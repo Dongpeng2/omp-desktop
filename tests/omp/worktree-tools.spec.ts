@@ -3,6 +3,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { answer, field, prompt } from "../e2e/consent"
+import { typeShell } from "../e2e/terminal"
 import { button, connect } from "./actions"
 import { expect, test } from "./environment"
 
@@ -54,7 +55,7 @@ test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도
     await expect(input).toBeFocused()
     await expect(cursor).toHaveText(/>\s*$/)
     await expect(pane).toHaveAttribute("aria-busy", "false")
-    await page.keyboard.type(text)
+    await typeShell(app, page, text)
     await expect(rows).toContainText(text)
     // 같은 경로의 프롬프트가 다시 그려질 때 이전 행 번호를 새 출력으로 읽지 않는다.
     await expect(pane.locator(".xterm-accessibility-tree")).toContainText(text)
