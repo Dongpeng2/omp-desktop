@@ -16,6 +16,7 @@ export async function prompt(app: ElectronApplication, title?: string | RegExp) 
             native: all.length,
             modal: all.filter((w) => w.isModal()).length,
             visible: all.filter((w) => w.isVisible()).length,
+            minimized: all.some((w) => w.isMinimized()),
             focused: all.some((w) => w.isFocused()),
             disabled: all.some((w) => !w.isModal() && !w.isEnabled()),
           }
@@ -26,7 +27,7 @@ export async function prompt(app: ElectronApplication, title?: string | RegExp) 
           )
           .evaluateAll((items) => ({
             tabs: items.filter((e) => e.matches("[role=tab]")).length,
-            pending: items.some((e) => e.matches("select:disabled")),
+            shellDisabled: items.some((e) => e.matches("select:disabled")),
             alerts: items.filter((e) => e.matches("[role=alert]")).length,
             status: items.some((e) => e.matches("[role=status]")),
           })),
