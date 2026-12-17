@@ -1,25 +1,14 @@
 import { execFileSync } from "node:child_process"
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
-import { test as desktop, expect } from "./environment"
-
-const test = desktop.extend({
-  workspace: async ({ home }, use) => {
-    const root = await mkdtemp(join(dirname(home), "two-worktrees-"))
-    try {
-      await use(root)
-    } finally {
-      await rm(root, { recursive: true, force: true, maxRetries: 5 })
-    }
-  },
-})
+import { expect, test } from "./environment"
 
 test("AT08 두 Worktree의 같은 파일과 터미널을 세션 전환 후에도 섞지 않는다", async ({
   home,
-  workspace,
+  project: workspace,
   launch,
   ompEnv,
 }) => {

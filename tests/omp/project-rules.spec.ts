@@ -1,28 +1,16 @@
 import { execFileSync } from "node:child_process"
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
 import { expect, test } from "./environment"
-
-// 앱이 작업 폴더를 놓은 뒤에만 테스트용 사본을 지운다. 사용자 데이터 폴더 내부는 확인 대상이 아니다.
-test.use({
-  workspace: async ({ home }, use) => {
-    const dir = await mkdtemp(join(home, "..", "project-rules-"))
-    try {
-      await use(dir)
-    } finally {
-      await rm(dir, { recursive: true, force: true, maxRetries: 5 })
-    }
-  },
-})
 
 for (const ko of [true, false]) {
   test(
     ko
       ? "R12-AC8·9·10 Local의 원문과 변경 제안을 구별하고 외부 수정 뒤 이전 비교를 버린다"
       : "R12-AC8·9·10 선택한 Worktree의 문서만 영어 최소 창에서 직접 확인한다",
-    async ({ home, workspace, launch, ompEnv }, info) => {
+    async ({ home, project: workspace, launch, ompEnv }, info) => {
       test.setTimeout(130000)
       const tddHeading = ko ? "테스트 우선 개발" : "Test-driven development"
       const folder = join(workspace, "guide")

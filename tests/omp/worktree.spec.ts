@@ -1,32 +1,20 @@
 import { execFileSync } from "node:child_process"
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
-import { test as desktop, expect, expectedRuntime } from "./environment"
-
-const test = desktop.extend({
-  workspace: async ({ browserName }, use) => {
-    const root = await mkdtemp(join(await realpath(tmpdir()), `omp-tree-${browserName}-`))
-    try {
-      const local = join(root, "main")
-      await mkdir(local)
-      await use(local)
-    } finally {
-      await rm(root, { recursive: true, force: true, maxRetries: 5 })
-    }
-  },
-})
+import { expect, expectedRuntime, test } from "./environment"
 
 test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하고 원래 작업 폴더와 분리한다", async ({
   home,
-  workspace,
+  project,
   launch,
   ompEnv,
 }, info) => {
   test.setTimeout(180000)
+  const workspace = join(project, "main")
+  await mkdir(workspace)
   const system = process.env.SystemRoot ?? "C:\\Windows"
   const gitPath = execFileSync(join(system, "System32", "where.exe"), ["git.exe"], {
     encoding: "utf8",
