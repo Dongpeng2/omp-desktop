@@ -24,7 +24,7 @@ function validateRef(ref: string) {
   }
 }
 
-function branchRef(ref: string) {
+export function branchRef(ref: string) {
   requireValid(ref.startsWith("refs/heads/") && !/^refs\/heads\/(?:-|HEAD$|@$)/i.test(ref))
   validateRef(ref)
   return ref
@@ -37,13 +37,15 @@ export function headRef(bytes: Buffer, format: Format): { ref: string } | { oid:
   return { oid: objectId(line, format) }
 }
 
-function packedTip(ref: string, bytes: Buffer, format: Format) {
+export function scanPacked(
+  bytes: Buffer,
+  format: Format,
+  visit: (name: string, oid: string, folded: string) => void,
+) {
   requireValid(bytes.length <= 4 * 1024 * 1024 && bytes.at(-1) === 10 && isUtf8(bytes))
-  const target = ref.toUpperCase()
   const seen = new Set<string>()
   let sorted = false
   let previous: Buffer | undefined
-  let found: string | undefined
   let canPeel = false
   for (let start = 0; start < bytes.length; ) {
     const end = bytes.indexOf(10, start)
@@ -70,15 +72,23 @@ function packedTip(ref: string, bytes: Buffer, format: Format) {
       const folded = name.toUpperCase()
       requireValid(!seen.has(folded))
       seen.add(folded)
-      if (name === ref) found = oid
-      else
-        requireValid(
-          folded !== target && !folded.startsWith(`${target}/`) && !target.startsWith(`${folded}/`),
-        )
+      visit(name, oid, folded)
       canPeel = name.startsWith("refs/tags/")
     }
     start = end + 1
   }
+}
+
+function packedTip(ref: string, bytes: Buffer, format: Format) {
+  const target = ref.toUpperCase()
+  let found: string | undefined
+  scanPacked(bytes, format, (name, oid, folded) => {
+    if (name === ref) found = oid
+    else
+      requireValid(
+        folded !== target && !folded.startsWith(`${target}/`) && !target.startsWith(`${folded}/`),
+      )
+  })
   return found
 }
 
