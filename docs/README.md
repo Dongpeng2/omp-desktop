@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [S04 · Portable 연속 실패 복귀](work-log/2026-12-18.md#s04--portable-연속-실패-복귀)를 Windows에서 검증하고 [#88](https://github.com/Dongpeng2/omp-desktop/pull/88)을 `c91648f`에 병합했다. 시험 키·합성 앱을 쓴 런처 시험이며 [T17](development/task-tracker.md) 전체 인수는 아니다.
+**현재 상태**: [S05 · 여러 터미널 탭 종료](work-log/2026-12-18.md#s05--여러-터미널-탭-종료)는 #62·#72 이후 새 실패 근거가 없어 건너뛰었다. [T14](development/task-tracker.md)는 진행 중이다.
 
-**다음 행동**: [S05 · 여러 터미널 탭 종료](development/session-prompts.md#s05--여러-터미널-탭-종료--t14)에서 [#62·#72](work-log/2026-12-17.md#중간-안정화와-기존-pr-통합) 이후 새 실패 근거가 없으면 건너뛴다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: 새 세션에서 [S06 · 창 닫기와 편집본 복구](development/session-prompts.md#s06--창-닫기와-편집본-복구--t08t14)를 시작한다. `test/t14-close-edited-file`(`4b64832`)과 [#30](https://github.com/Dongpeng2/omp-desktop/pull/30)의 파일 창 정리 경계를 먼저 대조한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
