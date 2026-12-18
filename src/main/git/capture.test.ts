@@ -106,6 +106,82 @@ async function listed(format = "sha1") {
   return { file, base, before, changes, link, options, selected, find }
 }
 
+test("R09-AC4 로컬 브랜치는 압축 참조·일반 참조와 등록된 모든 위치의 커밋 전 이름을 구분한다", async () => {
+  const { cwd, git, base, options } = setup()
+  git(cwd, "commit", "--allow-empty", "-qm", "initial")
+  git(cwd, "branch", "topic/검토")
+  git(cwd, "tag", "topic/검토")
+  git(cwd, "pack-refs", "--all")
+  const other = join(base, "linked")
+  git(cwd, "worktree", "add", "-q", "-b", "side", other)
+  const unborn = join(base, "unborn")
+  git(cwd, "worktree", "add", "-q", "--detach", unborn)
+  git(unborn, "symbolic-ref", "HEAD", "refs/heads/future")
+  const before = hashes(base)
+  const review = new Review()
+  for (const at of [cwd, other]) {
+    const source = { ...options, workspace: inspectRoot(at), revision: 1 }
+    const link = { projectId: randomUUID(), workspaceId: randomUUID() }
+    const { revision } = await review.list(source, link)
+    await expect(review.branches(source, { link, revision })).resolves.toEqual({
+      detached: false,
+      items: [
+        { name: at === cwd ? "main" : "side", position: "current", unborn: false },
+        { name: "future", position: "other", unborn: true },
+        { name: at === cwd ? "side" : "main", position: "other", unborn: false },
+        { name: "topic/검토", position: "none", unborn: false },
+      ],
+    })
+    expect(hashes(base)).toEqual(before)
+  }
+})
+
+test("R09-AC4 분리 HEAD와 이름 없는 목록은 잠김·모호한 이름·만료와 다르다", async () => {
+  const { cwd, git, options, base } = setup("sha256")
+  git(cwd, "commit", "--allow-empty", "-qm", "base")
+  git(cwd, "checkout", "--detach", "-q")
+  git(cwd, "branch", "-D", "main")
+  const review = new Review()
+  const link = { projectId: randomUUID(), workspaceId: randomUUID() }
+  const source = { ...options, revision: 1 }
+  const { revision } = await review.list(source, link)
+  await expect(review.branches(source, { link, revision })).resolves.toEqual({
+    detached: true,
+    items: [],
+  })
+  await expect(
+    review.branches(source, { link: { ...link, projectId: randomUUID() }, revision }),
+  ).rejects.toThrow("stale")
+  await expect(review.branches(source, { link, revision: randomUUID() })).rejects.toThrow("stale")
+  const lock = join(cwd, ".git", "HEAD.lock")
+  writeFileSync(lock, "owner")
+  const before = hashes(base)
+  await expect(review.branches(source, { link, revision })).rejects.toThrow("conflict")
+  expect(hashes(base)).toEqual(before)
+})
+
+test.each(["locked", "bisect", "alias", "unreadable", "ambiguous"])(
+  "R09-AC4 다른 위치 또는 이름을 확인하지 못하면 일부 목록을 주지 않는다 · %s",
+  async (reason) => {
+    const { cwd, git, options, base } = setup()
+    git(cwd, "commit", "--allow-empty", "-qm", "base")
+    git(cwd, "worktree", "add", "-q", "-b", "topic", join(base, "linked"))
+    const admin = join(cwd, ".git", "worktrees", "linked")
+    const review = new Review()
+    const link = { projectId: randomUUID(), workspaceId: randomUUID() }
+    const source = { ...options, revision: 1 }
+    const { revision } = await review.list(source, link)
+    if (reason === "locked") writeFileSync(join(admin, "locked"), "hold")
+    if (reason === "bisect") writeFileSync(join(admin, "BISECT_START"), "topic\n")
+    if (reason === "alias") git(cwd, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+    if (reason === "unreadable") writeFileSync(join(admin, "HEAD"), "bad\n")
+    if (reason === "ambiguous") writeFileSync(join(admin, "HEAD"), "ref: refs/heads/TOPIC\n")
+    const before = hashes(base)
+    await expect(review.branches(source, { link, revision })).rejects.toBeInstanceOf(DesktopError)
+    expect(hashes(base)).toEqual(before)
+  },
+)
+
 test("R09-AC1 같은 파일의 두 비교에서 스테이징과 디스크를 구별하고 원본을 보존한다", async () => {
   const { changes, options, selected, base, before } = await listed()
   const staged = await changes.diff(options, selected)

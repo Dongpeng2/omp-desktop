@@ -49,6 +49,42 @@
 .changes-scroll > [role="alert"] {
   color: var(--error);
 }
+:where(.changes-scroll header) > bdi {
+  min-width: 0;
+  flex: 1;
+}
+.branch-toggle[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--selected);
+}
+.branch-list {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.branch-list input {
+  width: 100%;
+  min-width: 0;
+}
+.branch-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.branch-list bdi {
+  flex: 1;
+  min-width: min(96px, 100%);
+  font-size: 14px;
+}
+.branch-list p {
+  margin-top: 6px;
+}
+.branch-list [role="alert"] {
+  color: var(--error);
+}
+
 .changes-scroll summary,
 .changes-scroll h2 {
   min-height: 36px;

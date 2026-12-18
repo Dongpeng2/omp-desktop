@@ -48,8 +48,22 @@ const limited = z.strictObject({ limit: z.enum(["size", "lines"]) })
 const preview = z.strictObject({ path: entry.shape.path, ...picked, result: version })
 export type GitPreviewRequest = z.infer<typeof previewRequest>
 export type GitPreview = z.infer<typeof preview>
+const branches = z.strictObject({
+  detached: z.boolean(),
+  items: z
+    .array(
+      z.strictObject({
+        name: z.string().min(1).max(4096),
+        position: z.enum(["current", "other", "none"]),
+        unborn: z.boolean(),
+      }),
+    )
+    .max(1000),
+})
+export type GitBranches = z.infer<typeof branches>
 export const changesApi = {
   list: operation("changes:list", z.strictObject({ link }), listing),
+  branches: operation("changes:branches", z.strictObject({ link, revision: id }), branches),
   diff: operation("changes:diff", selection, diff),
   preview: operation("changes:preview", previewRequest, z.union([preview, limited])),
 }

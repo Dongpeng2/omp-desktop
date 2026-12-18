@@ -935,6 +935,27 @@ async function codeDiff() {
   return { ...editor, pick, comparisonId, input: { ...append, source, range } }
 }
 
+test("R09-AC4 열린 비교에서 로컬 브랜치를 확인해도 선택한 원문과 승인 대상은 바뀌지 않는다", async () => {
+  const { input, select, invoke, pick, confirm, request } = await codeDiff()
+  const { link, revision } = pick
+  const reply = changesApi.branches.response.parse(
+    await invoke(changesApi.branches.channel, { link, revision }),
+  )
+  expect(reply).toMatchObject({
+    ok: true,
+    data: { detached: false, items: [{ name: "main", position: "current", unborn: true }] },
+  })
+  expect(confirm).not.toHaveBeenCalled()
+  expect(await select(input)).toMatchObject({
+    ok: true,
+    data: {
+      draft: { body: expect.stringContaining("sample.ts:2:1–2:7 (Worktree, +)\n```\nline 2\n```") },
+    },
+  })
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(request).not.toHaveBeenCalled()
+})
+
 test("R08-AC2 Git 비교의 해당 쪽만 인용하고 미리보기와 인덱스를 보존한다", {
   timeout: 10000,
 }, async () => {
