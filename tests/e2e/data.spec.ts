@@ -1,10 +1,97 @@
 import { once } from "node:events"
-import { readFile, writeFile } from "node:fs/promises"
+import { readdir, readFile, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import type { ElectronApplication } from "playwright"
+import { openDatabase, validate } from "../../src/main/database"
+import { Projects } from "../../src/main/projects"
 import { answer, field, prompt } from "./consent"
 import { expect, test } from "./desktop"
+
+test("R15-AC1 변환 커밋이 막힌 첫 창을 닫고 이전 형식의 WAL에만 저장한 프로젝트 이름으로 재개한다", async ({
+  home,
+  project,
+  launch,
+}, info) => {
+  const file = join(home, "desktop.sqlite")
+  const before = "이전 프로젝트"
+  const latest = "변환 실패 뒤 저장한 프로젝트"
+  const seed = openDatabase(home)
+  try {
+    const projects = new Projects(seed)
+    const { projectId } = projects.accept(projects.candidate(project).candidateId)
+    seed.prepare("UPDATE appState SET selectedProjectId=?").run(projectId)
+    seed.prepare("UPDATE projects SET name=?").run(before)
+    seed.exec("DROP TABLE notificationResult; PRAGMA user_version=10")
+    expect(validate(seed)).toBe(10)
+  } finally {
+    seed.close()
+  }
+  const backups = async () =>
+    (await readdir(home)).filter((name) => name.startsWith("desktop-v10-"))
+  function check(path: string, version: number, expected: string) {
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      expect(validate(db)).toBe(version)
+      expect(
+        db
+          .prepare(
+            "SELECT name FROM projects JOIN appState ON projects.id=appState.selectedProjectId",
+          )
+          .get()?.name,
+      ).toBe(expected)
+    } finally {
+      db.close()
+    }
+  }
+  const old = new DatabaseSync(file)
+  try {
+    const bytes = await readFile(file)
+    old.exec("BEGIN; SELECT name FROM projects")
+    const app = await launch()
+    const first = await app.firstWindow()
+    const warning = first.getByRole("alert").filter({ hasText: "desktop.sqlite" })
+    await expect(warning).toContainText("원본을 보존하고 OMP 연결을 차단")
+    await expect(first.getByText(before, { exact: true })).toHaveCount(0)
+    await warning.screenshot({ path: info.outputPath("migration-held.png") })
+    await app.close()
+    old.exec("ROLLBACK")
+    expect((await readFile(file)).equals(bytes)).toBe(true)
+    const initial = await backups()
+    expect(initial).toHaveLength(1)
+    const prior = join(home, String(initial[0]), "desktop.sqlite")
+    check(prior, 10, before)
+    const saved = await readFile(prior)
+    old.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0")
+    const base = await readFile(file)
+    old.prepare("UPDATE projects SET name=?, revision=revision+1").run(latest)
+    expect((await readFile(file)).equals(base)).toBe(true)
+    const migrated = await launch()
+    const page = await migrated.firstWindow()
+    const projectButton = page.getByRole("button", { name: latest, exact: true })
+    await expect(projectButton).toBeVisible()
+    await expect(page.getByText(before, { exact: true })).toHaveCount(0)
+    await projectButton.screenshot({ path: info.outputPath("migration-resumed.png") })
+    await migrated.close()
+    const next = await backups()
+    expect(next).toHaveLength(2)
+    check(
+      join(home, String(next.find((name) => name !== initial[0])), "desktop.sqlite"),
+      10,
+      latest,
+    )
+    check(file, 11, latest)
+    expect((await readFile(prior)).equals(saved)).toBe(true)
+  } finally {
+    old.close()
+  }
+  const reopened = await launch()
+  await expect(
+    (await reopened.firstWindow()).getByRole("button", { name: latest, exact: true }),
+  ).toBeVisible()
+  expect(await backups()).toHaveLength(2)
+})
 
 test("R15-AC2 설정 내보내기와 변경 확인·거절·승인·손상 거부", async ({ home, launch }) => {
   const file = join(home, "transfer.json")
