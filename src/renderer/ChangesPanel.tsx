@@ -1,6 +1,14 @@
 import { ArrowLeft, ChevronLeft, ChevronRight, GitBranch, RefreshCw } from "lucide-react"
 import { Fragment, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react"
-import type { GitDiff, GitEntry, GitLink, GitListing, GitPreview, GitSide } from "../shared/changes"
+import type {
+  GitBranches,
+  GitDiff,
+  GitEntry,
+  GitLink,
+  GitListing,
+  GitPreview,
+  GitSide,
+} from "../shared/changes"
 import type { CodeSelection } from "../shared/files"
 import type { ErrorCode } from "../shared/ipc"
 import { CheckpointPanel } from "./CheckpointPanel"
@@ -154,6 +162,127 @@ type Selection = {
   unsupportedPreview?: boolean
 }
 
+function LocalBranches({ ko, link, revision }: { ko: boolean; link: GitLink; revision: string }) {
+  const [state, setState] = useState<{ data?: GitBranches; error?: ErrorCode }>()
+  const [query, setQuery] = useState("")
+  const toggle = useRef<HTMLButtonElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const region = useRef<HTMLElement>(null)
+  const data = state?.data
+  useLayoutEffect(() => {
+    if (data?.items.length) search.current?.focus()
+    else if (data || state?.error) region.current?.focus()
+  }, [data, state?.error])
+  function close() {
+    setState(undefined)
+    setQuery("")
+    toggle.current?.focus()
+  }
+  async function open() {
+    const pending = {}
+    setState(pending)
+    const result = await window.desktop.changes.branches({ link, revision }).catch(() => null)
+    setState((current) =>
+      current !== pending
+        ? current
+        : result?.ok
+          ? { data: result.data }
+          : { error: result?.error.code ?? "disconnected" },
+    )
+  }
+  const match = query.trim().toLowerCase()
+  const items = match
+    ? data?.items.filter((item) => item.name.toLowerCase().includes(match))
+    : data?.items
+  const label = ko ? "로컬 브랜치" : "Local branches"
+  const hint = ko ? "브랜치 검색" : "Search branches"
+  function dismiss(event: React.KeyboardEvent) {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    event.stopPropagation()
+    close()
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="branch-toggle"
+        ref={toggle}
+        aria-expanded={!!state}
+        onClick={state ? close : open}
+        onKeyDown={state ? dismiss : undefined}
+      >
+        {label}
+      </button>
+      {state && (
+        <section
+          className="branch-list"
+          ref={region}
+          tabIndex={-1}
+          aria-label={label}
+          onKeyDown={dismiss}
+        >
+          {state.error ? (
+            <Problem ko={ko} code={state.error} />
+          ) : !data ? (
+            <p role="status">{ko ? "브랜치 확인 중…" : "Checking branches…"}</p>
+          ) : (
+            <>
+              {data.detached && <p>{ko ? "분리된 HEAD" : "Detached HEAD"}</p>}
+              {!!data.items.length && (
+                <input
+                  type="search"
+                  aria-label={hint}
+                  placeholder={hint}
+                  value={query}
+                  ref={search}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              )}
+              {items?.length ? (
+                <ul>
+                  {items.map((item) => (
+                    <li key={item.name}>
+                      <bdi>{item.name}</bdi>
+                      {item.position !== "none" && (
+                        <span>
+                          {item.position === "current"
+                            ? ko
+                              ? "현재 위치"
+                              : "Current workspace"
+                            : ko
+                              ? "다른 위치"
+                              : "Other workspace"}
+                        </span>
+                      )}
+                      {item.unborn && <span>{ko ? "첫 커밋 전" : "No first commit"}</span>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p role="status">
+                  {match
+                    ? ko
+                      ? "일치하는 브랜치가 없습니다."
+                      : "No matching branches."
+                    : ko
+                      ? "로컬 브랜치가 없습니다."
+                      : "No local branches."}
+                </p>
+              )}
+              <p className="hint">
+                {ko
+                  ? "확인 시점에 등록된 위치 기준입니다."
+                  : "Based on workspaces registered at the time of the check."}
+              </p>
+            </>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
 function Repository({
   ko,
   link,
@@ -260,6 +389,7 @@ function Repository({
         <header className="actions">
           <GitBranch />
           <bdi>{listing.branch ?? (ko ? "브랜치 없음" : "No branch")}</bdi>
+          <LocalBranches ko={ko} link={link} revision={listing.revision} />
         </header>
         {!listing.files.length && (
           <p role="status">{ko ? "변경 사항이 없습니다." : "No changes."}</p>
