@@ -210,18 +210,12 @@ async function stagedNotes(work: string) {
   return { path, file, before, after, index: join(work, ".git", "index") }
 }
 
-async function openCheckpoint(page: Page) {
+async function sessionCheckpoints(page: Page) {
   const tools = button(page, "오른쪽 패널")
   if ((await tools.getAttribute("aria-pressed")) === "false") await tools.click()
   await page.getByRole("tab", { name: "변경 사항" }).click()
   const panel = page.getByRole("tabpanel", { name: "변경 사항" })
   await expect(panel.getByRole("combobox", { name: "기록 범위" })).toHaveValue("session")
-  // 대화 시작 전부터 열려 있던 패널은 마지막으로 조회한 목록을 유지한다.
-  const refresh = panel.getByRole("button", { name: "새로 고침" })
-  await refresh.click()
-  await expect(refresh).toBeEnabled()
-  await panel.screenshot({ path: test.info().outputPath("checkpoint-list.png") })
-  await panel.getByRole("button", { name: /체크포인트.*파일 1개/ }).click()
   return panel
 }
 
@@ -239,6 +233,8 @@ chatTest(
     expect((await field(enable, "작업 위치").textContent()) === project).toBe(true)
     await answer(enable, "구현 도구 켜기")
     await expect(mode).toHaveValue("implement")
+    const panel = await sessionCheckpoints(page)
+    await expect(panel).toContainText("이 세션에 체크포인트가 없습니다.")
     await page
       .getByRole("textbox", { name: "메시지", exact: true })
       .fill("notes.txt의 두 줄을 바꿔 줘")
@@ -262,7 +258,11 @@ chatTest(
     expect(await readFile(file, "utf8")).toBe(after)
     expect(await readFile(index)).toEqual(original)
 
-    const panel = await openCheckpoint(page)
+    const point = panel.getByRole("button", { name: /체크포인트.*파일 1개/ })
+    await panel.screenshot({ path: info.outputPath("checkpoint-at-completion.png") })
+    await expect(point).toBeEnabled()
+    await panel.screenshot({ path: info.outputPath("checkpoint-list.png") })
+    await point.click()
     const first = panel.getByRole("checkbox", { name: "블록 1: notes.txt" })
     const second = panel.getByRole("checkbox", { name: "블록 2: notes.txt" })
     const review = panel.getByRole("button", { name: "복원 검토" })
@@ -279,8 +279,35 @@ chatTest(
     expect(await readFile(file, "utf8")).toBe(external)
     expect(await readFile(index)).toEqual(original)
     await panel.screenshot({ path: info.outputPath("checkpoint-conflict.png") })
+    await expect(panel.getByText("비교 시점", { exact: true })).toBeVisible()
+    await expect(panel.getByText("현재", { exact: true })).toHaveCount(0)
+    await page.keyboard.press("Control+Comma")
+    await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+    await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+    await page.keyboard.press("Escape")
+    const main = await app.browserWindow(page)
+    const bounds = await main.evaluate((window) => window.getBounds())
+    await main.evaluate((window) => window.setContentSize(640, 440))
+    const translated = page.getByRole("tabpanel").getByText("At comparison", { exact: true })
+    await translated.scrollIntoViewIfNeeded()
+    await expect(translated).toBeInViewport({ ratio: 1 })
+    const compare = page.getByRole("button", { name: "Compare again" })
+    await compare.focus()
+    await expect(compare).toBeFocused()
+    await page.getByRole("tabpanel").screenshot({ path: info.outputPath("checkpoint-dark.png") })
+    await page.emulateMedia({ forcedColors: "active" })
+    await page
+      .getByRole("tabpanel")
+      .screenshot({ path: info.outputPath("checkpoint-contrast.png") })
+    await page.emulateMedia({ forcedColors: null })
+    await main.evaluate((window, bounds) => window.setBounds(bounds), bounds)
+    await main.dispose()
+    await page.keyboard.press("Control+Comma")
+    await page.getByRole("combobox", { name: "Language" }).selectOption("ko")
+    await page.keyboard.press("Escape")
 
-    await panel.getByRole("button", { name: "다시 비교" }).click()
+    await panel.getByRole("button", { name: "다시 비교" }).press("Enter")
+    await expect(panel.getByText("현재", { exact: true })).toBeVisible()
     await expect(panel).toContainText("전체 복원 불가")
     await expect(panel).toContainText("비교만 가능")
     await expect(first).toHaveCount(0)
@@ -348,7 +375,12 @@ restored(
         .getByRole("button", { name: "새 세션", exact: true })
         .click()
       expect(await selected(page, work)).toEqual(scope)
-      const panel = await openCheckpoint(page)
+      const panel = await sessionCheckpoints(page)
+      const refresh = panel.getByRole("button", { name: "새로 고침" })
+      await refresh.click()
+      await expect(refresh).toBeEnabled()
+      await panel.screenshot({ path: info.outputPath("checkpoint-list.png") })
+      await panel.getByRole("button", { name: /체크포인트.*파일 1개/ }).click()
       const block = panel.getByRole("checkbox", { name: "블록 1: notes.txt" })
       await expect(block).toBeEnabled({ timeout: 16000 })
       await block.check()

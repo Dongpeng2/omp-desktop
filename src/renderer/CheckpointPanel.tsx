@@ -16,12 +16,15 @@ type Interrupted = RecoveryList["interruptions"][number]
 type Props = {
   ko: boolean
   link: RecoverySession | Pick<RecoverySession, "projectId" | "workspaceId">
+  turnEnd?: number
 }
 
-export function CheckpointPanel({ ko, link }: Props) {
+export function CheckpointPanel({ ko, link, turnEnd }: Props) {
   const { projectId, workspaceId } = link
   const key = "sessionId" in link ? `${link.sessionId}:${link.generation}` : "workspace"
-  return <Recovery key={`${projectId}:${workspaceId}:${key}`} ko={ko} link={link} />
+  return (
+    <Recovery key={`${projectId}:${workspaceId}:${key}`} ko={ko} link={link} turnEnd={turnEnd} />
+  )
 }
 
 const reasons = {
@@ -36,8 +39,10 @@ const reasons = {
 function Versions({
   ko,
   file,
+  outdated,
 }: {
   ko: boolean
+  outdated?: boolean
   file: Change | Exclude<Interrupted, { state: "unavailable" }>
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -49,7 +54,11 @@ function Versions({
       interrupted ? file.expected : file.after,
       !interrupted && file.afterText,
     ],
-    [ko ? "현재" : "Current", file.current, !interrupted && file.currentText],
+    [
+      outdated ? (ko ? "비교 시점" : "At comparison") : ko ? "현재" : "Current",
+      file.current,
+      !interrupted && file.currentText,
+    ],
   ] as const
   return (
     <details
@@ -113,11 +122,13 @@ function Comparison({
   ko,
   view,
   disabled,
+  outdated,
   review,
 }: {
   ko: boolean
   view: Changes
   disabled: boolean
+  outdated: boolean
   review: (ids: string[]) => void
 }) {
   const [showExcluded, setShowExcluded] = useState(false)
@@ -223,7 +234,7 @@ function Comparison({
                 </span>
               )}
             </header>
-            <Versions ko={ko} file={file} />
+            <Versions ko={ko} file={file} outdated={outdated} />
             {file.blocks.map((block, index) => (
               <div key={block.id ?? `${block.beforeLine}:${block.afterLine}:${index + 1}`}>
                 <div className="checkpoint-hunk">
@@ -401,8 +412,11 @@ function focusOnEntry(button: HTMLButtonElement | null) {
   if (document.activeElement === document.body) button?.focus()
 }
 
-function Recovery({ ko, link }: Props) {
-  const [query, setQuery] = useState<{ source?: Source; returnTo?: string }>({})
+function Recovery({ ko, link, turnEnd }: Props) {
+  const [query, setQuery] = useState<{ source?: Source; returnTo?: string; automatic?: boolean }>(
+    {},
+  )
+  const [seen, setSeen] = useState(turnEnd)
   const [view, setView] = useState<RecoveryList | Changes | WorkspaceReview>()
   const [workspace, setWorkspace] = useState(!("sessionId" in link))
   const [error, setError] = useState<ErrorCode>()
@@ -412,6 +426,24 @@ function Recovery({ ko, link }: Props) {
   const selected = "sessionId" in link && !workspace ? link : undefined
   const sessionId = selected?.sessionId
   const generation = selected?.generation
+  if (seen !== turnEnd) {
+    setSeen(turnEnd)
+    // 목록을 요청하면 main의 비교·중단 확인 근거가 무효화된다.
+    if (
+      turnEnd !== undefined &&
+      selected &&
+      !query.source &&
+      !pending &&
+      !error &&
+      view &&
+      "items" in view &&
+      !view.interruptions.length &&
+      !view.workspaceBlocked
+    ) {
+      setPending(true)
+      setQuery({ automatic: true })
+    }
+  }
   useEffect(() => {
     let current = true
     const api = window.desktop.checkpoint
@@ -425,11 +457,14 @@ function Recovery({ ko, link }: Props) {
     request.then(
       (reply) => {
         if (!current) return
+        if (query.automatic) setPending(false)
         if (reply.ok) setView(reply.data)
-        else setError(reply.error.code)
+        else if (!query.automatic) setError(reply.error.code)
       },
       () => {
-        if (current) setError("disconnected")
+        if (!current) return
+        if (query.automatic) setPending(false)
+        else setError("disconnected")
       },
     )
     return () => {
@@ -537,7 +572,7 @@ function Recovery({ ko, link }: Props) {
           type="button"
           className={query.source ? undefined : "icon-button"}
           disabled={busy}
-          onClick={() => load({ ...query })}
+          onClick={() => load({ source: query.source, returnTo: query.returnTo })}
           title={refresh}
           aria-label={refresh}
         >
@@ -610,7 +645,7 @@ function Recovery({ ko, link }: Props) {
                 type="button"
                 className="checkpoint-source"
                 ref={query.returnTo === item.id ? focusOnEntry : undefined}
-                disabled={view.workspaceBlocked || view.interruptions.length > 0}
+                disabled={pending || view.workspaceBlocked || view.interruptions.length > 0}
                 key={item.id}
                 onClick={() => load({ source: item })}
               >
@@ -634,6 +669,7 @@ function Recovery({ ko, link }: Props) {
           view={view}
           ko={ko}
           disabled={pending || !!error}
+          outdated={error === "conflict" || error === "stale"}
           review={(changeIds) => submit({ previewId: view.previewId, changeIds })}
         />
       )}
