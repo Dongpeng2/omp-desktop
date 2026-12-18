@@ -49,6 +49,11 @@ export class Files {
     () => (this.korean() ? "ko" : "en"),
   )
   private skillQuery?: WorkspaceContext
+  private inspection?: {
+    id: string
+    ctx: WorkspaceContext
+    checks: Map<string, () => void>
+  }
   private current?: Active
   private busy = false
   constructor(
@@ -75,6 +80,7 @@ export class Files {
   }
   private resetPreview() {
     this.rules.reset()
+    this.inspection = undefined
     // 진행 중인 확인도 다음 접근에서 중단하고, 정리가 끝날 때까지 점유를 유지한다.
     if (this.skillQuery) this.skillQuery.generation = ""
   }
@@ -122,11 +128,28 @@ export class Files {
     if (this.current?.ctx.db.isOpen) this.current.ctx.db.exec("DELETE FROM openEditor")
     this.current = undefined
   }
-  private async read(file: FileTarget & { path: string }) {
+  private inspectRead(file: FileTarget & { path: string; inspectionId?: string }) {
+    if (file.inspectionId === undefined) return this.exclusive(() => this.read(file))
+    const inspection = this.inspection
+    if (!inspection || file.inspectionId !== inspection.id) throw new DesktopError("stale")
+    const verify = inspection.checks.get(file.path)
+    inspection.checks.clear()
+    if (!verify || !same(inspection.ctx, file)) throw new DesktopError("stale")
+    return this.exclusive(() =>
+      this.read(file, () => {
+        if (this.inspection !== inspection || this.generation !== inspection.ctx.generation)
+          throw new DesktopError("stale")
+        verify()
+      }),
+    )
+  }
+  private async read(file: FileTarget & { path: string }, verify?: () => void) {
     if (this.current) throw new DesktopError("busy")
     const selectionGeneration = this.generation
     const ctx = this.context(file, randomUUID())
+    verify?.()
     const document = await openDocument(ctx, this.drafts, file.path)
+    verify?.()
     const view = document.view()
     if (view.dirty) {
       const ko = this.korean()
@@ -138,6 +161,7 @@ export class Files {
           : "Open the draft kept for this Windows user. The file on disk will not change.",
         action: ko ? "복구" : "Recover",
       })
+      verify?.()
       document.view()
     }
     const pathKey = view.relativePath.toUpperCase()
@@ -340,10 +364,12 @@ export class Files {
     handle(rulesApi.close, ({ reviewId, planId }) => this.preview.close(reviewId, planId))
     handle(filesApi.skills, async (target) => {
       if (this.skillQuery) throw new DesktopError("busy")
+      this.inspection = undefined
       const ctx = this.context(target, this.generation)
       this.skillQuery = ctx
       try {
-        const result = await projectSkills(ctx)
+        const checks = new Map<string, () => void>()
+        const result = await projectSkills(ctx, (path, verify) => checks.set(path, verify))
         if (ctx.generation !== this.generation) throw new DesktopError("stale")
         const now = this.context(target, this.generation)
         if (
@@ -353,7 +379,9 @@ export class Files {
         )
           throw new DesktopError("stale")
         ctx.assertAccess()
-        return result
+        const inspectionId = randomUUID()
+        this.inspection = { id: inspectionId, ctx, checks }
+        return { ...result, inspectionId }
       } finally {
         this.skillQuery = undefined
       }
@@ -372,7 +400,7 @@ export class Files {
       assertOwner(ctx)
       return this.drafts.list(w.workspaceId, ctx.root.identity).map((x) => x.relativePath)
     })
-    handle(filesApi.read, (f) => this.exclusive(() => this.read(f)))
+    handle(filesApi.read, (f) => this.inspectRead(f))
     handle(filesApi.draft, (key) => {
       if (this.busy) throw new DesktopError("busy")
       const item = this.require(key)

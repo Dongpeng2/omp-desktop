@@ -1,13 +1,20 @@
+import { FilePenLine } from "lucide-react"
 import { useState } from "react"
 import type { FileTarget } from "../shared/files"
 import { explanations, failure, value } from "./useSessions"
 
-type Snapshot = { names: string[]; hidden: number; at: Date }
+type Snapshot = { names: string[]; hidden: number; at: Date; inspectionId?: string }
+type Result = Snapshot | "busy" | "cancelled" | { error: string } | undefined
+
+function snapshotOf(result: Result) {
+  return typeof result === "object" && "names" in result ? result : undefined
+}
 
 type Project = {
   target?: FileTarget
   project?: string
   worktree: boolean
+  openSkill?: (name: string, inspectionId: string) => void
 }
 
 export function ProjectSkills({
@@ -15,21 +22,31 @@ export function ProjectSkills({
   connected,
   ...project
 }: Project & { ko: boolean; connected: boolean }) {
+  const local = useState<Result>()
+  const profile = useState<Result>()
   return (
     <>
-      <SkillFolders ko={ko} {...project} />
-      <SkillFolders ko={ko} connected={connected} />
+      <SkillFolders ko={ko} {...project} state={local} other={snapshotOf(profile[0])} />
+      <SkillFolders ko={ko} connected={connected} state={profile} other={snapshotOf(local[0])} />
     </>
   )
 }
 
-function SkillFolders(props: { ko: boolean } & (Project | { connected: boolean })) {
+function SkillFolders(
+  props: {
+    ko: boolean
+    state: [Result, (next: Result) => void]
+    other?: Snapshot
+  } & (Project | { connected: boolean }),
+) {
   const { ko } = props
   const profile = "connected" in props
+  const openLabel = ko ? "편집기에서 열기" : "Open in editor"
   const target = profile ? props.connected && "profile" : props.target
-  const [result, setResult] = useState<Snapshot | "busy" | "cancelled" | { error: string }>()
+  const [result, setResult] = props.state
   const [query, setQuery] = useState("")
-  const snapshot = typeof result === "object" && "names" in result ? result : undefined
+  const snapshot = snapshotOf(result)
+  const inspectionId = snapshot?.inspectionId
   const error = typeof result === "object" && "error" in result ? result.error : undefined
   const search = query.trim().toLowerCase()
   const names = search ? snapshot?.names.filter((n) => n.includes(search)) : snapshot?.names
@@ -203,8 +220,33 @@ function SkillFolders(props: { ko: boolean } & (Project | { connected: boolean }
                   }
                 >
                   {names.map((n) => (
-                    <li key={n} className="py-2">
-                      <bdi>{n}</bdi>
+                    <li key={n} className="flex items-center justify-between gap-2 py-2">
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                        <bdi className="min-w-0">{n}</bdi>
+                        {props.other?.names.includes(n) && (
+                          <span className="hint">
+                            {profile
+                              ? ko
+                                ? "프로젝트에도 있음"
+                                : "Also in project"
+                              : ko
+                                ? "프로필에도 있음"
+                                : "Also in profile"}
+                          </span>
+                        )}
+                      </div>
+                      {!profile && inspectionId && (
+                        <button
+                          className="icon-button shrink-0"
+                          type="button"
+                          title={openLabel}
+                          aria-label={`${openLabel}: ${n}`}
+                          disabled={!props.openSkill}
+                          onClick={() => props.openSkill?.(n, inspectionId)}
+                        >
+                          <FilePenLine aria-hidden="true" />
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>
