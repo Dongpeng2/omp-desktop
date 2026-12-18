@@ -107,9 +107,7 @@ test("R12-AC1 프로젝트 없이 프로필의 직하 폴더만 확인하고 연
   await expect(pending).rejects.toMatchObject({ code: "stale" })
 })
 
-test("R12-AC1 같은 위치 재선택·새로고침·프로세스 종료는 이전 확인을 무효화한다", async () => {
-  const { ctx, base, add } = setup()
-  add("first")
+function bindInspection(ctx: WorkspaceContext, base: string, channel: string) {
   const win = Object.assign(new EventEmitter(), { webContents: new EventEmitter() })
   const files = new Files(
     win as unknown as BrowserWindow,
@@ -122,13 +120,75 @@ test("R12-AC1 같은 위치 재선택·새로고침·프로세스 종료는 이�
   const { projectId, workspaceId } = ctx
   let get: (() => Promise<unknown>) | undefined
   files.bind((op, run) => {
-    if (op.channel !== "files:skills") return
+    if (op.channel !== channel) return
     get = () =>
       Promise.resolve(
         run(op.request.parse({ requestId: randomUUID(), input: { projectId, workspaceId } }).input),
       )
   })
-  if (!get) throw Error("missing skills request")
+  if (!get) throw Error(`missing ${channel} request`)
+  return { get, win, files }
+}
+
+test("R12-AC5·7 선언 확인은 서버명·주소·명령 없이 현재 프로젝트의 건수만 반환한다", async () => {
+  const { ctx, base, cwd } = setup()
+  const { get, win, files } = bindInspection(ctx, base, "files:inspectMcp")
+  await expect(get()).resolves.toBeNull()
+  const folder = join(cwd, ".omp")
+  mkdirSync(folder)
+  await expect(get()).resolves.toBeNull()
+  const path = join(folder, "mcp.json")
+  writeFileSync(path, '{"mcpServers":{"private":{"command":"hidden","enabled":false}}}')
+  for (const reset of [() => files.reset(), () => win.webContents.emit("did-start-navigation")]) {
+    const reading = get()
+    await expect(get()).rejects.toMatchObject({ code: "busy" })
+    reset()
+    await expect(reading).rejects.toMatchObject({ code: "stale" })
+  }
+  await expect(get()).resolves.toEqual({ stdio: 1, http: 0, sse: 0, invalid: 0, disabled: 1 })
+  const pending = get()
+  renameSync(path, `${path}.old`)
+  writeFileSync(path, "{}")
+  await expect(pending).rejects.toMatchObject({ code: "conflict" })
+  writeFileSync(path, "{}".padEnd(256 * 1024))
+  await expect(get()).resolves.toEqual({ stdio: 0, http: 0, sse: 0, invalid: 0, disabled: 0 })
+  writeFileSync(path, "{}".padEnd(256 * 1024 + 1))
+  await expect(get()).rejects.toMatchObject({ code: "unsupported" })
+})
+
+test("R12-AC5·7 MCP 파일의 홈·다중 링크·중첩 저장소·다른 작업 위치·정션을 거부한다", async () => {
+  const { ctx, base, cwd } = setup()
+  const { get } = bindInspection(ctx, base, "files:inspectMcp")
+  const folder = join(cwd, ".omp")
+  const path = join(folder, "mcp.json")
+  const hidden = join(base, "outside")
+  mkdirSync(folder)
+  writeFileSync(hidden, "{}")
+  linkSync(hidden, path)
+  await expect(get()).rejects.toMatchObject({ code: "denied" })
+  rmSync(path)
+  writeFileSync(path, "{}")
+  stubHome(cwd)
+  await expect(get()).rejects.toMatchObject({ code: "denied" })
+  stubHome(base)
+  vi.stubEnv("PI_CODING_AGENT_DIR", folder)
+  await expect(get()).rejects.toMatchObject({ code: "denied" })
+  vi.stubEnv("PI_CODING_AGENT_DIR", undefined)
+  writeFileSync(join(folder, ".git"), "gitdir: private")
+  await expect(get()).rejects.toMatchObject({ code: "denied" })
+  rmSync(join(folder, ".git"))
+  const projects = new Projects(ctx.db)
+  projects.accept(projects.candidate(folder).candidateId)
+  await expect(get()).rejects.toMatchObject({ code: "denied" })
+  renameSync(folder, join(base, "elsewhere"))
+  symlinkSync(join(base, "elsewhere"), folder, "junction")
+  await expect(get()).rejects.toMatchObject({ code: "denied" })
+})
+
+test("R12-AC1 같은 위치 재선택·새로고침·프로세스 종료는 이전 확인을 무효화한다", async () => {
+  const { ctx, base, add } = setup()
+  add("first")
+  const { get, win, files } = bindInspection(ctx, base, "files:skills")
   const first = get()
   await expect(get()).rejects.toMatchObject({ code: "busy" })
   files.reset()

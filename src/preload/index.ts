@@ -63,6 +63,7 @@ const desktop = {
     close: method(rulesApi.close),
   },
   files: {
+    inspectMcp: method(filesApi.inspectMcp),
     skills: method(filesApi.skills),
     profileSkills: method(filesApi.profileSkills),
     selection: method(filesApi.selection),

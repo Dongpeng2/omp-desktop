@@ -97,7 +97,17 @@ const skillFolders = z
   })
   .refine(({ names, hidden }) => names.length + hidden <= 128)
 
+const mcpCounts = z.strictObject({
+  stdio: revision,
+  http: revision,
+  sse: revision,
+  invalid: revision,
+  disabled: revision,
+})
+export type McpCounts = z.infer<typeof mcpCounts>
+
 export const filesApi = {
+  inspectMcp: operation("files:inspectMcp", target, mcpCounts.nullable()),
   skills: operation("files:skills", target, skillFolders.safeExtend({ inspectionId: id })),
   profileSkills: operation("files:profileSkills", z.strictObject({}), skillFolders),
   selection: operation("files:selection", codeRequest, codeResult),

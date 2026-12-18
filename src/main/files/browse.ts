@@ -3,8 +3,11 @@ import { type BigIntStats, lstatSync, realpathSync } from "node:fs"
 import { opendir } from "node:fs/promises"
 import { join, parse, sep } from "node:path"
 import { DesktopError } from "../ipc"
+import { mcpCounts } from "../omp/mcp-counts"
+import { profileHome } from "../omp/profile"
+import { inspectRoot } from "../paths"
 import { inspectFile, separate, validateName } from "../protection/objects"
-import { assertOwner, type OwnerContext } from "../protection/records"
+import { assertOwner, type OwnerContext, type WorkspaceContext } from "../protection/records"
 import { decodeFile } from "./codec"
 
 function identity(stat: BigIntStats) {
@@ -102,6 +105,38 @@ export function assertDocument(ctx: OwnerContext, path: string): void {
   try {
     authorize(ctx)
     assertDocumentPath(ctx, path)
+  } catch (error) {
+    failure(error)
+  }
+}
+
+// 일반 탐색에서는 .omp 전체를 계속 거부한다. 이 경로는 원문을 반환하지 않는다.
+export async function inspectMcp(ctx: WorkspaceContext) {
+  const generation = ctx.generation
+  function folder() {
+    if (ctx.generation !== generation) throw new DesktopError("stale")
+    authorize(ctx)
+    const home = profileHome(process.env)
+    const { PI_CODING_AGENT_DIR, PI_CONFIG_DIR, XDG_CONFIG_HOME } = process.env
+    if (
+      inspectRoot(home).identity === ctx.root.identity ||
+      (PI_CODING_AGENT_DIR !== undefined && PI_CODING_AGENT_DIR !== join(home, ".omp", "agent")) ||
+      (PI_CONFIG_DIR !== undefined && PI_CONFIG_DIR !== ".omp") ||
+      (XDG_CONFIG_HOME !== undefined && XDG_CONFIG_HOME !== join(home, ".config"))
+    )
+      throw new DesktopError("denied")
+    const { path, stat } = directory(ctx, "")
+    if (!lstatSync(join(path, ".omp"), { throwIfNoEntry: false })) return
+    const dir = entry(ctx, path, ".omp", stat.dev)
+    if (!dir?.isDirectory()) throw new DesktopError("denied")
+    return identity(dir)
+  }
+  try {
+    const parent = folder()
+    if (!parent) return null
+    const file = await inspectFile(ctx.root, ".omp/mcp.json", 256 * 1024)
+    if (file.parentIdentity !== parent || folder() !== parent) throw new DesktopError("conflict")
+    return file.bytes ? mcpCounts(file.bytes) : null
   } catch (error) {
     failure(error)
   }

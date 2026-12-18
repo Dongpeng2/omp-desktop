@@ -17,7 +17,7 @@ import { projectSkills } from "../omp/project-skills"
 import { within } from "../paths"
 import type { Helper } from "../protection/mutation"
 import { assertOwner, type WorkspaceContext } from "../protection/records"
-import { assertDocument, listFolder, searchFiles } from "./browse"
+import { assertDocument, inspectMcp, listFolder, searchFiles } from "./browse"
 import { openDocument } from "./document"
 import { DraftEncryption } from "./draft-encryption"
 import { EditorDrafts } from "./drafts"
@@ -49,6 +49,7 @@ export class Files {
     () => (this.korean() ? "ko" : "en"),
   )
   private skillQuery?: WorkspaceContext
+  private mcpQuery?: WorkspaceContext
   private inspection?: {
     id: string
     ctx: WorkspaceContext
@@ -83,6 +84,7 @@ export class Files {
     this.inspection = undefined
     // 진행 중인 확인도 다음 접근에서 중단하고, 정리가 끝날 때까지 점유를 유지한다.
     if (this.skillQuery) this.skillQuery.generation = ""
+    if (this.mcpQuery) this.mcpQuery.generation = ""
   }
   reset() {
     this.generation = randomUUID()
@@ -362,6 +364,19 @@ export class Files {
     handle(rulesApi.read, (q) => this.preview.read(q))
     handle(rulesApi.compare, (q) => this.preview.compare(q))
     handle(rulesApi.close, ({ reviewId, planId }) => this.preview.close(reviewId, planId))
+    handle(filesApi.inspectMcp, async (target) => {
+      if (this.mcpQuery) throw new DesktopError("busy")
+      const ctx = this.context(target, this.generation)
+      this.mcpQuery = ctx
+      try {
+        const result = await inspectMcp(ctx)
+        if (ctx.generation !== this.generation) throw new DesktopError("stale")
+        ctx.assertAccess()
+        return result
+      } finally {
+        this.mcpQuery = undefined
+      }
+    })
     handle(filesApi.skills, async (target) => {
       if (this.skillQuery) throw new DesktopError("busy")
       this.inspection = undefined
