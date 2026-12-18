@@ -681,6 +681,62 @@ testMutation("AT09 격리 원장: 동시 준비 중 원문 수신 전 중단도 
   expect(evidence(root, userData)).toStrictEqual(before)
 })
 
+testMutation(
+  "AT09 격리 원장: 준비 후 외부 Git 변경은 게시 전에 막고 양쪽을 보존한다",
+  45_000,
+  async () => {
+    const { plan, replan, locate, environment, root, userData, index } =
+      await workspacePlan("unstage")
+    const observed: ReturnType<typeof evidence>[] = []
+    const checked = {
+      ...plan,
+      async recheck() {
+        observed.push(evidence(root, userData))
+        try {
+          await plan.recheck()
+        } finally {
+          observed.push(evidence(root, userData))
+        }
+      },
+    }
+    const { id, publish } = await prepareStaging(checked, environment)
+    const external = Buffer.from("user edit\nmiddle\nlast")
+    const oid = (await run(git(root), ["hash-object", "-w", "--stdin"], external)).toString().trim()
+    await run(git(root), ["update-index", "--cacheinfo", `100644,${oid},dir/file.txt`])
+    expect(await run(git(root), ["show", ":dir/file.txt"])).toEqual(external)
+    function record() {
+      using db = new DatabaseSync(join(userData, "git-staging.sqlite"), { readOnly: true })
+      return db.prepare("SELECT * FROM staging WHERE id=?").get(id)
+    }
+    const current = snapshot(index)
+    const row = record()
+    expect(row?.status).toBe("prepared")
+    // 새 비교 자체가 임시 폴더를 사용하므로 게시와 재개봉의 전체 흔적은 비교 후에 고정한다.
+    const next = await replan()
+    expect(record()).toStrictEqual(row)
+    expect(snapshot(index)).toStrictEqual(current)
+    const before = evidence(root, userData)
+    await expect(publish()).rejects.toThrow("stale")
+    expect(snapshot(index)).toStrictEqual(current)
+    expect(await reopenStaging(environment, id, locate)).toEqual({ status: "unverified" })
+    await expect(acknowledgeStaging(environment, id, locate, "not-applied")).rejects.toThrow(
+      "conflict",
+    )
+    await expect(prepareStaging(next, environment)).rejects.toThrow("busy")
+    expect(snapshot(index)).toStrictEqual(current)
+    expect(record()).toStrictEqual(row)
+    expect(observed).toHaveLength(2)
+    expect(observed[0]).toStrictEqual(before)
+    const after = evidence(root, userData)
+    expect(observed[1]).toStrictEqual(after)
+    // recheck의 capture-* 생성·제거 동안에만 임시 홈 자체의 수정 시각이 달라질 수 있다.
+    const home = before[1]?.[0]
+    if (!home || home[0] !== "") throw new Error("시험 홈 누락")
+    home[5] = expect.any(BigInt)
+    expect(after).toStrictEqual(before)
+  },
+)
+
 testMutation("AT09 격리 원장: 완료 뒤 Git 변경은 새 준비를 막지 않는다", 45_000, async () => {
   const { plan, replan, locate, environment, index, root } = await workspacePlan("unstage")
   const original = snapshot(index)
