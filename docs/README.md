@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [S13–S20](work-log/2026-12-18.md#s13s20--병렬-검증)은 `test/s13-s20-acceptance`에서 번호별 한 경로만 다뤘다. [S15](work-log/2026-12-18.md#s15--기존-인증-확인-전-중단)는 두 서명본에서 모두 다른 제공자 요청을 관찰해 중단했다. S16·S19는 후보의 합성 검증뿐이다. 기능 PR과 전체 인수는 남아 있다.
+**현재 상태**: [S13–S20](work-log/2026-12-18.md#s13s20--병렬-검증) · [#93](https://github.com/Dongpeng2/omp-desktop/pull/93)은 번호별 한 경로만 다뤘다. [S15](work-log/2026-12-18.md#s15--기존-인증-확인-전-중단)는 두 서명본에서 모두 다른 제공자 요청을 관찰해 중단했다. S16·S19는 후보의 합성 검증뿐이다. 작업 전체 인수는 남아 있다.
 
-**다음 행동**: [S14 · 숫자 기록 조회 통합](development/session-prompts.md#s14--전체-cli-설정과-모델-역할--t11). 저장소 쓰기 권한이 확인되면 위 브랜치와 최신 `main`을 대조하고 PR을 연다. [작업 추적표](development/task-tracker.md) · [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: #93 병합 후 [S21 · 제품 전체 잔여 인수](development/session-prompts.md#s21--제품-전체-잔여-인수--t01t15)에서 [작업 추적표](development/task-tracker.md)의 T01부터 AC·AT 근거가 없는 첫 사용자 흐름을 찾는다. 미병합이면 #93의 검토·필수 검사를 먼저 확인한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
