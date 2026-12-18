@@ -39,8 +39,9 @@ const diff = z.strictObject({
   blocks: z.array(z.strictObject({ id, before: span, after: span })).max(50_000),
 })
 export type GitDiff = z.infer<typeof diff>
+const indexAction = z.enum(["stage", "unstage"])
 const picked = {
-  action: z.enum(["stage", "unstage"]),
+  action: z.enum([...indexAction.options, "revert"]),
   selection: z.union([z.literal("all"), z.array(id).min(1).max(50_000)]),
 }
 const previewRequest = selection.extend({ comparisonId: id, ...picked })

@@ -251,8 +251,78 @@ async function listing(options: Parameters<typeof capture>[0]) {
     const request = { ...selected, action, comparisonId, selection: "all" as const }
     return { request, ids: blocks.map(({ id }) => id) }
   }
-  return { changes, source, select, open }
+  const revert = async (name: string, side: GitSide) => {
+    const { request } = await open(name, side)
+    return { ...request, action: "revert" as const }
+  }
+  return { changes, source, select, open, revert }
 }
+
+test("R09-AC2 되돌리기는 디스크 변경만 되짚고 승인이나 게시 계획에 쓰이지 않는다", async () => {
+  const { cwd, base, git, options } = setup()
+  const file = join(cwd, "work")
+  writeFileSync(file, "origin\n")
+  git(cwd, "add", "work")
+  git(cwd, "commit", "-qm", "original")
+  writeFileSync(file, "index 1\ncentre\nindex 2\n")
+  git(cwd, "add", "work")
+  writeFileSync(file, "disk 1\ncentre\ndisk 2\n")
+  const before = hashes(base)
+  const { changes, source, open } = await listing(options)
+  const partial = await open("work", "unstaged")
+  const first = partial.ids[0]
+  if (!first) throw Error("선택할 변경 없음")
+  const selected = { ...partial.request, action: "revert" as const, selection: [first] }
+  await expect(changes.preview(source, selected)).resolves.toMatchObject({
+    action: "revert",
+    result: { text: "index 1\ncentre\ndisk 2\n" },
+  })
+  await expect(changes.preview(source, selected)).rejects.toThrow("stale")
+  expect(hashes(base)).toEqual(before)
+  expect(readdirSync(options.folder)).toEqual([])
+})
+
+test("R09-AC2 전체 되돌리기는 인덱스를 읽고 미추적은 파일 부재로 구분한다", async () => {
+  const { cwd, base, git, options } = setup()
+  writeFileSync(join(cwd, "work"), "index 1\ncentre\nindex 2\n")
+  git(cwd, "add", "work")
+  writeFileSync(join(cwd, "work"), "disk\n")
+  writeFileSync(join(cwd, "new"), "")
+  const before = hashes(base)
+  const { changes, source, revert } = await listing(options)
+  await expect(changes.preview(source, await revert("work", "unstaged"))).resolves.toMatchObject({
+    result: { text: "index 1\ncentre\nindex 2\n" },
+  })
+  await expect(changes.preview(source, await revert("new", "untracked"))).resolves.toMatchObject({
+    action: "revert",
+    result: null,
+  })
+  expect(hashes(base)).toEqual(before)
+  expect(readdirSync(options.folder)).toEqual([])
+})
+
+test("R09-AC2 스테이징·추가 예정·게시 계획은 되돌리기를 거부하고 비교를 소모한다", async () => {
+  const { cwd, base, git, options } = setup()
+  writeFileSync(join(cwd, "work"), "index 1\ncentre\nindex 2\n")
+  git(cwd, "add", "work")
+  writeFileSync(join(cwd, "work"), "disk\n")
+  writeFileSync(join(cwd, "intent"), "")
+  git(cwd, "add", "-N", "intent")
+  const before = hashes(base)
+  const { changes, source, revert } = await listing(options)
+  await expect(changes.preview(source, await revert("intent", "unstaged"))).rejects.toThrow(
+    "unsupported",
+  )
+  const staged = await revert("work", "staged")
+  await expect(changes.preview(source, staged)).rejects.toThrow("invalid")
+  await expect(changes.preview(source, { ...staged, action: "unstage" })).rejects.toThrow("stale")
+  const badPlan = await revert("work", "unstaged")
+  // @ts-expect-error 작업 파일 방향은 인덱스 계획 계약이 아니다. 잘못된 호출도 실행 중에 거절한다.
+  await expect(changes.plan(source, badPlan)).rejects.toThrow("invalid")
+  await expect(changes.plan(source, { ...badPlan, action: "stage" })).rejects.toThrow("stale")
+  expect(hashes(base)).toEqual(before)
+  expect(readdirSync(options.folder)).toEqual([])
+})
 
 test("R08-AC2 Git 변경 묶음 양쪽만 100행씩 나눈다", { timeout: 10_000 }, async () => {
   const { cwd, git, options } = setup()

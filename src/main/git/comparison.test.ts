@@ -136,6 +136,25 @@ it("R09-AC1 부분 Stage는 선택한 블록과 원래 인덱스의 나머지 �
   })
 })
 
+it("R09-AC2 작업 파일에서 선택한 변경만 인덱스 원문으로 되돌려 보고 비교를 소모한다", async () => {
+  const { review, source, request, blocks } = await openReview(
+    "unstaged",
+    file("a\r\nb\r\nc", "100644"),
+    file("A\r\nb\r\nC", "100644"),
+  )
+  const first = block(blocks, 0).id
+  const input = { ...request, action: "revert" as const, selection: [first] }
+  const pending = review.preview(source, input)
+  input.selection[0] = block(blocks, 1).id
+  await expect(pending).resolves.toStrictEqual({
+    path: "src/한글.txt",
+    action: "revert",
+    selection: [first],
+    result: { mode: "100644", text: "a\r\nb\r\nC" },
+  })
+  await expect(review.plan(source, { ...input, action: "stage" })).rejects.toThrow("stale")
+})
+
 it("R09-AC1 일부 선택 초과는 재확인 후 별도 분류하며 원본 변경이 우선한다", async () => {
   const large = "A".repeat(526_000)
   const tail = "B".repeat(526_000)
@@ -147,13 +166,22 @@ it("R09-AC1 일부 선택 초과는 재확인 후 별도 분류하며 원본 변
   const patch = Buffer.from(
     `diff --git a/a b/b\nindex ${oid(before)}..${oid(after)} 100644\n--- a/a\n+++ b/b\n@@ -1,2 +1,2 @@\n-${large}\n =\n+${tail}\n`,
   )
-  for (const changed of [false, true]) {
+  for (const [action, changed] of [
+    ["stage", false],
+    ["stage", true],
+    ["revert", false],
+    ["revert", true],
+  ] as const) {
     const { review, source, request, blocks } = await openReview("unstaged", before, after, patch)
     if (changed)
       source.check.mockImplementation(() => {
         throw new DesktopError("stale")
       })
-    const selected = { ...request, action: "stage" as const, selection: [block(blocks, 1).id] }
+    const selected = {
+      ...request,
+      action,
+      selection: [block(blocks, action === "stage" ? 1 : 0).id],
+    }
     if (changed) await expect(review.preview(source, selected)).rejects.toThrow("stale")
     else await expect(review.preview(source, selected)).resolves.toEqual({ limit: "size" })
     await expect(review.preview(source, selected)).rejects.toThrow("stale")
