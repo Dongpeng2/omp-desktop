@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [S13–S20](work-log/2026-12-18.md#s13s20--병렬-검증) · [#93](https://github.com/Dongpeng2/omp-desktop/pull/93)은 번호별 한 경로만 다뤘다. [S15](work-log/2026-12-18.md#s15--기존-인증-확인-전-중단)는 두 서명본에서 모두 다른 제공자 요청을 관찰해 중단했다. S16·S19는 후보의 합성 검증뿐이다. 작업 전체 인수는 남아 있다.
+**현재 상태**: [S21 · 잔여 인수 대조](work-log/2026-12-18.md#s21--잔여-인수-대조)에서 재시작한 작은 창의 명령 검색 → 설정 복귀를 확인했다. T01–T15 모두 부분 검증이다. 동결 후보가 없어 S22·S23은 대기, S24는 시작 전이다. [S15 기존 인증](work-log/2026-12-18.md#s15--기존-인증-확인-전-중단) 차단은 유지한다.
 
-**다음 행동**: #93 병합 후 [S21 · 제품 전체 잔여 인수](development/session-prompts.md#s21--제품-전체-잔여-인수--t01t15)에서 [작업 추적표](development/task-tracker.md)의 T01부터 AC·AT 근거가 없는 첫 사용자 흐름을 찾는다. 미병합이면 #93의 검토·필수 검사를 먼저 확인한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: [S21 PR](https://github.com/Dongpeng2/omp-desktop/pulls?q=is%3Apr+head%3Atest%2Fs21-acceptance) 병합 후 [S08 · T01](development/session-prompts.md#s08--프로젝트와-앱-설정--t01t03t15)으로 돌아간다. [R01-AC2](specs/workspace.md)의 양쪽 패널 폭 복원 시험과 실제 대화 시험을 대조하고, 넓은 창에서 저장한 패널을 작은 창에 복원해도 입력과 패널 재열기가 가능한지 확인한다. [작업 추적표](development/task-tracker.md) · [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
