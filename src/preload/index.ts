@@ -63,6 +63,7 @@ const desktop = {
     close: method(rulesApi.close),
   },
   files: {
+    skills: method(filesApi.skills),
     selection: method(filesApi.selection),
     retained: method(filesApi.retained),
     review: method(filesApi.review),

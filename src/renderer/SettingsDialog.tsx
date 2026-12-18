@@ -5,6 +5,7 @@ import {
   Boxes,
   Download,
   Keyboard,
+  Library,
   Package,
   Search,
   SlidersHorizontal,
@@ -28,6 +29,7 @@ export function categoryNames(ko: boolean) {
     catalog: ko ? "제공자·모델" : "Providers & models",
     rules: ko ? "프로젝트 규칙" : "Project rules",
     agents: ko ? "에이전트" : "Agents",
+    skills: "Skills",
     updates: ko ? "업데이트" : "Updates",
     diagnostics: ko ? "진단 센터" : "Diagnostics",
   }
@@ -76,6 +78,7 @@ export function SettingsDialog({
       "AGENTS.md TDD SDD WORKLOG.md DOCUMENTATION.md HANDOFF.md " +
         (ko ? "초기화 문서 작업 기록 인수인계" : "Setup templates work log handoff documentation"),
     ],
+    ["skills", Library, "스킬 SKILL.md .agents/skills"],
     [
       "updates",
       Download,

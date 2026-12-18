@@ -1,0 +1,296 @@
+import { execFileSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { EventEmitter } from "node:events"
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { BrowserWindow } from "electron"
+import { expect, onTestFinished, test, vi } from "vitest"
+import { openDatabase } from "../database"
+import { Files } from "../files/controller"
+import { inspectRoot } from "../paths"
+import { Projects } from "../projects"
+import { Objects } from "../protection/objects"
+import type { WorkspaceContext } from "../protection/records"
+import { projectSkills } from "./project-skills"
+
+function setup() {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-project-skills-")))
+  const cwd = join(base, "한글 작업")
+  const data = join(base, "data")
+  mkdirSync(cwd)
+  mkdirSync(data)
+  const db = openDatabase(data)
+  onTestFinished(() => {
+    db.close()
+    rmSync(base, { recursive: true, force: true })
+  })
+  const projects = new Projects(db)
+  const { projectId, workspaceId } = projects.accept(projects.candidate(cwd).candidateId)
+  const helper = { path: join(base, "absent.exe"), sha256: "0".repeat(64) }
+  const ctx: WorkspaceContext = {
+    db,
+    root: inspectRoot(cwd),
+    objects: new Objects(data, helper),
+    helper,
+    repository: undefined,
+    projectId,
+    workspaceId,
+    sessionId: null,
+    generation: "skills",
+    assertAccess: () => projects.require(projectId),
+  }
+  const skills = join(cwd, ".agents", "skills")
+  function add(name: string, bytes: string | Buffer = "비공개 설명") {
+    const dir = join(skills, name)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "SKILL.md"), bytes)
+  }
+  return { base, cwd, ctx, skills, add }
+}
+
+test("R12-AC1 같은 위치 재선택·새로고침·프로세스 종료는 이전 확인을 무효화한다", async () => {
+  const { ctx, base, add } = setup()
+  add("first")
+  const win = Object.assign(new EventEmitter(), { webContents: new EventEmitter() })
+  const files = new Files(
+    win as unknown as BrowserWindow,
+    ctx.db,
+    () => true,
+    (_target, generation) => ({ ...ctx, generation }),
+    () => ctx.helper,
+    base,
+  )
+  const { projectId, workspaceId } = ctx
+  let get: (() => Promise<unknown>) | undefined
+  files.bind((op, run) => {
+    if (op.channel !== "files:skills") return
+    get = () =>
+      Promise.resolve(
+        run(op.request.parse({ requestId: randomUUID(), input: { projectId, workspaceId } }).input),
+      )
+  })
+  if (!get) throw Error("missing skills request")
+  const first = get()
+  await expect(get()).rejects.toMatchObject({ code: "busy" })
+  files.reset()
+  await expect(get()).rejects.toMatchObject({ code: "busy" })
+  await expect(first).rejects.toMatchObject({ code: "stale" })
+  for (const event of ["did-start-navigation", "render-process-gone"]) {
+    const old = get()
+    win.webContents.emit(event)
+    await expect(old).rejects.toMatchObject({ code: "stale" })
+    await expect(get()).resolves.toEqual({ names: ["first"], hidden: 0 })
+  }
+  const pending = get()
+  win.emit("closed")
+  await expect(pending).rejects.toMatchObject({ code: "stale" })
+})
+test("R12-AC1 한 단계의 문서만 확인하고 안전한 이름과 제외 수만 정렬해 돌려준다", async () => {
+  const { ctx, skills, add } = setup()
+  await expect(projectSkills(ctx)).resolves.toEqual({ names: [], hidden: 0 })
+  for (const name of [
+    "z-1",
+    "a".repeat(64),
+    "0",
+    "-x",
+    "x-",
+    "x--y",
+    "한 글",
+    "Caps",
+    "a".repeat(65),
+  ])
+    add(name)
+  add("nested/other")
+  mkdirSync(join(skills, "빈 폴더"))
+  writeFileSync(join(skills, "SKILL.md"), "상위 문서")
+  await expect(projectSkills(ctx)).resolves.toEqual({
+    names: ["0", "a".repeat(64), "z-1"],
+    hidden: 6,
+  })
+})
+
+test("R12-AC1 문서 본문 읽기가 거부돼도 폴더 이름을 확인한다", async () => {
+  const { ctx, skills, add } = setup()
+  add("metadata-only")
+  const file = join(skills, "metadata-only", "SKILL.md")
+  const acl = (...args: string[]) =>
+    execFileSync(
+      join(process.env.SystemRoot as string, "System32", "icacls.exe"),
+      [file, ...args],
+      {
+        windowsHide: true,
+      },
+    )
+  acl("/deny", "*S-1-1-0:(RD)")
+  try {
+    expect(() => readFileSync(file)).toThrow(/EACCES|EPERM/)
+    await expect(projectSkills(ctx)).resolves.toEqual({ names: ["metadata-only"], hidden: 0 })
+  } finally {
+    acl("/remove:d", "*S-1-1-0")
+  }
+})
+
+test("R12-AC1 사용자 홈을 프로젝트로 선택해도 전역 폴더를 탐색하지 않는다", async () => {
+  const { ctx, cwd, add } = setup()
+  add("global")
+  vi.stubEnv("USERPROFILE", cwd)
+  try {
+    await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+test("R12-AC1 문서가 아닌 항목도 128개 한도에 포함하고 초과하면 부분 결과를 버린다", async () => {
+  const { ctx, skills, add } = setup()
+  add("one")
+  for (let i = 0; i < 127; i++) writeFileSync(join(skills, String(i)), "")
+  await expect(projectSkills(ctx)).resolves.toEqual({ names: ["one"], hidden: 0 })
+  writeFileSync(join(skills, "extra"), "")
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "unsupported" })
+})
+
+test("R12-AC1 이름을 제외하는 문서도 256 KiB 및 전체 2 MiB 한도를 지킨다", async () => {
+  const { ctx, add } = setup()
+  const limit = 256 * 1024
+  add("hidden-name-", Buffer.alloc(limit + 1))
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "unsupported" })
+  const bytes = Buffer.alloc(limit)
+  add("hidden-name-", bytes)
+  for (let i = 0; i < 7; i++) add(String(i), bytes)
+  await expect(projectSkills(ctx)).resolves.toEqual({
+    names: ["0", "1", "2", "3", "4", "5", "6"],
+    hidden: 1,
+  })
+  add("extra", "x")
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "unsupported" })
+})
+
+test("R12-AC1 빈 목록도 확인 중 세대·신뢰·작업 위치가 달라지면 반환하지 않는다", async () => {
+  const { ctx, skills } = setup()
+  const absent = projectSkills(ctx)
+  ctx.generation = "next"
+  await expect(absent).rejects.toMatchObject({ code: "stale" })
+  mkdirSync(skills, { recursive: true })
+  const { workspaceId } = ctx
+  const moved = projectSkills(ctx)
+  ctx.workspaceId = "another"
+  await expect(moved).rejects.toMatchObject({ code: "stale" })
+  ctx.workspaceId = workspaceId
+  const pending = projectSkills(ctx)
+  ctx.db.exec("UPDATE projects SET trustedIdentity=NULL")
+  await expect(pending).rejects.toMatchObject({ code: "denied" })
+})
+
+test("R12-AC1 조회 중 같은 경로에 새 Skills 폴더가 생기거나 루트가 달라지면 무효다", async () => {
+  const { base, cwd, ctx, skills, add } = setup()
+  add("one")
+  const pending = projectSkills(ctx)
+  renameSync(skills, join(base, "이전"))
+  add("one")
+  await expect(pending).rejects.toMatchObject({ code: "stale" })
+  const changed = projectSkills(ctx)
+  utimesSync(cwd, 1000, 1000)
+  await expect(changed).rejects.toMatchObject({ code: "stale" })
+  renameSync(cwd, join(base, "교체"))
+  mkdirSync(cwd)
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+})
+
+test("R12-AC1 문서 표기가 다르거나 확인 중 같은 크기로 바뀌면 결과를 버린다", async () => {
+  const { ctx, skills, add } = setup()
+  add("one", "0000")
+  const file = join(skills, "one", "SKILL.md")
+  const alias = join(skills, "one", "skill.md")
+  renameSync(file, alias)
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "conflict" })
+  renameSync(alias, file)
+  const access = ctx.assertAccess
+  let version = 0
+  ctx.assertAccess = () => {
+    access()
+    writeFileSync(file, String(++version).padStart(4, "0"))
+    utimesSync(file, version, version)
+  }
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "stale" })
+})
+
+test("R12-AC1 어느 단계의 junction도 따라가지 않고 하드 링크 문서도 거부한다", async () => {
+  const { base, cwd, ctx, skills } = setup()
+  const outside = join(base, "외부")
+  mkdirSync(outside)
+  const file = join(outside, "SKILL.md")
+  writeFileSync(file, "외부 내용")
+  for (const path of [join(cwd, ".agents"), skills, join(skills, "one")]) {
+    symlinkSync(outside, path, "junction")
+    await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+    rmSync(path, { recursive: true })
+    mkdirSync(path)
+  }
+  linkSync(file, join(skills, "one", "SKILL.md"))
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+})
+
+test("R12-AC1 중첩 저장소와 별도 등록된 작업 위치는 탐색하지 않는다", async () => {
+  const { cwd, ctx, skills, add } = setup()
+  add("one")
+  const nested = join(skills, "one")
+  for (const path of [join(cwd, ".agents"), skills, nested]) {
+    const git = join(path, ".git")
+    writeFileSync(git, "gitdir: private")
+    await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+    rmSync(git)
+  }
+  const projects = new Projects(ctx.db)
+  projects.accept(projects.candidate(nested).candidateId)
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+})
+
+test("R12-AC1 Worktree에서 상위·Local 목록은 읽지 않고 연결이 사라지면 거부한다", async () => {
+  const { base, ctx, add } = setup()
+  add("local")
+  const parent = join(base, ".agents", "skills", "parent")
+  mkdirSync(parent, { recursive: true })
+  writeFileSync(join(parent, "SKILL.md"), "상위")
+  const branch = join(base, "branch")
+  const item = join(branch, ".agents", "skills", "worktree")
+  mkdirSync(item, { recursive: true })
+  writeFileSync(join(item, "SKILL.md"), "작업 위치")
+  const root = inspectRoot(branch)
+  ctx.db
+    .prepare(`INSERT INTO workspaces (id, projectId, kind, rootKey, displayPath, identity)
+      VALUES ('branch', ?, 'worktree', ?, ?, ?)`)
+    .run(ctx.projectId, root.rootKey, root.displayPath, root.identity)
+  const current = { ...ctx, repository: ctx.root, root, workspaceId: "branch" }
+  await expect(projectSkills(current)).resolves.toEqual({ names: ["worktree"], hidden: 0 })
+  const pending = projectSkills(current)
+  ctx.db.exec("UPDATE workspaces SET retiredAt=1 WHERE id='branch'")
+  await expect(pending).rejects.toMatchObject({ code: "denied" })
+})
+
+test("R12-AC1 고정 폴더의 대체 표기는 미존재와 구분한다", async () => {
+  const { cwd, ctx } = setup()
+  const agents = join(cwd, ".agents")
+  mkdirSync(agents)
+  await expect(projectSkills(ctx)).resolves.toEqual({ names: [], hidden: 0 })
+  mkdirSync(join(agents, "Skills"))
+  await expect(projectSkills(ctx)).rejects.toMatchObject({
+    code: expect.stringMatching(/^(denied|conflict)$/),
+  })
+  renameSync(agents, join(cwd, ".Agents"))
+  await expect(projectSkills(ctx)).rejects.toMatchObject({
+    code: expect.stringMatching(/^(denied|conflict)$/),
+  })
+})

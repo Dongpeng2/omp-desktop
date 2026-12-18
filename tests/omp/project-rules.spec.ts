@@ -276,6 +276,46 @@ for (const ko of [true, false]) {
       await expect(preview).toContainText(ko ? "변경 없음" : "No changes")
       await expect(append).toHaveCount(0)
       await page.keyboard.press("Escape")
+      await expect(settings).toHaveCount(0)
+      if (!ko) {
+        const workName = "w".repeat(64)
+        for (const [root, name] of [
+          [folder, "local-only"],
+          [selected, workName],
+        ] as const) {
+          const dir = join(root, ".agents", "skills", name)
+          await mkdir(dir, { recursive: true })
+          await writeFile(join(dir, "SKILL.md"), "not-displayed")
+        }
+        await page.keyboard.press("Control+Comma")
+        await settings.getByRole("button", { name: "Skills", exact: true }).click()
+        await expect(settings).toContainText("Worktree")
+        await settings.getByRole("button", { name: "Inspect files" }).click()
+        await expect(settings.getByRole("listitem")).toHaveText([workName])
+        await expect(settings).not.toContainText(/local-only|not-displayed/)
+        await settings.getByText("Inspection scope", { exact: true }).click()
+        await expect(settings).toContainText("custom paths")
+        expect(
+          await settings.evaluate((dialog) =>
+            Array.from(dialog.querySelectorAll("section")).every(
+              (el) => el.scrollWidth <= el.clientWidth + 1,
+            ),
+          ),
+        ).toBe(true)
+        await page.screenshot({ path: info.outputPath("skill-worktree.png") })
+        await page.keyboard.press("Escape")
+        await expect(settings).toHaveCount(0)
+        await button(page, "New task").click()
+        await expect(button(page, "Start Local session")).toBeVisible()
+        await page.keyboard.press("Control+Comma")
+        await button(page, "Skills").click()
+        await expect(settings).toContainText("Local")
+        await expect(settings.getByRole("listitem")).toHaveCount(0)
+        await button(page, "Inspect files").click()
+        await expect(settings.getByRole("listitem")).toHaveText(["local-only"])
+        await page.screenshot({ path: info.outputPath("skill-local.png") })
+        await page.keyboard.press("Escape")
+      }
     },
   )
 }
