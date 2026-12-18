@@ -110,6 +110,58 @@ for (const [lang, title, theme, scale] of [
   ["ko", "진단 센터", "light", 1],
   ["en", "Diagnostics", "dark", 1.5],
 ] as const) {
+  test(`R01-AC5 ${lang} 일반 설정을 화면의 전체 항목명으로 찾아도 직접 실행하지 않는다`, async ({
+    launch,
+  }, info) => {
+    const ko = lang === "ko"
+    const app = await launch(lang, {}, scale)
+    const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow, nativeTheme }, theme) => {
+      nativeTheme.themeSource = theme
+      BrowserWindow.getAllWindows()[0]?.setContentSize(640, 440)
+    }, theme)
+    await page.getByRole("button", { name: ko ? "설정" : "Settings", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    const nav = dialog.getByRole("navigation")
+    const general = nav.getByRole("button", { name: ko ? "일반" : "General", exact: true })
+    const search = dialog.getByRole("searchbox")
+    const shortcuts = ko ? "단축키" : "Shortcuts"
+    await nav.getByRole("button", { name: shortcuts, exact: true }).click()
+    const imports = await app.evaluateHandle(({ dialog }) => {
+      const calls = { count: 0 }
+      dialog.showOpenDialog = async () => {
+        calls.count++
+        return { canceled: true, filePaths: [] }
+      }
+      return calls
+    })
+    const label = ko ? "설정 가져오기" : "Import settings"
+    const names = ko
+      ? [label, "설정 내보내기", "언어 및 외관", "알림 소리"]
+      : [label, "Export settings", "Language and appearance", "Notification sound"]
+    for (const name of names) {
+      await search.fill(name)
+      await expect(dialog.getByRole("heading", { name: shortcuts, exact: true })).toBeVisible()
+      if (name === label) await page.screenshot({ path: info.outputPath("lookup.png") })
+      await expect(general).toBeInViewport({ ratio: 1 })
+    }
+    if (!ko) await page.emulateMedia({ forcedColors: "active" })
+    await search.fill(label.toUpperCase())
+    await search.press("Enter")
+    await expect(search).toHaveValue("")
+    await expect(general).toBeFocused()
+    await expect(general).toHaveAttribute("aria-current", "page")
+    await expect(
+      dialog.getByRole("checkbox", { name: ko ? "알림 소리" : "Notification sound" }),
+    ).not.toBeChecked()
+    expect(await imports.jsonValue()).toEqual({ count: 0 })
+    await imports.dispose()
+    const action = dialog.getByRole("button", { name: label, exact: true })
+    await action.focus()
+    await expect(action).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("category.png") })
+  })
+
   test(`R01-AC5 작은 창에서 ${title} 검색을 열면 분류 전체와 초점이 보인다`, async ({
     launch,
   }, info) => {

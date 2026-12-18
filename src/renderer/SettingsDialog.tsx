@@ -68,8 +68,8 @@ export function SettingsDialog({
       "settings",
       SlidersHorizontal,
       ko
-        ? "언어 외관 테마 데스크톱 알림 소리 설정 파일 내보내기 가져오기"
-        : "Language appearance theme desktop notifications sound settings file export import",
+        ? "언어 및 외관 테마 데스크톱 알림 알림 소리 설정 파일 설정 내보내기 설정 가져오기"
+        : "Language and appearance Theme Desktop notifications Notification sound Settings file Export settings Import settings",
     ],
     ["shortcuts", Keyboard, Object.values(actionNames(ko)).join(" ")],
     ["runtime", Package, ko ? "설치 연결 업데이트 버전" : "Installation connection update version"],
