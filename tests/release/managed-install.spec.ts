@@ -3,7 +3,6 @@ import { createReadStream, existsSync } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { answer, field, prompt } from "../e2e/consent"
-import { expectConnected } from "../omp/actions"
 import { expect, expectedRuntime, test, expectedVersion as version } from "../omp/environment"
 
 const source = process.env.OMP_TEST_EXE
@@ -110,7 +109,14 @@ test("R02-AC2 빈 홈에서 승인한 관리형 설치본만 게시하고 연결
   expect(await transport.jsonValue()).toEqual({ downloads: 0, unexpected: 0 })
   expect(existsSync(join(home, "omp"))).toBe(false)
   await answer(panel, "설치")
-  await expectConnected(dialog)
+  const status = dialog.getByRole("status")
+  const installing = status.filter({ hasText: /^설치…$/ })
+  const readyStatus = status.filter({ hasText: /^연결 검증됨 · RPC-UI v2$/ })
+  await expect(installing.or(readyStatus)).toBeVisible({ timeout: 5000 })
+  await expect(readyStatus).toBeVisible()
+  await expect(installing).toHaveCount(0)
+  await expect(dialog.getByRole("alert")).toHaveCount(0)
+  await expect(dialog.getByRole("button", { name: "다시 검색", exact: true })).toBeEnabled()
   await expect(dialog).toContainText(`현재 선택: 관리형 설치본 · OMP ${version}`)
   await expect(dialog).toContainText(managed)
   await page.screenshot({ path: info.outputPath("selected.png") })
