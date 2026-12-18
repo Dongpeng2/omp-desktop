@@ -59,6 +59,11 @@ for (const lang of ["ko", "en"] as const) {
     const alert = dialog.getByRole("alert")
     await expect(alert).toBeVisible()
     await page.screenshot({ path: info.outputPath("busy.png") })
+    if (!ko) {
+      await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+      await expect(alert).toBeInViewport({ ratio: 1 })
+      await page.screenshot({ path: info.outputPath("busy-contrast.png") })
+    }
     const released = await page.evaluate((key) => window.desktop.files.close(key), first)
     expect(released.ok).toBe(true)
     await expect(alert).toContainText(
