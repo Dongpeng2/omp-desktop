@@ -1,8 +1,10 @@
-import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
+import { copyFile, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import type { ElectronApplication, Page } from "playwright"
 import { editorProbe } from "../../src/main/files/external.fixture"
-import { chooseFolder } from "../omp/actions"
+import { button, chooseFolder } from "../omp/actions"
 import { answer, leaveDocument, prompt } from "./consent"
 import { expect, test } from "./desktop"
 
@@ -163,6 +165,107 @@ test("R08-AC3 최초 사용 때 편집본을 보관한 직후 강제 종료해�
   await expect(restored).toHaveCount(0)
   expect(await readFile(file)).toEqual(original)
 })
+
+test("R08-AC3 R14-AC3 구형 Windows 편집본을 다시 편집하면 재시작 뒤 마지막 글을 복구한다", async ({
+  home,
+  project,
+  launch,
+}, info) => {
+  const first = await launch()
+  const { file, page } = await files(project, first, true)
+  const original = await readFile(file)
+  const path = "notes/문서.md"
+  const pending = `편집본 복구: ${path}`
+  async function closeEditor(page: Page) {
+    const dialog = page.getByRole("dialog", { name: "파일 편집기" })
+    await expect(dialog.getByRole("status")).toHaveText("닫아도 암호화된 편집본 유지")
+    await dialog.getByRole("button", { name: "닫기", exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(button(page, pending)).toBeVisible()
+    expect(await readFile(file)).toEqual(original)
+  }
+
+  await button(page, "notes").click()
+  await button(page, "문서.md").click()
+  await page.getByRole("textbox", { name: "파일 내용" }).fill("복사할 편집본\n")
+  await closeEditor(page)
+  await first.close()
+
+  // 63df485의 EditorDrafts: 앱이 부여한 위치·버전에 합성 본문을 묶어 safeStorage로 보호했다.
+  // 원본 DB를 보존하고, 앱이 종료된 동안에만 복사본의 암호문을 교체한다.
+  const live = join(home, "desktop.sqlite")
+  const copy = join(home, "legacy.sqlite")
+  await copyFile(live, copy)
+  const edited = "# 구형 문서\n보관한 한글 𠮷\n"
+  const current = Buffer.from("OMPDRAFT\x02")
+  let draftId: string
+  {
+    using db = new DatabaseSync(copy)
+    const key = db
+      .prepare(`SELECT draftId, workspaceId, rootIdentity, relativePath, version, revision
+        FROM editorDrafts WHERE relativePath=? AND substr(ciphertext,1,?)=?`)
+      .get(path, current.length, current)
+    if (typeof key?.draftId !== "string") throw Error("앱이 보관한 편집본이 없습니다.")
+    draftId = key.draftId
+    const envelope = JSON.stringify({
+      purpose: "omp-desktop-editor-draft",
+      key,
+      body: { original: original.toString("utf8", 3), edited, bom: true, generation: randomUUID() },
+    })
+    const encoder = await launch()
+    const encoded = await encoder.evaluate(({ safeStorage }, text) => {
+      const bytes = safeStorage.encryptString(text)
+      if (bytes.toString("latin1", 0, 3) !== "v10" || safeStorage.decryptString(bytes) !== text)
+        throw Error("구형 Windows 보관 형식을 확인하지 못했습니다.")
+      return bytes.toString("base64")
+    }, envelope)
+    await encoder.close()
+    expect(
+      db
+        .prepare("UPDATE editorDrafts SET ciphertext=? WHERE draftId=?")
+        .run(Buffer.from(encoded, "base64"), draftId).changes,
+    ).toBe(1)
+  }
+  await rename(live, join(home, "source.sqlite"))
+  await rename(copy, live)
+
+  async function recover(app: ElectronApplication, expected: string) {
+    const window = await app.firstWindow()
+    await expect(window.getByRole("combobox", { name: "프로젝트 권한" })).toBeVisible()
+    const tab = window.getByRole("tab", { name: "파일", exact: true })
+    if (!(await tab.isVisible())) await button(window, "오른쪽 패널").click()
+    await tab.click()
+    await button(window, pending).click()
+    const check = await prompt(app, "미저장 편집을 복구할까요?")
+    await expect(check.getByRole("alertdialog")).toContainText(file)
+    await answer(check, "복구")
+    const dialog = window.getByRole("dialog", { name: "파일 편집기" })
+    const content = dialog.getByRole("textbox", { name: "파일 내용" })
+    await expect(content).toHaveValue(expected)
+    await expect(dialog.getByText("미저장", { exact: true })).toBeVisible()
+    await expect(dialog.getByRole("button", { name: "저장", exact: true })).toBeEnabled()
+    return { window, content }
+  }
+
+  const app = await launch()
+  const legacy = await recover(app, edited)
+  await legacy.window.screenshot({ path: info.outputPath("legacy-draft.png") })
+  const latest = `${edited}복구 후 추가한 글\n`
+  await legacy.content.fill(latest)
+  await closeEditor(legacy.window)
+  await app.close()
+  {
+    using db = new DatabaseSync(live, { readOnly: true })
+    const row = db
+      .prepare("SELECT relativePath FROM editorDrafts WHERE draftId=? AND substr(ciphertext,1,?)=?")
+      .get(draftId, current.length, current)
+    expect(row?.relativePath).toBe(path)
+  }
+  const restarted = await recover(await launch(), latest)
+  await restarted.window.screenshot({ path: info.outputPath("upgraded-draft.png") })
+  await closeEditor(restarted.window)
+})
+
 test("R08-AC3 작은 창에서 외부 변경과 편집본을 모두 보고 재시작 뒤 확인한 초안만 정리한다", async ({
   project,
   launch,

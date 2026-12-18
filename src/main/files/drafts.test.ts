@@ -1,7 +1,21 @@
+import { randomUUID } from "node:crypto"
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { expect, onTestFinished, test, vi } from "vitest"
+import { openDatabase } from "../database"
+import { inspectRoot } from "../paths"
+import { Projects } from "../projects"
 import { objectHelper } from "../protection/object-helper.fixture"
+import { Objects } from "../protection/objects"
+import { openDocument } from "./document"
 import { DraftEncryption } from "./draft-encryption"
 import { type DraftKey, type EditorContent, EditorDrafts } from "./drafts"
 
@@ -32,22 +46,26 @@ function setup() {
       updatedAt INTEGER NOT NULL, UNIQUE(rootIdentity,pathKey)
     ) STRICT;`)
 
-  // Windows 암호화 API만 대체하고 DB에는 불투명한 번호만 보낸다.
-  const values = new Map<number, string>()
-  const storage = {
+  const storage = legacyStorage()
+  return { db, storage, drafts: new EditorDrafts(db, storage) }
+}
+
+// 구형 Electron safeStorage만 대체하고 DB에는 v10 표식과 불투명한 번호만 보낸다.
+function legacyStorage() {
+  const values = new Map<string, string>()
+  return {
     isEncryptionAvailable: vi.fn(() => true),
     encryptString: vi.fn((text: string) => {
-      const id = values.size + 1
+      const id = `v10${values.size + 1}`
       values.set(id, text)
-      return Buffer.from([id])
+      return Buffer.from(id)
     }),
     decryptString: vi.fn((bytes: Buffer) => {
-      const text = values.get(bytes[0] ?? 0)
+      const text = values.get(bytes.toString())
       if (!text) throw new Error("damaged")
       return text
     }),
   }
-  return { db, storage, drafts: new EditorDrafts(db, storage) }
 }
 
 function stored(db: DatabaseSync, id = key.draftId) {
@@ -61,17 +79,8 @@ function stored(db: DatabaseSync, id = key.draftId) {
 test("R08-AC3 구형 편집본을 읽고 다시 편집할 때만 Windows 독립 보관본으로 바꾼다", async () => {
   const { db, storage, drafts } = setup()
   const saved = drafts.save(key, body)
-  const old = stored(db)
-  const legacy = Buffer.concat([Buffer.from("v10"), old])
-  db.prepare("UPDATE editorDrafts SET ciphertext=?").run(legacy)
-  const protection = new DraftEncryption(
-    {
-      isEncryptionAvailable: () => true,
-      decryptString: (bytes) => storage.decryptString(bytes.subarray(3)),
-    },
-    () => objectHelper,
-    tmpdir(),
-  )
+  const legacy = stored(db)
+  const protection = new DraftEncryption(storage, () => objectHelper, tmpdir())
   const current = new EditorDrafts(db, protection)
   await current.prepare(saved)
   expect(current.read(saved)).toEqual(body)
@@ -90,6 +99,93 @@ test("R08-AC3 구형 편집본을 읽고 다시 편집할 때만 Windows 독립 
   await reopen.prepare(next)
   expect(reopen.read(next)).toEqual(edited)
   expect(stored(db)).toEqual(cipher)
+})
+
+test("R08-AC3 R14-AC3 구형 편집본 보호 실패 후 재시도한 글을 재시작해 복구한다", async () => {
+  using dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "desktop-draft-"))
+  const data = join(dir.path, "private")
+  const work = join(dir.path, "작업")
+  mkdirSync(data)
+  mkdirSync(work)
+  const name = "메모.txt"
+  const file = join(work, name)
+  const original = "원본\r\n둘\n"
+  const bytes = Buffer.from(`\uFEFF${original}`)
+  writeFileSync(file, bytes)
+
+  using initial = openDatabase(data)
+  const projects = new Projects(initial)
+  const { projectId, workspaceId } = projects.accept(projects.candidate(work).candidateId)
+  function open(db: DatabaseSync, drafts: EditorDrafts) {
+    const owner = new Projects(db)
+    return openDocument(
+      {
+        db,
+        projectId,
+        workspaceId,
+        root: inspectRoot(work),
+        repository: undefined,
+        sessionId: null,
+        generation: randomUUID(),
+        objects: new Objects(data, objectHelper),
+        helper: objectHelper,
+        assertAccess: () => owner.require(projectId, workspaceId),
+      },
+      drafts,
+      name,
+    )
+  }
+
+  const storage = legacyStorage()
+  const previous = new EditorDrafts(initial, storage)
+  const first = await open(initial, previous)
+  const edited = "구형 편집본\n둘\n"
+  first.draft(0, edited)
+  const [saved] = previous.list(workspaceId, inspectRoot(work).identity)
+  if (!saved) throw new Error("missing draft")
+  const legacy = stored(initial, saved.draftId)
+  initial.close()
+
+  using db = openDatabase(data)
+  let available = false
+  const protection = new DraftEncryption(
+    storage,
+    () => (available ? objectHelper : { ...objectHelper, sha256: "0".repeat(64) }),
+    data,
+  )
+  const drafts = new EditorDrafts(db, protection)
+  const doc = await open(db, drafts)
+  const recovered = doc.view()
+  expect(recovered).toMatchObject({ original, edited, dirty: true, conflict: false, revision: 1 })
+  expect(stored(db, saved.draftId)).toEqual(legacy)
+  expect(() => doc.draft(1, "보관 실패")).toThrow("disconnected")
+  expect(doc.view()).toEqual(recovered)
+  expect(drafts.list(workspaceId, saved.rootIdentity)).toEqual([saved])
+  expect(stored(db, saved.draftId)).toEqual(legacy)
+  expect(readFileSync(file)).toEqual(bytes)
+
+  available = true
+  await protection.prepare(undefined, true, () => doc.view())
+  const latest = "다시 수정한 글\n마지막 𠮷\n"
+  expect(doc.draft(1, latest)).toMatchObject({ edited: latest, dirty: true, revision: 2 })
+  protection.close()
+  db.close()
+
+  storage.isEncryptionAvailable.mockReturnValue(false)
+  using restarted = openDatabase(data)
+  const fresh = new DraftEncryption(storage, () => objectHelper, data)
+  const restored = await open(restarted, new EditorDrafts(restarted, fresh))
+  expect(restored.view()).toMatchObject({
+    original,
+    current: original,
+    bom: true,
+    edited: latest,
+    dirty: true,
+    conflict: false,
+    revision: 2,
+  })
+  expect(readFileSync(file)).toEqual(bytes)
+  fresh.close()
 })
 
 test("R08-AC3 바뀐 래핑 키·길이·인증 태그·행과 헬퍼 실패에서 보관본을 덮거나 지우지 않는다", async () => {
