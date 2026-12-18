@@ -678,7 +678,12 @@ const indexText = "I1\n중간\nI2"
 const diskText = "W1\n중간\nW2\n"
 const partial = "W1\n중간\nI2"
 
-async function reviewed(format: Format, action: "stage" | "unstage", fault: string) {
+async function mixedComparison(
+  format: Format,
+  action: "stage" | "unstage",
+  expected: Buffer,
+  fault = "",
+) {
   const { root, admin, index, path } = repository(format)
   const blob = async (text: string) =>
     (await run(git(root), ["hash-object", "-w", "--no-filters", "--stdin"], text)).toString().trim()
@@ -701,10 +706,9 @@ async function reviewed(format: Format, action: "stage" | "unstage", fault: stri
   await run(git(root), ["update-index", "--assume-unchanged", "keep"])
   writeFileSync(path, diskText)
   writeFileSync(join(root, "keep"), indexText)
-  const expected = Buffer.from(action === "stage" ? partial : headText)
   const oid = createHash(format).update(`blob ${expected.length}\0`).update(expected).digest("hex")
   const target = object(root, oid)
-  if (action === "stage" && fault !== "missing fan") mkdirSync(dirname(target), { recursive: true })
+  if (fault !== "missing fan") mkdirSync(dirname(target), { recursive: true })
   if (fault === "future" || fault === "old") {
     const time = Date.now() / 1000 + (fault === "future" ? 1 : -3) * 86400
     utimesSync(target, time, time)
@@ -724,6 +728,57 @@ async function reviewed(format: Format, action: "stage" | "unstage", fault: stri
   if (!edit) throw new Error("비교 항목 없음")
   const side = action === "stage" ? ("unstaged" as const) : ("staged" as const)
   const selected = { id: edit.id, link, revision, side }
+  return { root, admin, index, path, previous, target, oid, source, link, review, selected }
+}
+
+for (const format of ["sha1", "sha256"] as const) {
+  testMutation(`R09-AC1 ${format} 부분 Unstage 미리보기와 게시를 구별한다`, 45_000, async () => {
+    const expected = Buffer.from("H1\n중간\nI2")
+    const { root, index, path, previous, oid, source, review, selected } = await mixedComparison(
+      format,
+      "unstage",
+      expected,
+    )
+    async function firstBlock() {
+      const { comparisonId, blocks } = await review.diff(source, selected)
+      const first = blocks[0]
+      if (!first || blocks.length !== 2) throw new Error("두 블록 필요")
+      return { ...selected, comparisonId, action: "unstage" as const, selection: [first.id] }
+    }
+
+    const before = evidence(root)
+    const original = snapshot(index)
+    const disk = snapshot(path)
+    expect(await run(git(root), ["show", ":edit"])).toEqual(Buffer.from(indexText))
+    expect(disk.bytes).toEqual(Buffer.from(diskText))
+    const request = await firstBlock()
+    expect(await review.preview(source, request)).toEqual({
+      path: "edit",
+      action: "unstage",
+      selection: request.selection,
+      result: { mode: "100644", text: expected.toString() },
+    })
+    await expect(review.plan(source, request)).rejects.toThrow("stale")
+    expect(evidence(root)).toStrictEqual(before)
+
+    const plan = await review.plan(source, await firstBlock())
+    const objects = new Objects(source.folder, objectHelper)
+    const environment = { objects, indexProbe, git: directGit }
+    const { id, publish } = await prepareStaging(plan, environment)
+    expect(snapshot(index)).toStrictEqual(original)
+    expect(snapshot(path)).toStrictEqual(disk)
+    await publish()
+    expect(await run(git(root), ["show", ":edit"])).toEqual(expected)
+    await verifyCopy(root, format, previous, original.bytes, plan.candidate, oid, expected)
+    expect(await reopenStaging(environment, id, () => source)).toEqual({ status: "applied" })
+    expect(snapshot(path)).toStrictEqual(disk)
+  })
+}
+
+async function reviewed(format: Format, action: "stage" | "unstage", fault: string) {
+  const expected = Buffer.from(action === "stage" ? partial : headText)
+  const { root, admin, index, path, previous, target, oid, source, link, review, selected } =
+    await mixedComparison(format, action, expected, fault)
   const diff = await review.diff(source, selected)
   const first = diff.blocks[0]
   if (!first || diff.blocks.length !== 2) throw new Error("두 블록 필요")
