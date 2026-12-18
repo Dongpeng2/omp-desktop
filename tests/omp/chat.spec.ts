@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { button, connect } from "./actions"
+import { button, connect, create } from "./actions"
 import { expect, test } from "./chat-fixture"
 import { expectedVersion } from "./environment"
 
@@ -134,6 +134,114 @@ test("R11-AC5 활성 세션의 기록된 역할을 전역과 프로젝트로 분
   expect(await readFile(source, "utf8")).toBe(global)
   expect(await readFile(project, "utf8")).toBe(local)
 })
+test("R01-AC2 작은 창에 두 패널을 복원하고 다시 연 뒤 같은 대화에서 입력한다", async ({
+  launch,
+  project,
+  ompEnv,
+  chat,
+}, info) => {
+  const app = await launch("ko", ompEnv, 1)
+  const page = await connect(app, project)
+  await app.evaluate(({ BrowserWindow, nativeTheme }) => {
+    nativeTheme.themeSource = "light"
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1536, 960)
+  })
+  await create(page, "패널 복원")
+  const left = page.getByRole("separator", { name: "왼쪽 패널 너비" })
+  await left.press("ArrowRight")
+  await expect(left).toHaveAttribute("aria-valuenow", "280")
+  await page.keyboard.press("Control+Shift+b")
+  const right = page.getByRole("separator", { name: "오른쪽 패널 너비" })
+  await right.press("ArrowLeft")
+  await expect(right).toHaveAttribute("aria-valuenow", "454")
+  await page.getByRole("textbox", { name: "메시지", exact: true }).fill("복원한 초안")
+  await page.screenshot({ path: info.outputPath("panels-wide.png") })
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(640, 440))
+  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([640, 440])
+
+  const next = await launch("ko", ompEnv, 1.5)
+  const reopened = await next.firstWindow()
+  await next.evaluate(({ nativeTheme }) => {
+    nativeTheme.themeSource = "dark"
+  })
+  const client = await reopened.context().newCDPSession(reopened)
+  await client.send("Emulation.setDeviceMetricsOverride", {
+    width: 640,
+    height: 440,
+    deviceScaleFactor: 1.5,
+    mobile: false,
+  })
+  await expect
+    .poll(() => reopened.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]))
+    .toEqual([640, 440, 1.5])
+  const sidebar = reopened.getByRole("navigation")
+  const tools = reopened.getByRole("tablist")
+  await expect(tools).toBeInViewport({ ratio: 1 })
+  await sidebar.getByRole("button", { name: "패널 복원", exact: true }).click()
+  const input = reopened.getByRole("textbox", { name: "메시지", exact: true })
+  await expect(input).toHaveValue("복원한 초안")
+  await reopened.screenshot({ path: info.outputPath("panels-restored.png") })
+  const heading = reopened.getByRole("heading", { name: "패널 복원", level: 1 })
+  const location = reopened.getByRole("main").getByTitle(project, { exact: true })
+  for (const line of [heading, location]) {
+    await expect(line).toBeInViewport({ ratio: 1 })
+    expect(await line.evaluate((el) => el.clientHeight >= el.scrollHeight), line.toString()).toBe(
+      true,
+    )
+  }
+  await expect(input).toBeInViewport({ ratio: 1 })
+  await input.click()
+  await reopened.keyboard.press("End")
+  await reopened.keyboard.type(" + panel")
+  await reopened.keyboard.press("Control+b")
+  await expect(sidebar).toBeHidden()
+  await reopened.keyboard.press("Control+Shift+b")
+  await expect(tools).toBeHidden()
+  for (const title of ["왼쪽 패널", "오른쪽 패널"]) {
+    const toggle = button(reopened, title)
+    await expect(toggle).toBeInViewport({ ratio: 1 })
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-pressed", "true")
+  }
+  await expect(sidebar).toBeInViewport({ ratio: 1 })
+  await expect(tools).toBeInViewport({ ratio: 1 })
+  await expect(input).toHaveValue("복원한 초안 + panel")
+  await expect(input).toBeInViewport({ ratio: 1 })
+  await reopened.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+  await input.focus()
+  await reopened.screenshot({ path: info.outputPath("panels-contrast.png") })
+  await reopened.emulateMedia({ forcedColors: "none", reducedMotion: "no-preference" })
+  const send = button(reopened, "전송")
+  await expect(send).toBeInViewport({ ratio: 1 })
+  expect(chat.calls).toHaveLength(0)
+  await send.click()
+  await expect.poll(() => chat.calls.length).toBe(1)
+  chat.finish(0, "패널을 연 뒤 받은 답변")
+  expect(JSON.stringify(chat.calls[0]?.messages.at(-1)?.content)).toContain("복원한 초안 + panel")
+  await expect(reopened.getByRole("region", { name: "대화 이력" })).toContainText(
+    "패널을 연 뒤 받은 답변",
+  )
+  await reopened.keyboard.press("Control+Comma")
+  await reopened.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await expect(reopened.getByRole("dialog", { name: "Settings" })).toBeVisible()
+  await reopened.keyboard.press("Escape")
+  await expect(reopened.getByRole("textbox", { name: "Message", exact: true })).toBeInViewport({
+    ratio: 1,
+  })
+  await reopened.screenshot({ path: info.outputPath("panels-en.png") })
+  await client.send("Emulation.clearDeviceMetricsOverride")
+  await next.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1536, 960),
+  )
+  for (const [name, width] of [
+    ["Left panel width", "280"],
+    ["Right panel width", "454"],
+  ] as const) {
+    await expect(reopened.getByRole("separator", { name })).toHaveAttribute("aria-valuenow", width)
+  }
+  expect(chat.calls).toHaveLength(1)
+})
+
 test("R04-AC1·4·5 실제 한글 조각, 접수와 완료, 실행 전 선택과 원본 설정 유지", async ({
   launch,
   workspace,
