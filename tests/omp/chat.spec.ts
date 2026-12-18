@@ -182,7 +182,13 @@ test("R01-AC2 작은 창에 두 패널을 복원하고 다시 연 뒤 같은 대
   const input = reopened.getByRole("textbox", { name: "메시지", exact: true })
   await expect(input).toHaveValue("복원한 초안")
   await reopened.screenshot({ path: info.outputPath("panels-restored.png") })
-  const heading = reopened.getByRole("heading", { name: "패널 복원", level: 1 })
+  const heading = reopened.getByRole("heading", { name: title, level: 1 })
+  await expect(heading).toHaveAttribute("title", title)
+  expect(
+    await heading.evaluate(
+      (el) => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight) + 1,
+    ),
+  ).toBe(true)
   const location = reopened.getByRole("main").getByTitle(project, { exact: true })
   for (const line of [heading, location]) {
     await expect(line).toBeInViewport({ ratio: 1 })
