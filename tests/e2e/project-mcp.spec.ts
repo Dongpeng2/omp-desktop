@@ -4,6 +4,31 @@ import { button, chooseFolder } from "../omp/actions"
 import { answer, prompt } from "./consent"
 import { expect, test } from "./desktop"
 
+for (const asHome of [false, true]) {
+  test(`R12-AC5 ${asHome ? "홈 자체 접근 차단" : "홈 환경 불일치"}을 파일 크기 초과와 구분한다`, async ({
+    launch,
+    project,
+    home,
+  }, info) => {
+    const app = await launch("ko", { HOME: asHome ? project : home })
+    const page = await app.firstWindow()
+    await chooseFolder(app, project)
+    await button(page, "폴더 추가").click()
+    await answer(await prompt(app), "폴더 신뢰")
+    await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toBeVisible()
+    await page.keyboard.press("Control+Comma")
+    await button(page, "MCP").click()
+    await button(page, "선언 확인").press("Enter")
+    const panel = page.getByRole("dialog")
+    const alert = panel.getByRole("alert")
+    await expect(alert).toBeVisible()
+    await panel.screenshot({ path: info.outputPath(asHome ? "home.png" : "profile.png") })
+    if (asHome) await expect(alert).toHaveText("신뢰 상태와 작업 위치의 접근 권한을 확인하세요.")
+    else await expect(alert).toHaveText("OMP 프로필과 환경 설정을 확인한 뒤 다시 여세요.")
+    await expect(alert).not.toContainText("256 KiB")
+  })
+}
+
 for (const lang of ["ko", "en"] as const) {
   test(`R12-AC5·7 프로젝트 MCP 파일에서 실행 없이 선언 수만 확인한다 · ${lang}`, async ({
     launch,

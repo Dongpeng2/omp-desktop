@@ -5,10 +5,10 @@ import type { DatabaseSync } from "node:sqlite"
 import { skillName } from "../../shared/files"
 import { assertDocument, assertDocumentPath } from "../files/browse"
 import { DesktopError } from "../ipc"
-import { inspectRoot, type Root } from "../paths"
+import type { Root } from "../paths"
 import { safeFile } from "../protection/objects"
 import type { WorkspaceContext } from "../protection/records"
-import { profileHome } from "./profile"
+import { projectHome } from "./profile"
 
 const folder = ".agents/skills"
 
@@ -51,21 +51,7 @@ export async function projectSkills(
 ) {
   const { projectId, workspaceId, generation, root, repository } = ctx
   const rootIdentity = root.identity
-  function denyHome() {
-    for (const home of [process.env.USERPROFILE, process.env.HOME]) {
-      if (home && !relative(home, root.displayPath)) throw new DesktopError("denied")
-    }
-    let home: string
-    try {
-      home = profileHome(process.env)
-    } catch (error) {
-      if (error instanceof DesktopError && error.code === "unsupported")
-        throw new DesktopError("profile")
-      throw error
-    }
-    if (inspectRoot(home).identity === rootIdentity) throw new DesktopError("denied")
-  }
-  denyHome()
+  projectHome(root)
   const result = await discover(
     root,
     (path) => {
@@ -83,11 +69,11 @@ export async function projectSkills(
     },
     (path, verify) =>
       retain?.(path, () => {
-        denyHome()
+        projectHome(root)
         verify()
       }),
   ).catch(failure)
-  denyHome()
+  projectHome(root)
   return result
 }
 

@@ -13,8 +13,9 @@ function inspectionError(code: ErrorCode, ko: boolean) {
       return ko
         ? "지원 범위를 벗어났습니다. 파일 크기가 256 KiB 이하인지 확인하세요."
         : "Unsupported file. Check that the file is no larger than 256 KiB."
+    case "profile":
     case "denied":
-      return explanations.denied[ko ? 0 : 1]
+      return explanations[code][ko ? 0 : 1]
     case "conflict":
     case "stale":
       return ko

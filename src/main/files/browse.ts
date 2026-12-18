@@ -4,8 +4,7 @@ import { opendir } from "node:fs/promises"
 import { join, parse, sep } from "node:path"
 import { DesktopError } from "../ipc"
 import { mcpCounts } from "../omp/mcp-counts"
-import { profileHome } from "../omp/profile"
-import { inspectRoot } from "../paths"
+import { projectHome } from "../omp/profile"
 import { inspectFile, separate, validateName } from "../protection/objects"
 import { assertOwner, type OwnerContext, type WorkspaceContext } from "../protection/records"
 import { decodeFile } from "./codec"
@@ -116,10 +115,9 @@ export async function inspectMcp(ctx: WorkspaceContext) {
   function folder() {
     if (ctx.generation !== generation) throw new DesktopError("stale")
     authorize(ctx)
-    const home = profileHome(process.env)
+    const home = projectHome(ctx.root)
     const { PI_CODING_AGENT_DIR, PI_CONFIG_DIR, XDG_CONFIG_HOME } = process.env
     if (
-      inspectRoot(home).identity === ctx.root.identity ||
       (PI_CODING_AGENT_DIR !== undefined && PI_CODING_AGENT_DIR !== join(home, ".omp", "agent")) ||
       (PI_CONFIG_DIR !== undefined && PI_CONFIG_DIR !== ".omp") ||
       (XDG_CONFIG_HOME !== undefined && XDG_CONFIG_HOME !== join(home, ".config"))
