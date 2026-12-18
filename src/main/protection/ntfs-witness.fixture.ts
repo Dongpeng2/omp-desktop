@@ -25,7 +25,11 @@ export function witnessEnv(dir: string) {
 
 export function compileWitness(
   base: string,
-  source: "ModelRoleFilePolicy" | "ObjectFilePolicy" | "PublicationInheritance",
+  source:
+    | "ModelRoleFilePolicy"
+    | "ObjectFilePolicy"
+    | "PublicationInheritance"
+    | "IndexShareReader",
 ) {
   const env = witnessEnv(base)
   const compiler = join(env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")

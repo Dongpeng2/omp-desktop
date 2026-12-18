@@ -17,9 +17,11 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { afterAll, beforeAll, expect, test } from "vitest"
+import { compileWitness } from "./ntfs-witness.fixture"
 
 let base: string
 let helper: string
+let observer: ReturnType<typeof compileWitness>
 const windows = process.env.SystemRoot as string
 beforeAll(() => {
   base = mkdtempSync(join(realpathSync.native(tmpdir()), "omp-index-probe-"))
@@ -29,6 +31,9 @@ beforeAll(() => {
   })
   helper = join(output, "mutation.exe")
 })
+beforeAll(() => {
+  observer = compileWitness(base, "IndexShareReader")
+}, 35000)
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 3 })
 })
@@ -248,39 +253,36 @@ test("I1 탐침: 식별자가 다른 동시 요청은 준비 중인 소유자의
 test("I1 탐침: 삭제를 공유하지 않는 독자가 있으면 교체를 거부하고 자기 잠금만 정리한다", async () => {
   const { command, index, path, admin } = fixture()
   const before = identity(index)
-  const reader = spawn(
-    join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `$ErrorActionPreference='Stop'
-$f=[IO.File]::Open($env:INDEX_FILE,'Open','Read','Read')
-try { [Console]::WriteLine($f.Length); [void][Console]::ReadLine() } finally { $f.Dispose() }`,
-    ],
-    {
-      cwd: base,
-      windowsHide: true,
-      timeout: 4000,
-      env: { SystemRoot: windows, WINDIR: windows, INDEX_FILE: index, TEMP: base, TMP: base },
-    },
-  )
+  const started = performance.now()
+  let phase = "open"
+  const reader = spawn(observer.helper, [], {
+    ...observer.options,
+    timeout: 4000,
+    env: { ...observer.options.env, INDEX_FILE: index },
+  })
   const closed = once(reader, "close")
   try {
     const lines = createInterface({ input: reader.stdout })[Symbol.asyncIterator]()
     expect((await lines.next()).value).toBe(String(original.length))
+    phase = "prepare"
     await run(command, async (session) => {
       await prepare(session)
+      phase = "publish"
       session.send("GO\n")
       expect(await session.read()).toBe("ERROR denied")
     })
+    phase = "verify"
     expect(identity(index)).toBe(before)
     expect(readFileSync(index)).toEqual(original)
     expect(readFileSync(path)).toEqual(work)
     expect(readdirSync(admin)).toEqual(["index"])
+    phase = "close"
   } finally {
     reader.stdin.end()
-    expect(await closed).toEqual([0, null])
+    const exit = await closed
+    expect
+      .soft(exit, `IndexShareReader ${phase} ${Math.ceil(performance.now() - started)}ms`)
+      .toEqual([0, null])
   }
 })
 
