@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { SessionKey } from "../../src/shared/chat"
 import { answer, field, prompt } from "../e2e/consent"
 import { desktopOptions } from "../e2e/desktop"
-import { button, chooseFolder, connect, expectConnected } from "./actions"
+import { button, chooseFolder, connect, create, expectConnected } from "./actions"
 import { expect, test } from "./chat-fixture"
 import { expectedVersion, inReleasedWindow } from "./environment"
 
@@ -152,6 +152,62 @@ measured(
     })
   },
 )
+
+test("R07-AC1·2 재시작 후 다른 세션을 열어도 두 대화의 사용량을 한 번씩만 센다", async ({
+  launch,
+  workspace,
+  ompEnv,
+  chat,
+}, info) => {
+  const app = await launch("ko", ompEnv)
+  let page = await connect(app, workspace)
+  for (const [index, name, input, output] of [
+    [0, "봄 기록", 101, 12],
+    [1, "여름 기록", 201, 23],
+  ] as const) {
+    if (index) await button(page, "새 작업").click()
+    await create(page, name)
+    await page.getByRole("textbox", { name: "메시지", exact: true }).fill(`${name} 확인`)
+    await button(page, "전송").click()
+    await expect.poll(() => chat.calls.length).toBe(index + 1)
+    chat.finish(index, `${name} 답변`, {
+      prompt_tokens: input,
+      completion_tokens: output,
+      total_tokens: input + output,
+    })
+    await expect(button(page, name)).toHaveAccessibleDescription(/^완료/)
+    await expect(button(page, "사용량")).toContainText(`입력 ${input} / 출력 ${output} ·`)
+  }
+
+  for (const reopened of [false, true]) {
+    if (reopened) {
+      const next = await launch("ko", ompEnv)
+      page = await next.firstWindow()
+      await button(page, "봄 기록").click()
+      await expect(page.getByRole("region", { name: "대화 이력" })).toContainText("봄 기록 답변")
+      await expect(button(page, "사용량")).toContainText("입력 101 / 출력 12 ·")
+    }
+    await button(page, "사용량").click()
+    const dialog = page.getByRole("dialog", { name: "사용량" })
+    await dialog.getByRole("button", { name: "세션", exact: true }).click()
+    const table = dialog.getByRole("table", { name: "토큰·비용" })
+    await expect(table.getByRole("rowheader")).toHaveCount(3)
+    for (const [name, total] of [
+      [/^전체 /, "337"],
+      [/^봄 기록 · /, "113"],
+      [/^여름 기록 · /, "224"],
+    ] as const) {
+      const row = table.getByRole("row", { name })
+      await expect(row.getByRole("cell", { name: total, exact: true })).toBeVisible()
+    }
+    await expect(dialog.locator("details")).toHaveCount(0)
+    await dialog.screenshot({
+      path: info.outputPath(reopened ? "usage-after.png" : "usage-before.png"),
+    })
+    await page.keyboard.press("Escape")
+    expect(chat.calls).toHaveLength(2)
+  }
+})
 
 test("R07-AC1·2 현재 세션 통계와 누적 사용량을 구별하고 새로 고쳐도 다시 더하지 않는다", async ({
   launch,
