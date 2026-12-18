@@ -138,7 +138,11 @@ test("R12-AC1 같은 위치 재선택·새로고침·프로세스 종료는 이�
     const old = get()
     win.webContents.emit(event)
     await expect(old).rejects.toMatchObject({ code: "stale" })
-    await expect(get()).resolves.toEqual({ names: ["first"], hidden: 0 })
+    await expect(get()).resolves.toEqual({
+      names: ["first"],
+      hidden: 0,
+      inspectionId: expect.any(String),
+    })
   }
   const pending = get()
   win.emit("closed")

@@ -333,7 +333,8 @@ test("R04-AC5 원본을 기다리는 동안 완료 답변이 사라지거나 두
   view.mockResolvedValueOnce(
     ok({ chat: { ...running, messages: final, stream: undefined }, options }),
   )
-  render(<SessionView {...props} />)
+  const onTurnEnd = vi.fn()
+  render(<SessionView {...props} onTurnEnd={onTurnEnd} />)
   await screen.findByText("답변 첫 조각")
   const done = { ...idle, seq: 2, phase: "completed" as const }
   emit({ type: "state", chat: done })
@@ -341,6 +342,7 @@ test("R04-AC5 원본을 기다리는 동안 완료 답변이 사라지거나 두
   expect(screen.getAllByText("답변 첫 조각")).toHaveLength(1)
   emit({ type: "state", chat: { ...done, seq: 3 } })
   expect(screen.getAllByText("답변 첫 조각")).toHaveLength(1)
+  expect(onTurnEnd).not.toHaveBeenCalled()
   await act(async () =>
     reload.resolve(
       ok({ messages: [...final, { role: "user", text: "원본 이력" }], totalMessages: 3 }),
@@ -348,6 +350,8 @@ test("R04-AC5 원본을 기다리는 동안 완료 답변이 사라지거나 두
   )
   await screen.findByText("원본 이력")
   expect(screen.getAllByText("답변 첫 조각")).toHaveLength(1)
+  emit({ type: "state", chat: { ...done, seq: 4 } })
+  expect(onTurnEnd).toHaveBeenCalledTimes(1)
 })
 
 test("R04-AC1·5 완료한 순간부터 이력을 읽는 동안 다음 전송을 잠그고 초안을 유지한다", async () => {
@@ -459,7 +463,14 @@ test("R03-AC8 새 이력까지 만료되면 마지막 대화와 초안을 유지
     .mockResolvedValueOnce(stale)
     .mockResolvedValueOnce(ok(page("새로 확인한 기록")))
   const draft = { body: "다음 질문", revision: 2 }
-  render(<SessionView {...props} active={{ ...active, draft, history: page("표시 중인 대화") }} />)
+  const onTurnEnd = vi.fn()
+  render(
+    <SessionView
+      {...props}
+      onTurnEnd={onTurnEnd}
+      active={{ ...active, draft, history: page("표시 중인 대화") }}
+    />,
+  )
   const retry = await screen.findByRole("button", { name: "작업 후 이력 다시 읽기" })
   await screen.findByText("표시 중인 대화")
   expect(screen.queryByText(/처음 읽던 기록|두 번째 기록|새로 확인한 기록/)).toBeNull()
@@ -469,6 +480,7 @@ test("R03-AC8 새 이력까지 만료되면 마지막 대화와 초안을 유지
   fireEvent.click(retry)
   await screen.findByText("새로 확인한 기록")
   expect(screen.queryByText("표시 중인 대화")).toBeNull()
+  expect(onTurnEnd).not.toHaveBeenCalled()
   expect(history).toHaveBeenLastCalledWith(link)
   expect(input).toHaveProperty("value", draft.body)
   expect(send).not.toHaveBeenCalled()

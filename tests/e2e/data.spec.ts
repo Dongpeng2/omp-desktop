@@ -66,6 +66,67 @@ test("R15-AC2 설정 내보내기와 변경 확인·거절·승인·손상 거�
   await expect(next.getByRole("combobox", { name: "테마" })).toHaveValue("dark")
 })
 
+test("R15-AC2 확인 중 현재 설정의 외부 변경을 보존하고 재시작 후 다시 비교한다", async ({
+  home,
+  launch,
+}, info) => {
+  const current = join(home, "settings.json")
+  const file = join(home, "transfer.json")
+  async function openSettings() {
+    const app = await launch()
+    const page = await app.firstWindow()
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
+    }, file)
+    await page.getByRole("button", { name: "설정", exact: true }).click()
+    const theme = page.getByRole("combobox", { name: "테마" })
+    async function compare(change: string) {
+      await page.getByRole("button", { name: "설정 가져오기" }).click()
+      const panel = await prompt(app, "Desktop 설정을 모든 프로젝트에 적용할까요?")
+      await expect(field(panel, "테마")).toHaveText(change)
+      return panel
+    }
+    return { page, theme, compare }
+  }
+
+  const first = await openSettings()
+  await first.theme.selectOption("dark")
+  await first.page.getByRole("button", { name: "설정 내보내기" }).click()
+  await expect(first.page.getByRole("status")).toContainText("내보냈습니다")
+  const backup = JSON.parse(await readFile(file, "utf8"))
+  await first.theme.selectOption("light")
+  const pending = await first.compare("라이트 → 다크")
+  expect(JSON.parse(await readFile(current, "utf8")).theme).toBe("light")
+  await pending.screenshot({ path: info.outputPath("before.png") })
+
+  const external = `${JSON.stringify({ ...backup, theme: "system" }, null, 2)}\n`
+  await writeFile(current, external)
+  await answer(pending, "가져오기")
+  await expect(first.page.getByText("파일을 확인하고 있습니다.")).toBeHidden()
+  expect(await readFile(current, "utf8")).toBe(external)
+  await expect(first.page.getByRole("alert")).toContainText("파일 변경")
+  await expect(first.theme).toHaveValue("light")
+  await first.page.screenshot({ path: info.outputPath("conflict.png") })
+
+  const next = await openSettings()
+  expect(await readFile(current, "utf8")).toBe(external)
+  await expect(next.theme).toHaveValue("system")
+  const latest = await next.compare("시스템 → 다크")
+  await latest.screenshot({ path: info.outputPath("latest.png") })
+  await answer(latest, "가져오기", false)
+  await expect(next.page.getByRole("status")).toHaveText("취소했습니다.")
+  await expect(next.theme).toHaveValue("system")
+  expect(await readFile(current, "utf8")).toBe(external)
+  await next.page.screenshot({ path: info.outputPath("cancelled.png") })
+
+  await answer(await next.compare("시스템 → 다크"), "가져오기")
+  await expect(next.page.getByRole("status")).toHaveText("설정을 적용했습니다.")
+  await expect(next.theme).toHaveValue("dark")
+  expect(JSON.parse(await readFile(current, "utf8"))).toEqual(backup)
+  await next.page.screenshot({ path: info.outputPath("applied.png") })
+})
+
 for (const lang of ["ko", "en"]) {
   test(`R15-AC2 ${lang} 가져오기 확인창에서 모든 변경 전후를 현재 언어로 비교한다`, async ({
     home,

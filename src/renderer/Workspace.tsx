@@ -12,7 +12,7 @@ import {
   SquarePen,
   SquareTerminal,
 } from "lucide-react"
-import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useEffectEvent, useReducer, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import type { CodeSelection, FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode, QuitBlocked } from "../shared/ipc"
@@ -122,7 +122,11 @@ export function Workspace({
     if (stalePalette) setModal(null)
   }, [stalePalette])
   const [todoTarget, setTodoTarget] = useState<HTMLDivElement | null>(null)
-  const [editingFile, setDocument] = useState<{ target: FileTarget; entry: FileEntry }>()
+  const [editingFile, setDocument] = useState<{
+    target: FileTarget
+    entry: FileEntry
+    inspectionId?: string
+  }>()
   const [epoch, setEpoch] = useState(0)
   const target = current?.trusted
     ? {
@@ -178,6 +182,7 @@ export function Workspace({
       ? (code: CodeSelection) => comment.current?.(code)
       : undefined
   const [meter, setMeter] = useState<Meter>()
+  const [turnEnd, onTurnEnd] = useReducer((revision: number) => revision + 1, 0)
   const shown =
     meter && meter.generation === view?.generation && sessions.connected
       ? meter.value
@@ -455,6 +460,7 @@ export function Workspace({
         ) : active.id === "changes" && current?.trusted ? (
           <ChangesPanel
             onComment={onComment}
+            turnEnd={sessions.connected ? turnEnd : undefined}
             key={view ? sessions.selectionEpoch : current.projectId}
             ko={ko}
             link={
@@ -610,6 +616,7 @@ export function Workspace({
               inboxOpen={modal === "inbox"}
               clearNotice={() => setDisplay(undefined)}
               onMeter={setMeter}
+              onTurnEnd={onTurnEnd}
               todoTarget={todoTarget}
               palette={palette}
               mode={current?.mode ?? "always-ask"}
@@ -833,6 +840,18 @@ export function Workspace({
                 project={current?.name}
                 target={target}
                 worktree={view?.workspace.kind === "worktree"}
+                openSkill={
+                  target && !editingFile && !sessions.pending && !projectState.pending
+                    ? (name, inspectionId) => {
+                        close()
+                        setDocument({
+                          target,
+                          inspectionId,
+                          entry: { path: `.agents/skills/${name}/SKILL.md`, directory: false },
+                        })
+                      }
+                    : undefined
+                }
               />
             ))}
           {modal === "agents" &&

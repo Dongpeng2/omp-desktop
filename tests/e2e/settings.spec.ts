@@ -145,6 +145,91 @@ for (const [lang, title, theme, scale] of [
     await page.keyboard.press("Escape")
     await expect(dialog).toHaveCount(0)
   })
+
+  test(`R01-AC5 설정 창 크기를 바꿔도 선택한 분류와 읽던 위치를 유지한다 (${lang})`, async ({
+    launch,
+  }, info) => {
+    const app = await launch(lang, {}, scale)
+    const page = await app.firstWindow()
+    const session = scale === 1.5 ? await page.context().newCDPSession(page) : undefined
+    async function resize(width: number, height: number) {
+      await app.evaluate(
+        ({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]?.setContentSize(w, h),
+        [width, height] as const,
+      )
+      // Windows 150% 창 프레임 반올림에 관계없이 같은 콘텐츠 크기로 비교한다.
+      await session?.send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: scale,
+        mobile: false,
+      })
+      await expect
+        .poll(() => page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]))
+        .toEqual([width, height, scale])
+    }
+    await app.evaluate(({ nativeTheme }, theme) => {
+      nativeTheme.themeSource = theme
+    }, theme)
+    await resize(1536, 960)
+    await page
+      .getByRole("button", { name: lang === "ko" ? "설정" : "Settings", exact: true })
+      .click()
+    const dialog = page.getByRole("dialog")
+    const nav = dialog.getByRole("navigation")
+    const search = dialog.getByRole("searchbox")
+    const name = lang === "ko" ? "업데이트" : "Updates"
+    const category = nav.getByRole("button", { name, exact: true })
+    const content = dialog.getByRole("region", {
+      name: lang === "ko" ? "설정 내용" : "Settings content",
+    })
+    await category.click()
+    await expect(content.getByRole("combobox")).toBeVisible()
+    await search.click()
+    await expect(category).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("wide.png") })
+    await resize(640, 440)
+    await page.screenshot({ path: info.outputPath("minimum.png") })
+    await expect(category).toBeInViewport({ ratio: 1 })
+    await expect(category).toHaveAttribute("aria-current", "page")
+    await expect(search).toBeFocused()
+
+    // 창을 늘리면 본문 끝이 당겨지므로 읽던 위치는 줄일 때 비교한다.
+    await resize(640, 480)
+    await content.hover()
+    await page.mouse.wheel(0, 80)
+    const scrollTop = () => content.evaluate((element) => element.scrollTop)
+    await expect.poll(scrollTop).toBeGreaterThan(0)
+    const position = await scrollTop()
+    await page.screenshot({ path: info.outputPath("reading.png") })
+    await resize(640, 440)
+    await expect(category).toBeInViewport({ ratio: 1 })
+    await expect(search).toBeFocused()
+    expect(await scrollTop()).toBe(position)
+    await nav.hover()
+    await page.mouse.wheel(0, -800)
+    await expect(category).not.toBeInViewport()
+    await expect(category).toHaveAttribute("aria-current", "page")
+
+    await search.fill("s")
+    const first = nav.getByRole("button", {
+      name: lang === "ko" ? "프로젝트 규칙" : "General",
+      exact: true,
+    })
+    await expect(first).toBeInViewport({ ratio: 1 })
+    await resize(640, 480)
+    await expect(first).toBeInViewport({ ratio: 1 })
+    await expect(search).toHaveValue("s")
+    await expect(search).toBeFocused()
+    await expect(dialog.getByRole("heading", { name, exact: true })).toBeVisible()
+    expect(await scrollTop()).toBe(position)
+    await search.clear()
+    await expect(category).toBeInViewport({ ratio: 1 })
+    await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+    await page.screenshot({ path: info.outputPath("restored.png") })
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+  })
 }
 
 test("R01-AC3 자동 언어는 한국어 외 영어로 표시하고 명시한 선택은 유지한다", async ({ launch }) => {

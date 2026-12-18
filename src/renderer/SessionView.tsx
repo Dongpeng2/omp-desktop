@@ -14,6 +14,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react"
 import type { CodeSelection } from "../shared/files"
@@ -240,6 +241,7 @@ export function SessionView({
   onPermission,
   connected,
   onMeter,
+  onTurnEnd,
   todoTarget,
   palette,
   flush,
@@ -255,6 +257,7 @@ export function SessionView({
   onTools?: SessionControls["tools"]
   connected: boolean
   onMeter?: (meter: Meter | undefined) => void
+  onTurnEnd?: () => void
   todoTarget?: HTMLElement | null
   palette?: RenderPalette
   focusNotice?: NoticeDisplay
@@ -311,8 +314,10 @@ export function SessionView({
   const finished = live || chat.phase === "idle" ? undefined : (chat.runId ?? chat.phase)
   // Gate the first completed frame too, before the history effect starts.
   const reading = !live && readFor !== finished
+  const wasLive = useRef(false)
   useEffect(() => {
     const reload = !!finished || attempt > 0
+    if (live) wasLive.current = true
     if (live || (!reload && !history.nextCursor)) {
       setReadFor(undefined)
       return
@@ -341,6 +346,11 @@ export function SessionView({
         if (!cursor) break
       } while (current)
       setMessages(rows)
+      // 이력과 체크포인트는 같은 잠금을 사용하므로 마지막 페이지를 읽은 다음에만 알린다.
+      if (finished && wasLive.current) {
+        wasLive.current = false
+        onTurnEnd?.()
+      }
     }
     setFailed(false)
     setReadFor(null)
@@ -354,7 +364,7 @@ export function SessionView({
     return () => {
       current = false
     }
-  }, [history, generation, sessionId, workspaceId, projectId, finished, attempt, live])
+  }, [history, generation, sessionId, workspaceId, projectId, finished, attempt, live, onTurnEnd])
   const turns = useMemo(
     () => (live && chat.messages.length ? messages.concat(chat.messages) : messages),
     [messages, live, chat.messages],
