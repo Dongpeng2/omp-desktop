@@ -13,6 +13,17 @@ type Phase =
   | "verify-backup"
   | "build"
   | "copy"
+  | "boot"
+  | "wait-create"
+  | "read-created"
+  | "wait-data"
+  | "read-bound"
+  | "wait-go"
+  | "stop-writer"
+  | "wait-close"
+  | "reopen"
+  | "assertion-failed"
+  | "writer-failed"
 
 // 첫 종료 신호 이후에는 정리 중에 뒤늦게 끝난 단계로 기록을 덮지 않는다.
 export function failurePhases(first: Phase, signal?: AbortSignal) {
