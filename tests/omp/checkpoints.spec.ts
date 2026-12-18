@@ -15,6 +15,7 @@ import type { Scope } from "../../src/shared/session"
 import { answer, field, prompt } from "../e2e/consent"
 import { desktopOptions } from "../e2e/desktop"
 import { button, chooseFolder, connect, expectConnected } from "./actions"
+import { test as chatTest } from "./chat-fixture"
 import { expect, expectedRuntime, expectedVersion, inReleasedWindow, test } from "./environment"
 
 for (const denied of [false, true]) {
@@ -192,6 +193,111 @@ async function selected(page: Page, work: string) {
   }, work)
 }
 
+async function stagedNotes(work: string) {
+  const { executable, args, options } = gitCommand(work)
+  const git = (...command: string[]) => execFileSync(executable, [...args, ...command], options)
+  git("init", "-q")
+  const path = "notes.txt"
+  const file = join(work, path)
+  await writeFile(file, "head\n")
+  git("add", "--", path)
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "base")
+  await writeFile(file, "stage\n")
+  git("add", "--", path)
+  const before = "stage\nfirst\nsecond\nthird\nfourth\nlast\n"
+  const after = "stage\nONE\nsecond\nthird\nfourth\nTWO\n"
+  await writeFile(file, before)
+  return { path, file, before, after, index: join(work, ".git", "index") }
+}
+
+async function openCheckpoint(page: Page) {
+  const tools = button(page, "오른쪽 패널")
+  if ((await tools.getAttribute("aria-pressed")) === "false") await tools.click()
+  await page.getByRole("tab", { name: "변경 사항" }).click()
+  const panel = page.getByRole("tabpanel", { name: "변경 사항" })
+  await expect(panel.getByRole("combobox", { name: "기록 범위" })).toHaveValue("session")
+  // 대화 시작 전부터 열려 있던 패널은 마지막으로 조회한 목록을 유지한다.
+  const refresh = panel.getByRole("button", { name: "새로 고침" })
+  await refresh.click()
+  await expect(refresh).toBeEnabled()
+  await panel.screenshot({ path: test.info().outputPath("checkpoint-list.png") })
+  await panel.getByRole("button", { name: /체크포인트.*파일 1개/ }).click()
+  return panel
+}
+
+chatTest("R10-AC2·3 AT10 실제 OMP 변경 복원 승인 중 외부 편집이 겹치면 재비교한 블록만 복원한다", async ({
+  launch,
+  project,
+  ompEnv,
+  chat,
+}, info) => {
+  const { path, file, before, after, index } = await stagedNotes(project)
+  const original = await readFile(index)
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, project)
+  await button(page, "Local 세션 시작").click()
+  const mode = page.getByRole("combobox", { name: "도구 모드" })
+  await mode.selectOption("implement")
+  const enable = await prompt(app, "이 세션에서 구현 도구를 켤까요?")
+  expect((await field(enable, "작업 위치").textContent()) === project).toBe(true)
+  await answer(enable, "구현 도구 켜기")
+  await expect(mode).toHaveValue("implement")
+  await page.getByRole("textbox", { name: "메시지", exact: true }).fill("notes.txt의 두 줄을 바꿔 줘")
+  await button(page, "전송").click()
+  await expect.poll(() => chat.calls.length).toBe(1)
+  chat.tool(0, "desk_change", { path, text: after, before: hash("sha256", before) })
+  const permission = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
+  await expect(permission).toContainText(path)
+  await permission.getByRole("button", { name: "Approve", exact: true }).click()
+  await button(page, "파일 덮어쓰기").click()
+  const disk = await prompt(app, "이 파일 변경을 적용할까요?")
+  await expect(field(disk, "파일")).toHaveText(path)
+  await expect(field(disk, "변경 전 · SHA-256")).toHaveText(hash("sha256", before))
+  await expect(field(disk, "변경 후 · SHA-256")).toHaveText(hash("sha256", after))
+  await answer(disk, "덮어쓰기")
+  await expect.poll(() => chat.calls.length).toBe(2)
+  chat.finish(1, "두 줄을 수정했습니다.")
+  await expect(page.getByRole("main").getByRole("status").filter({ hasText: "완료" })).toBeVisible()
+  expect(await readFile(file, "utf8")).toBe(after)
+  expect(await readFile(index)).toEqual(original)
+
+  const panel = await openCheckpoint(page)
+  const first = panel.getByRole("checkbox", { name: "블록 1: notes.txt" })
+  const second = panel.getByRole("checkbox", { name: "블록 2: notes.txt" })
+  const review = panel.getByRole("button", { name: "복원 검토" })
+  await first.check()
+  await second.check()
+  await review.click()
+  const title = "선택한 변경을 되돌릴까요?"
+  const permit = await prompt(app, title)
+  await expect(field(permit, "변경 후 시작 행: 2, 6")).toHaveText(path)
+  const external = "stage\n외부 수정\nsecond\nthird\n외부 메모\nTWO\n"
+  await answer(permit, "선택 복원", true, () => writeFile(file, external))
+  await expect(panel.getByRole("alert")).toContainText(/충돌.*다시 비교/)
+  await expect(review).toBeDisabled()
+  expect(await readFile(file, "utf8")).toBe(external)
+  expect(await readFile(index)).toEqual(original)
+  await panel.screenshot({ path: info.outputPath("checkpoint-conflict.png") })
+
+  await panel.getByRole("button", { name: "다시 비교" }).click()
+  await expect(panel).toContainText("전체 복원 불가")
+  await expect(panel).toContainText("비교만 가능")
+  await expect(first).toHaveCount(0)
+  await expect(second).not.toBeChecked()
+  await expect(review).toBeDisabled()
+  await panel.getByTitle("내용 및 해시 보기").click()
+  await expect(panel.locator("details pre")).toHaveText([before, after, external])
+  await second.check()
+  await panel.screenshot({ path: info.outputPath("checkpoint-recompared.png") })
+  await review.click()
+  const fresh = await prompt(app, title)
+  await expect(field(fresh, "변경 후 시작 행: 6")).toHaveText(path)
+  await answer(fresh, "선택 복원")
+  await expect(panel.getByRole("status")).toHaveText([/^적용\s*notes\.txt$/], { timeout: 16000 })
+  expect(await readFile(file, "utf8")).toBe("stage\n외부 수정\nsecond\nthird\n외부 메모\nlast\n")
+  expect(await readFile(index)).toEqual(original)
+})
+
 restored(
   "R10-AC2·3·4 Git Local의 한 블록만 복원하고 부분 스테이징과 다른 편집을 유지한 채 복원을 취소한다",
   async ({ home, ompEnv, assertActive }, info) => {
@@ -203,29 +309,7 @@ restored(
     const natives = join(home, "natives")
     await mkdir(natives)
     const launchOptions = desktopOptions(home, "ko", { ...ompEnv, PI_NATIVES_DIR: natives })
-    const { executable, args, options } = gitCommand(work)
-    const git = (...command: string[]) => execFileSync(executable, [...args, ...command], options)
-    git("init", "-q")
-    const path = "notes.txt"
-    const file = join(work, path)
-    await writeFile(file, "head\n")
-    git("add", "--", path)
-    git(
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      "commit",
-      "-q",
-      "-m",
-      "base",
-    )
-    await writeFile(file, "stage\n")
-    git("add", "--", path)
-    const before = "stage\nfirst\nsecond\nthird\nfourth\nlast\n"
-    const after = "stage\nONE\nsecond\nthird\nfourth\nTWO\n"
-    await writeFile(file, before)
-    const index = join(work, ".git", "index")
+    const { path, file, after, index } = await stagedNotes(work)
     const { scope, original } = await inReleasedWindow(
       launchOptions,
       exe,
@@ -262,11 +346,7 @@ restored(
         .getByRole("button", { name: "새 세션", exact: true })
         .click()
       expect(await selected(page, work)).toEqual(scope)
-      const tools = button(page, "오른쪽 패널")
-      if ((await tools.getAttribute("aria-pressed")) === "false") await tools.click()
-      await page.getByRole("tab", { name: "변경 사항" }).click()
-      const panel = page.getByRole("tabpanel", { name: "변경 사항" })
-      await panel.getByRole("button", { name: /체크포인트.*파일 1개/ }).click()
+      const panel = await openCheckpoint(page)
       const block = panel.getByRole("checkbox", { name: "블록 1: notes.txt" })
       await expect(block).toBeEnabled({ timeout: 16000 })
       await block.check()
