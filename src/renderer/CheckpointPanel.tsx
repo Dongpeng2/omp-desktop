@@ -234,6 +234,13 @@ function Comparison({
                 </span>
               )}
             </header>
+            {file.editorBlocked && (
+              <p className="checkpoint-warning">
+                {ko
+                  ? "열려 있거나 미저장 편집이 있습니다. 파일 탭에서 확인한 뒤 다시 비교하세요."
+                  : "Open file or unsaved edits. Check the Files tab, then compare again."}
+              </p>
+            )}
             <Versions ko={ko} file={file} outdated={outdated} />
             {file.blocks.map((block, index) => (
               <div key={block.id ?? `${block.beforeLine}:${block.afterLine}:${index + 1}`}>

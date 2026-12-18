@@ -5,7 +5,7 @@ import { compareBlocks, restoreBlocks } from "./blocks"
 import { captureIndex } from "./git-index"
 import type { History } from "./history"
 import { safeFile } from "./objects"
-import { assertScope, type Context, type Write } from "./records"
+import { assertScope, type Context, editorOccupancy, type Write } from "./records"
 import type { Comparison, FileRef, IndexRef } from "./types"
 
 export type Plan = {
@@ -17,6 +17,7 @@ export type Plan = {
     current: FileRef
     bytes: Buffer | null
     comparison: Comparison
+    editorBlocked?: true
   }[]
 }
 
@@ -99,6 +100,11 @@ export async function plan(ctx: Context, history: History): Promise<Plan> {
   if (!isDeepStrictEqual(index, await captureIndex(root, repository, objects)))
     throw new DesktopError("conflict")
   assertIdle(ctx)
+  const edits = editorOccupancy(ctx.db)
+  for (const file of files) {
+    if (edits.get({ root: root.identity, path: file.relativePath.toUpperCase() }))
+      file.editorBlocked = true
+  }
   return { history, index, files }
 }
 
@@ -129,6 +135,7 @@ export function selectedWrites(
     const { relativePath, parentIdentity, current, bytes } = file
     const choices = byPath.get(relativePath)
     if (!choices) continue
+    if (file.editorBlocked) throw new DesktopError("conflict")
     const source = history.files[i]
     if (source?.relativePath !== relativePath) throw new DesktopError("conflict")
     const blocks = choices.map(({ block }) => block)

@@ -209,6 +209,34 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     },
   )
 
+  test("R10-AC3 편집 중인 경로만 비교로 제한하고, 확인 중 점유가 풀리면 다시 비교한다", async () => {
+    const { ctx, db, cwd, start } = setup()
+    mkdirSync(join(cwd, "src"))
+    const { id, write, finish } = await start()
+    await write("src/Mix.txt", Buffer.from("from AI"))
+    await write("safe.txt", Buffer.from("added"))
+    await finish()
+    db.prepare("INSERT INTO openEditor VALUES (?, 'SRC/MIX.TXT')").run(ctx.root.identity)
+    const recovery = new Recovery(
+      async () => {
+        db.exec("DELETE FROM openEditor")
+      },
+      () => false,
+    )
+    const view = await recovery.preview(ctx, id)
+    expect(view.conflicts).toEqual(["src/Mix.txt"])
+    const locked = view.changes.find((item) => item.path === "src/Mix.txt")
+    expect(locked).toMatchObject({ editorBlocked: true, currentText: "from AI" })
+    expect(locked?.id).toBeUndefined()
+    const safe = view.changes.find((item) => item.path === "safe.txt")
+    await expect(recovery.restore(ctx, view.previewId, [safe?.id ?? ""])).rejects.toThrow(
+      "conflict",
+    )
+    expect(readFileSync(join(cwd, "safe.txt"), "utf8")).toBe("added")
+    const fresh = await recovery.preview(ctx, id)
+    expect(fresh.conflicts).toEqual([])
+    expect(fresh.changes.find((item) => item.path === "src/Mix.txt")?.id).toBeTruthy()
+  })
   test("복원 확인 중 두 번째 파일에 미저장 편집본이 생기면 첫 파일도 바꾸지 않는다", async () => {
     const { ctx, cwd, start } = setup()
     const { id, write, finish } = await start()
@@ -231,6 +259,22 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     expect(readFileSync(join(cwd, "first"), "utf8")).toBe("added")
     expect(readFileSync(join(cwd, "문서.md"), "utf8")).toBe("from AI")
     expect(ctx.db.prepare("SELECT id FROM restores").get()).toBeUndefined()
+    const retry = new Recovery(
+      async () => {},
+      () => false,
+    )
+    const fresh = await retry.preview(ctx, id)
+    expect(fresh.conflicts).toEqual(["문서.md"])
+    const draft = fresh.changes.find((c) => c.path === "문서.md")
+    expect(draft).toMatchObject({ editorBlocked: true })
+    expect(draft?.id).toBeUndefined()
+    const safe = fresh.changes.find((c) => c.path === "first")
+    expect(await retry.restore(ctx, fresh.previewId, [safe?.id ?? ""])).toEqual({
+      applied: ["first"],
+      skipped: [],
+      conflicts: ["문서.md"],
+    })
+    expect(readFileSync(join(cwd, "문서.md"), "utf8")).toBe("from AI")
   })
   test("확인 도중의 변경도 선택한 여러 파일 중 첫 파일을 게시하기 전에 차단한다", async () => {
     const { ctx, cwd, start } = setup()
