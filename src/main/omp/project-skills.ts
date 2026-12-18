@@ -1,6 +1,6 @@
 import { type BigIntStats, lstatSync } from "node:fs"
 import { opendir } from "node:fs/promises"
-import { basename, dirname, join, relative } from "node:path"
+import { basename, dirname, join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { skillName } from "../../shared/files"
 import { assertDocument, assertDocumentPath } from "../files/browse"
