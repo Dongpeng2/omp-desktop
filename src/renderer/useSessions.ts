@@ -250,15 +250,16 @@ export function useSessions(
   }
   function worktree(
     target: { branch: string } | { intentId: string },
-    action: "register" | "start",
-    onRegistered?: () => void,
+    action: "start" | ((workspaceId: string) => void),
   ) {
     if (!projectId) return
     return run(async () => {
       try {
         const w = await value(api.worktree({ projectId, ...target }))
-        onRegistered?.()
-        if (action === "register") return
+        if (action !== "start") {
+          action(w.workspaceId)
+          return
+        }
         return await value(api.create({ projectId, workspaceId: w.workspaceId }))
       } finally {
         refreshStatus()

@@ -76,7 +76,13 @@ function showCheck(message: HTMLParagraphElement | null) {
   message?.scrollIntoView({ block: "nearest" })
 }
 
-function WorktreeRow({ ko, item, sessions, ready }: Props & { item: Workspace; ready: boolean }) {
+function WorktreeRow({
+  ko,
+  item,
+  sessions,
+  ready,
+  onReady,
+}: Props & { item: Workspace; ready: boolean; onReady: (node: HTMLButtonElement | null) => void }) {
   const [status, setStatus] = useState<GitStatus | "checking" | "failed">()
   const { projectId, workspaceId } = item
   const check = ko ? "Git 상태 확인" : "Check Git status"
@@ -100,6 +106,7 @@ function WorktreeRow({ ko, item, sessions, ready }: Props & { item: Workspace; r
         <button
           type="button"
           className="icon-button"
+          ref={onReady}
           title={check}
           aria-label={`${check}: ${path}`}
           aria-disabled={checking}
@@ -156,6 +163,10 @@ export function NewSession({
   ready,
 }: Props & { project: Project; ready: boolean }) {
   const [branch, setBranch] = useState<string>()
+  const registered = useRef<string>(undefined)
+  function focusRegistered(workspaceId: string) {
+    registered.current = workspaceId
+  }
   const { status, pending, create, worktree } = sessions
   const disabled = pending || !ready
   const git = status?.git
@@ -249,7 +260,12 @@ export function NewSession({
             type="button"
             className={ready || recovery ? "secondary" : "primary"}
             disabled={pending || !branch}
-            onClick={() => worktree({ branch }, "register", () => setBranch(undefined))}
+            onClick={() =>
+              worktree({ branch }, (id) => {
+                setBranch(undefined)
+                focusRegistered(id)
+              })
+            }
           >
             {ko ? "Worktree만 만들기" : "Create Worktree only"}
           </button>
@@ -287,7 +303,7 @@ export function NewSession({
               className={!ready && recovery === item ? "primary" : "secondary"}
               aria-describedby={item.id}
               disabled={pending}
-              onClick={() => worktree({ intentId: item.id }, "register")}
+              onClick={() => worktree({ intentId: item.id }, focusRegistered)}
             >
               {ko ? "등록만 하기" : "Register only"}
             </button>
@@ -309,7 +325,19 @@ export function NewSession({
         </div>
       ))}
       {status?.worktrees.map((item) => (
-        <WorktreeRow key={item.workspaceId} item={item} ko={ko} ready={ready} sessions={sessions} />
+        <WorktreeRow
+          key={item.workspaceId}
+          item={item}
+          ko={ko}
+          ready={ready}
+          sessions={sessions}
+          onReady={(button) => {
+            if (button && !button.disabled && registered.current === item.workspaceId) {
+              registered.current = undefined
+              button.focus()
+            }
+          }}
+        />
       ))}
       {!ready && (
         <p className="hint">
