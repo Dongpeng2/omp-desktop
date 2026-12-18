@@ -420,7 +420,8 @@ function Recovery({ ko, link, turnEnd }: Props) {
   const [view, setView] = useState<RecoveryList | Changes | WorkspaceReview>()
   const [workspace, setWorkspace] = useState(!("sessionId" in link))
   const [error, setError] = useState<ErrorCode>()
-  const [pending, setPending] = useState(false)
+  const [action, setAction] = useState<"refresh" | "apply">()
+  const pending = action !== undefined
   const [outcome, setOutcome] = useState<Restored | "returned" | "kept">()
   const { projectId, workspaceId } = link
   const selected = "sessionId" in link && !workspace ? link : undefined
@@ -440,7 +441,7 @@ function Recovery({ ko, link, turnEnd }: Props) {
       !view.interruptions.length &&
       !view.workspaceBlocked
     ) {
-      setPending(true)
+      setAction("refresh")
       setQuery({ automatic: true })
     }
   }
@@ -457,13 +458,13 @@ function Recovery({ ko, link, turnEnd }: Props) {
     request.then(
       (reply) => {
         if (!current) return
-        if (query.automatic) setPending(false)
+        if (query.automatic) setAction(undefined)
         if (reply.ok) setView(reply.data)
         else if (!query.automatic) setError(reply.error.code)
       },
       () => {
         if (!current) return
-        if (query.automatic) setPending(false)
+        if (query.automatic) setAction(undefined)
         else setError("disconnected")
       },
     )
@@ -485,7 +486,7 @@ function Recovery({ ko, link, turnEnd }: Props) {
 
   async function submit(request: { previewId: string; changeIds: string[] } | Interrupted) {
     setOutcome(undefined)
-    setPending(true)
+    setAction("apply")
     try {
       const api = window.desktop.checkpoint
       const result = selected
@@ -516,7 +517,7 @@ function Recovery({ ko, link, turnEnd }: Props) {
     } catch {
       setError("disconnected")
     } finally {
-      setPending(false)
+      setAction(undefined)
     }
   }
 
@@ -582,7 +583,7 @@ function Recovery({ ko, link, turnEnd }: Props) {
       </header>
       {busy && (
         <p role="status">
-          {pending
+          {action === "apply"
             ? ko
               ? "확인 및 처리 중…"
               : "Awaiting confirmation or applying…"

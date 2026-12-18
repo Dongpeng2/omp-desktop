@@ -463,7 +463,14 @@ test("R03-AC8 새 이력까지 만료되면 마지막 대화와 초안을 유지
     .mockResolvedValueOnce(stale)
     .mockResolvedValueOnce(ok(page("새로 확인한 기록")))
   const draft = { body: "다음 질문", revision: 2 }
-  render(<SessionView {...props} active={{ ...active, draft, history: page("표시 중인 대화") }} />)
+  const onTurnEnd = vi.fn()
+  render(
+    <SessionView
+      {...props}
+      onTurnEnd={onTurnEnd}
+      active={{ ...active, draft, history: page("표시 중인 대화") }}
+    />,
+  )
   const retry = await screen.findByRole("button", { name: "작업 후 이력 다시 읽기" })
   await screen.findByText("표시 중인 대화")
   expect(screen.queryByText(/처음 읽던 기록|두 번째 기록|새로 확인한 기록/)).toBeNull()
@@ -473,6 +480,7 @@ test("R03-AC8 새 이력까지 만료되면 마지막 대화와 초안을 유지
   fireEvent.click(retry)
   await screen.findByText("새로 확인한 기록")
   expect(screen.queryByText("표시 중인 대화")).toBeNull()
+  expect(onTurnEnd).not.toHaveBeenCalled()
   expect(history).toHaveBeenLastCalledWith(link)
   expect(input).toHaveProperty("value", draft.body)
   expect(send).not.toHaveBeenCalled()

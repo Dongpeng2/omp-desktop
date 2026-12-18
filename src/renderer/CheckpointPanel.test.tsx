@@ -40,9 +40,11 @@ function setup(data: RecoveryList = { items: [source], interruptions: [] }) {
 }
 
 test("R10-AC3 다른 작업의 미결 경로를 드러내지 않고 작업 위치 복구로 안내한다", async () => {
-  setup({ items: [source], interruptions: [], workspaceBlocked: true })
-  render(<CheckpointPanel ko link={link} />)
+  const api = setup({ items: [source], interruptions: [], workspaceBlocked: true })
+  const { rerender } = render(<CheckpointPanel ko link={link} turnEnd={0} />)
   const point = await screen.findByRole("button", { name: /체크포인트.*파일 2개/ })
+  rerender(<CheckpointPanel ko link={link} turnEnd={1} />)
+  expect(api.list).toHaveBeenCalledTimes(1)
   expect(point.matches(":disabled")).toBe(true)
   expect(screen.getByText(/작업 위치 복구에서 먼저/)).toBeTruthy()
 })
@@ -101,6 +103,7 @@ test("R10-AC1 작업 종료 시 일반 목록만 갱신하고 이전 자동 응�
   api.list.mockReturnValueOnce(late.promise.then(ok))
   rerender(<CheckpointPanel ko link={link} turnEnd={2} />)
   expect(api.list).toHaveBeenCalledTimes(3)
+  expect(screen.getByRole("status").textContent).toBe("불러오는 중…")
   const next = { ...link, generation: crypto.randomUUID() }
   rerender(<CheckpointPanel ko link={next} turnEnd={2} />)
   await screen.findByText(/체크포인트가 없습니다/)

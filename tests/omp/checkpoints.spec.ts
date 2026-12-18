@@ -289,17 +289,18 @@ chatTest(
     const bounds = await main.evaluate((window) => window.getBounds())
     await main.evaluate((window) => window.setContentSize(640, 440))
     const translated = page.getByRole("tabpanel").getByText("At comparison", { exact: true })
-    await translated.scrollIntoViewIfNeeded()
-    await expect(translated).toBeInViewport({ ratio: 1 })
+    for (const colors of ["none", "active"] as const) {
+      await page.emulateMedia({ forcedColors: colors })
+      await translated.scrollIntoViewIfNeeded()
+      await expect(translated).toBeInViewport({ ratio: 1 })
+      const name = colors === "active" ? "checkpoint-contrast.png" : "checkpoint-dark.png"
+      await page.getByRole("tabpanel").screenshot({ path: info.outputPath(name) })
+    }
+    await page.emulateMedia({ forcedColors: null })
     const compare = page.getByRole("button", { name: "Compare again" })
     await compare.focus()
     await expect(compare).toBeFocused()
-    await page.getByRole("tabpanel").screenshot({ path: info.outputPath("checkpoint-dark.png") })
-    await page.emulateMedia({ forcedColors: "active" })
-    await page
-      .getByRole("tabpanel")
-      .screenshot({ path: info.outputPath("checkpoint-contrast.png") })
-    await page.emulateMedia({ forcedColors: null })
+    await page.getByRole("tabpanel").screenshot({ path: info.outputPath("checkpoint-focus.png") })
     await main.evaluate((window, bounds) => window.setBounds(bounds), bounds)
     await main.dispose()
     await page.keyboard.press("Control+Comma")
