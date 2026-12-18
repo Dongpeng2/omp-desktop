@@ -124,6 +124,7 @@ export function trial(
   pause: (phase: Stop) => Promise<never> = async () => {
     throw new DesktopError("cancelled")
   },
+  projectSeed = original,
 ) {
   if (
     !/^desktop-intent-[a-zA-Z0-9]{6}$/.test(basename(base)) ||
@@ -138,7 +139,8 @@ export function trial(
   const project = join(cwd, ".omp")
   for (const dir of [global, project]) {
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, "config.yml"), original, { flag: "wx" })
+    const seed = dir === project ? projectSeed : original
+    writeFileSync(join(dir, "config.yml"), seed, { flag: "wx" })
   }
   const database = join(base, scope === "project" ? "desktop.sqlite" : "intent.sqlite")
   const root = scope === "global" ? home : cwd
@@ -151,16 +153,13 @@ export function trial(
   const previous = required(target)
   const sibling = required(other)
   const { fingerprint } = readProfile(cwd, env)
-  const bytes = modelRoleCandidate(
-    {
-      global: { configYml: readFileSync(join(global, "config.yml")) },
-      project: { configYml: readFileSync(join(project, "config.yml")) },
-    },
-    scope,
-    "plan",
-    { provider: "local", id: "beta" },
-    models,
-  )
+  const layers = {
+    global: { configYml: readFileSync(join(global, "config.yml")) },
+    project: { configYml: readFileSync(join(project, "config.yml")) },
+  }
+  function review(choice: Parameters<typeof modelRoleCandidate>[3]) {
+    return modelRoleCandidate(layers, scope, "plan", choice, models)
+  }
   const request = {
     kind: "write" as const,
     id,
@@ -169,7 +168,6 @@ export function trial(
     parentIdentity: inspectRoot(parent).identity,
     relativePath: scope === "global" ? ".omp/agent/config.yml" : ".omp/config.yml",
     previous,
-    next: { bytes, sha256: hash("sha256", bytes) },
   }
   const app = controller(base, cwd)
   const reservation = { projectId: app.key.projectId, parentId: request.parentIdentity, id }
@@ -213,6 +211,9 @@ export function trial(
     during?: (phase: Phase) => void | Promise<void>,
     write = mutate,
   ) {
+    const choice = { provider: "local", id: "beta" }
+    const bytes = review(choice)
+    const nextFile = { bytes, sha256: hash("sha256", bytes) }
     return frozen(async () => {
       const expected = readRecordedRoles(cwd, fingerprint, models, env)
       if (scope === "global") closeSync(openSync(database, "wx"))
@@ -235,7 +236,7 @@ export function trial(
           project: request.parentIdentity,
           originalId: previous.identity,
           originalHash: previous.sha256,
-          acceptedHash: request.next.sha256,
+          acceptedHash: nextFile.sha256,
           otherId: sibling.identity,
           otherHash: sibling.sha256,
           profileHash: fingerprint,
@@ -263,7 +264,7 @@ export function trial(
           ...owners.map((owner) => owner.identity),
           previous.identity,
           previous.sha256,
-          request.next.sha256,
+          nextFile.sha256,
           sibling.identity,
           sibling.sha256,
         )
@@ -274,7 +275,7 @@ export function trial(
       )
       let last = "pending"
       if (stop === "pending") await pause("pending")
-      await write(objectHelper, request, async (phase, identity) => {
+      await write(objectHelper, { ...request, next: nextFile }, async (phase, identity) => {
         await during?.(phase)
         if (phase === stop && beforeRecord) await pause(phase)
         checkAccess()
@@ -292,7 +293,7 @@ export function trial(
       const next = readProfile(cwd, env).fingerprint
       if (next === fingerprint) throw new DesktopError("conflict")
       const roles = readRecordedRoles(cwd, next, models, env)
-      expected[scope].plan = { provider: "local", id: "beta" }
+      expected[scope].plan = choice
       if (!isDeepStrictEqual(roles, expected)) throw new DesktopError("conflict")
       if (scope === "project") {
         // mutate가 DONE까지 확인한 같은 독점 구간에서만 결과와 근거를 함께 커밋한다.
@@ -313,6 +314,8 @@ export function trial(
     other,
     stage,
     held,
+    models,
+    review,
     interrupt,
     previous,
     id,
