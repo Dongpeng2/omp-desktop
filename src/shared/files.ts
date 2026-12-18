@@ -90,17 +90,16 @@ const codeResult = z.discriminatedUnion("status", [
 export type CodeResult = z.infer<typeof codeResult>
 
 export const skillName = /^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$/
+const skillFolders = z
+  .strictObject({
+    names: z.array(z.string().regex(skillName)).max(128),
+    hidden: z.int().min(0).max(128),
+  })
+  .refine(({ names, hidden }) => names.length + hidden <= 128)
+
 export const filesApi = {
-  skills: operation(
-    "files:skills",
-    target,
-    z
-      .strictObject({
-        names: z.array(z.string().regex(skillName)).max(128),
-        hidden: z.int().min(0).max(128),
-      })
-      .refine(({ names, hidden }) => names.length + hidden <= 128),
-  ),
+  skills: operation("files:skills", target, skillFolders),
+  profileSkills: operation("files:profileSkills", z.strictObject({}), skillFolders),
   selection: operation("files:selection", codeRequest, codeResult),
   retained: operation(
     "files:retained",

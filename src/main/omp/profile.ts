@@ -244,18 +244,7 @@ export function readRecordedProfile<T>(
   return { global: project(recorded.global), project: project(recorded.project) }
 }
 
-export function readProfile(
-  cwd: string,
-  env: NodeJS.ProcessEnv = process.env,
-  recorded?: Recorded,
-): {
-  agent: string
-  fingerprint: string
-  defaultModel?: string
-  needsCatalog: boolean
-  chatSafe: boolean
-  watched: string[]
-} {
+function profileEnvironment(env: NodeJS.ProcessEnv, recorded?: Recorded) {
   let chatSafe = true
   const names = new Set<string>()
   for (const raw of Object.getOwnPropertyNames(env)) {
@@ -293,6 +282,27 @@ export function readProfile(
     ((drive || path) && relative(home, local(drive + path)))
   )
     throw new DesktopError("unsupported")
+  return { home, names, chatSafe }
+}
+
+export function profileHome(env: NodeJS.ProcessEnv): string {
+  return profileEnvironment(env).home
+}
+
+export function readProfile(
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+  recorded?: Recorded,
+): {
+  agent: string
+  fingerprint: string
+  defaultModel?: string
+  needsCatalog: boolean
+  chatSafe: boolean
+  watched: string[]
+} {
+  const { home, names, chatSafe: safe } = profileEnvironment(env, recorded)
+  let chatSafe = safe
   const config = env.PI_CONFIG_DIR ?? ".omp"
   if (!config || /[\\/]|[. ]$/.test(config) || config.trim() !== config)
     throw new DesktopError("unsupported")

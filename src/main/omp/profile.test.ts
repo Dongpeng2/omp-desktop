@@ -16,7 +16,7 @@ import { join } from "node:path"
 import { expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
 import { readRecordedRoles } from "./model-roles"
-import { readProfile } from "./profile"
+import { profileHome, readProfile } from "./profile"
 import { readRecordedSettings, readSettingRecord } from "./settings-boolean"
 
 function isolated() {
@@ -784,6 +784,31 @@ test("R11-AC1 외부 브로커·변수 참조를 값 조회 없이 차단하고 
     },
   })
   expect(() => readProfile(cwd, broker)).toThrow(/^unsupported$/)
+})
+
+test("R12-AC1 프로필 홈은 설정·인증 없이 판정하고 모호한 홈은 기존 판독과 함께 거절한다", () => {
+  const { home, cwd, env, agent } = isolated()
+  mkdirSync(agent, { recursive: true })
+  writeFileSync(join(agent, "config.yml"), "[")
+  const redirected = Object.defineProperty({ ...env, PI_CODING_AGENT_DIR: cwd }, "API_KEY", {
+    get() {
+      throw Error("credential read")
+    },
+  })
+  expect(profileHome(redirected)).toBe(home)
+  rmSync(join(agent, "config.yml"))
+  for (const input of [
+    {},
+    { ...env, home },
+    { ...env, UserProfile: home },
+    { ...env, HOME: cwd },
+    { ...env, HOMEDRIVE: cwd.slice(0, 2), HOMEPATH: cwd.slice(2) },
+    { ...env, HOMEPATH: undefined },
+    { HOME: "../home", USERPROFILE: "../home" },
+  ]) {
+    expect(() => profileHome(input)).toThrow(/^unsupported$/)
+    expect(() => readProfile(cwd, input)).toThrow(/^unsupported$/)
+  }
 })
 
 test("R02-AC1 상대 경로, 불일치 홈, 별도 프로필과 외부 overlay를 기존 프로필로 간주하지 않는다", () => {

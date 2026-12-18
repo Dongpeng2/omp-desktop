@@ -64,6 +64,7 @@ const desktop = {
   },
   files: {
     skills: method(filesApi.skills),
+    profileSkills: method(filesApi.profileSkills),
     selection: method(filesApi.selection),
     retained: method(filesApi.retained),
     review: method(filesApi.review),
