@@ -78,13 +78,14 @@ const settingId = z
         .some((part) => part === "constructor" || part === "prototype" || part === "__proto__") &&
       !!recordDefinition(id),
   )
-const recordValue = z.union([recordedFlag, z.int().min(0).max(99)])
+const recordValue = z.union([recordedFlag, z.int().min(0).max(99), z.literal("outside")])
 export const singleRecord = z
   .strictObject({ id: settingId, global: recordValue, project: recordValue })
   .refine((record) => {
     const row = recordDefinition(record.id)
     if (!row) return false
     function valid(value: z.infer<typeof recordValue>) {
+      if (value === "outside") return row?.type === "number"
       if (typeof value === "string") return true
       return row?.type === "boolean"
         ? typeof value === "boolean"

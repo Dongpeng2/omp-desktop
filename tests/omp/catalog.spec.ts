@@ -342,8 +342,8 @@ test("R11-AC7 한 항목의 config.yml 기록을 요청하고 적용 여부와 �
   const globalFile = join(agent, "config.yml")
   const projectFile = join(workspace, ".omp", "config.yml")
   const globalText =
-    "mcp:\n  shared: false\nmodel:\n  default: vllm/alpha\ntui:\n  autoGraph: 'off'\n  vimMode: true\n"
-  const projectText = "tui:\n  autoGraph: off\n  vimMode: false\n"
+    "mcp:\n  shared: false\nmodel:\n  default: vllm/alpha\ntui:\n  autoGraph: 'off'\n  vimMode: true\n  maxFps: 15\n"
+  const projectText = "tui:\n  autoGraph: off\n  vimMode: false\n  maxFps: 60\n"
   await writeFile(globalFile, globalText)
   const app = await launch("ko", ompEnv, 1.5)
   const page = await connect(app, workspace)
@@ -386,6 +386,15 @@ test("R11-AC7 한 항목의 config.yml 기록을 요청하고 적용 여부와 �
   await panel.screenshot({ path: info.outputPath("one-checked-ko.png") })
   await graph.locator("summary").press("Space")
   await expect(output).toHaveCount(0)
+  const fps = await lookup("tui.maxFps")
+  const rates = fps.getByRole("group", { name: "config.yml 기록" })
+  await expect(rates).toHaveCount(0)
+  await compare.press("Enter")
+  await expect(rates).toContainText("전역15 fps프로젝트메뉴 밖 숫자")
+  await expect(rates).not.toContainText(/60|vllm|alpha|[a-f0-9]{64}|[A-Z]:\\/)
+  await expect(fps).toContainText("프로젝트 기록의 적용 여부는 확인할 수 없습니다.")
+  await expect(rates).toBeInViewport({ ratio: 1 })
+  await panel.screenshot({ path: info.outputPath("number-ko.png") })
   for (const id of [
     "steeringMode",
     "doubleEscapeAction",
@@ -446,6 +455,29 @@ test("R11-AC7 한 항목의 config.yml 기록을 요청하고 적용 여부와 �
   await expect(note).toBeInViewport({ ratio: 1 })
   await expect(records).toBeInViewport({ ratio: 1 })
   await panel.screenshot({ path: info.outputPath("one-contrast-en.png") })
+  await page.emulateMedia({ forcedColors: "none" })
+  const category = panel.getByRole("combobox", { name: "Settings category" })
+  await category.selectOption("all")
+  await find.fill("tui.maxFps")
+  await findRow("tui.maxFps").locator("summary").press("Enter")
+  for (const contrast of [false, true]) {
+    if (contrast) {
+      await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+      await category.selectOption("appearance")
+    }
+    await expect(records).toHaveCount(0)
+    await read.press("Enter")
+    await expect(records).toContainText("Global15 fpsProjectNumber outside menu")
+    await expect(records).not.toContainText("60")
+    await expect(note).toBeInViewport({ ratio: 1 })
+    await expect(button(page, "Check this record again")).toBeFocused()
+    await expect(button(page, "Check this record again")).toBeInViewport({ ratio: 1 })
+    await expect(records).toBeInViewport({ ratio: 1 })
+    expect(await records.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await panel.screenshot({
+      path: info.outputPath(contrast ? "number-contrast-en.png" : "number-small-en.png"),
+    })
+  }
   expect(await readFile(globalFile, "utf8")).toBe(globalText)
   expect(await readFile(projectFile, "utf8")).toBe(projectText)
 })

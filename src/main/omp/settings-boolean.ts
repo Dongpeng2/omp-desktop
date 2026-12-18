@@ -66,6 +66,18 @@ export function readSettingRecord(
     if (typeof node === "string") return node
     if (row.type === "boolean") return flag(node)
     const { value, raw } = node
+    if (row.type === "number") {
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        (Number.isInteger(value) && !Number.isSafeInteger(value)) ||
+        String(value) !== raw ||
+        raw.includes("e")
+      )
+        return "unknown" as const
+      const index = row.choices?.findIndex(([option]) => option === raw) ?? -1
+      return index >= 0 ? index : ("outside" as const)
+    }
     if (typeof value !== "string") return "unknown" as const
     const plain =
       raw === value &&

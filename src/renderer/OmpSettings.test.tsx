@@ -96,6 +96,27 @@ test("R11-AC6 정적 메뉴는 확인되지 않은 조건·실시간 선택지·
   expect(settingsSource.mock.calls).toEqual([[{ candidateId: first }]])
 })
 
+test("R11-AC7 메뉴 밖 숫자는 실제 값이나 확인 필요 상태로 표시하지 않는다", async () => {
+  const id = "tui.maxFps"
+  vi.stubGlobal("desktop", {
+    runtime: {
+      settingsSource: vi.fn().mockResolvedValue(v1),
+      settingRecord: vi.fn().mockResolvedValue({
+        ok: true,
+        data: { id, global: 1, project: "outside" },
+      }),
+    },
+  })
+  const user = userEvent.setup()
+  const target = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
+  render(<OmpSettings ko candidateId={first} target={target} />)
+  fireEvent.change(await searchbox(), { target: { value: id } })
+  await user.click(screen.getByText(id))
+  await user.click(screen.getByRole("button", { name: "이 항목의 기록 확인" }))
+  const records = await screen.findByRole("group", { name: "config.yml 기록" })
+  expect(records.textContent).toBe("전역15 fps프로젝트메뉴 밖 숫자")
+})
+
 test("R11-AC7 한 항목은 명시한 뒤에만 열고 다시 확인·필터·위치 변경과 오래된 응답을 구분한다", async () => {
   const id = "tui.autoGraph"
   const success = { ok: true, data: { id, global: 3, project: "unknown" } }
