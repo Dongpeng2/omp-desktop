@@ -7,9 +7,14 @@ import { CheckpointPanel } from "./CheckpointPanel"
 import { codeRange } from "./code-range"
 import "./changes.css"
 
-type Props = { ko: boolean; link: GitLink; onComment?: (selection: CodeSelection) => void }
+type Props = {
+  ko: boolean
+  link: GitLink
+  turnEnd?: number
+  onComment?: (selection: CodeSelection) => void
+}
 
-export function ChangesPanel({ ko, link, onComment }: Props) {
+export function ChangesPanel({ ko, link, turnEnd, onComment }: Props) {
   const [git, setGit] = useState<{ listing?: GitListing; error?: ErrorCode }>()
   const refresh = ko ? "새로 고침" : "Refresh"
   async function load() {
@@ -47,7 +52,7 @@ export function ChangesPanel({ ko, link, onComment }: Props) {
         )}
       </div>
       {!git ? (
-        <CheckpointPanel ko={ko} link={link} />
+        <CheckpointPanel ko={ko} link={link} turnEnd={turnEnd} />
       ) : git.error ? (
         <Problem ko={ko} code={git.error} />
       ) : !listing ? (
