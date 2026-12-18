@@ -335,6 +335,7 @@ function SingleRecord({
     }
   }
   function label(value: SettingRecord["project"]) {
+    if (value === "outside") return ko ? "메뉴 밖 숫자" : "Number outside menu"
     return typeof value === "number" ? row.choices?.[value]?.[1] : valueLabel(value, ko)
   }
   const pending = record === "pending"

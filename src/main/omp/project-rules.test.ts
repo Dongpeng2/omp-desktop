@@ -644,6 +644,41 @@ test("R12-AC10 확인을 취소하면 기록·사본이 없고 동의 대기 중
   expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
 })
 
+testMutation(
+  "R12-AC10 작업 기록 추가를 취소하면 규칙과 연결 문서를 보존하고 다른 문서에도 같은 비교를 쓰지 못한다",
+  undefined,
+  async (_, defer) => {
+    const { cwd, db, preview, compare, objects } = setup(defer)
+    const originals = {
+      "AGENTS.md": Buffer.from("\uFEFF기존 규칙\r\n"),
+      "WORKLOG.md": Buffer.from("\uFEFF첫 기록\r\n마지막 기록"),
+      "HANDOFF.md": Buffer.from("다음 작업\n"),
+    }
+    for (const [name, bytes] of Object.entries(originals)) writeFileSync(join(cwd, name), bytes)
+    const { request, files } = await compare(["log", "docs", "handoff"], "WORKLOG.md")
+    expect(files).toMatchObject([
+      { name: "AGENTS.md", kind: "review" },
+      { name: "WORKLOG.md", kind: "append" },
+      { name: "DOCUMENTATION.md", kind: "create" },
+      { name: "HANDOFF.md", kind: "append" },
+    ])
+    const cancel = async (_ctx: WorkspaceContext, document: RuleDocument) => {
+      expect(document).toBe("WORKLOG.md")
+      throw new DesktopError("cancelled")
+    }
+    await expect(preview.apply(request, cancel, guard)).rejects.toThrow("cancelled")
+    await expect(
+      preview.apply({ ...request, document: "HANDOFF.md" }, unexpectedConsent, guard),
+    ).rejects.toThrow("stale")
+    expect(readdirSync(cwd).sort()).toEqual(Object.keys(originals).sort())
+    for (const [name, bytes] of Object.entries(originals)) {
+      expect(readFileSync(join(cwd, name))).toEqual(bytes)
+    }
+    expect(readdirSync(objects.directory)).toEqual([])
+    expect(db.prepare("SELECT * FROM mutations").all()).toEqual([])
+  },
+)
+
 test("R12-AC10 선택 변경은 표시한 계획만 닫고 늦은 취소는 새 비교를 지우지 않는다", async () => {
   const { cwd, db, preview, compare, target } = setup()
   writeFileSync(join(cwd, "AGENTS.md"), "원본")

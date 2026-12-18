@@ -33,6 +33,103 @@ const catalog = [
   { provider: "other", id: "alpha", name: "비공개 표시명", reasoning: false },
 ]
 
+test("R11-AC7 숫자 기록은 선택지 순번과 메뉴 밖 상태만 돌려주고 원문을 보존한다", () => {
+  const { agent, cwd, env } = isolated()
+  const project = join(cwd, ".omp")
+  mkdirSync(agent, { recursive: true })
+  mkdirSync(project)
+  const global = "tui:\n  maxFps: 15 # 속도\n"
+  const local = "tui:\n  maxFps: 60\n"
+  writeFileSync(join(agent, "config.yml"), global)
+  writeFileSync(join(project, "config.yml"), local)
+  const { fingerprint } = readProfile(cwd, env)
+  for (const version of ["19.6.0", "19.6.1"] as const) {
+    expect(readSettingRecord(cwd, fingerprint, version, "tui.maxFps", env)).toStrictEqual({
+      id: "tui.maxFps",
+      global: 1,
+      project: "outside",
+    })
+  }
+  expect(readFileSync(join(agent, "config.yml"), "utf8")).toBe(global)
+  expect(readFileSync(join(project, "config.yml"), "utf8")).toBe(local)
+})
+
+test.each([
+  ["tui.spinnerInterval", "0 80 250 1000"],
+  ["tui.maxFps", "30 15 4 1"],
+  ["temperature", "-1 0 0.2 0.5 0.7 1"],
+  ["topP", "-1 0.1 0.3 0.5 0.9 1"],
+  ["topK", "-1 1 20 40 100"],
+  ["minP", "-1 0.01 0.05 0.1"],
+  ["presencePenalty", "-1 0 0.5 1 2"],
+  ["repetitionPenalty", "-1 0.8 1 1.1 1.2 1.5"],
+  ["loop.conditionTimeoutMs", "0 10000 30000 120000"],
+  ["autocompleteMaxVisible", "3 5 7 10 15 20"],
+  ["composer.predictionTimeoutMs", "5000 15000 30000 60000"],
+  ["paste.largeMenuThreshold", "0 100 250 500 1000"],
+  ["ask.timeout", "0 15 30 60 120"],
+  ["recap.idleSeconds", "60 120 240 300 600"],
+  ["ttsr.repeatGap", "5 10 15 20 30"],
+  ["read.defaultLimit", "200 300 500 1000 5000"],
+  ["lsp.requestTimeout", "10 20 30 60 120 300"],
+  ["tasks.todoClearDelay", "0 60 300 900 1800 3600 -1"],
+  ["browser.idleCloseSec", "0 900 1800 3600"],
+  ["disassembler.maxOpen", "2 4 8 16"],
+  ["disassembler.idleCloseSec", "0 300 900 1800 3600"],
+  ["title.refreshAfterPrompts", "0 1 3 5 10"],
+] as const)("R11-AC7 두 설치본의 %s 숫자 선택지 순번을 파일 표기와 대조한다", (id, options) => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  const file = join(agent, "config.yml")
+  const key = id.replace(".", ":\n  ")
+  const values = options.split(" ")
+  for (const [index, value] of [...values, "73.125"].entries()) {
+    writeFileSync(file, `${key}: ${value}\n`)
+    const { fingerprint } = readProfile(cwd, env)
+    for (const version of ["19.6.0", "19.6.1"] as const) {
+      expect(readSettingRecord(cwd, fingerprint, version, id, env)).toStrictEqual({
+        id,
+        global: index < values.length ? index : "outside",
+        project: "absent",
+      })
+    }
+  }
+})
+
+test("R11-AC7 숫자로 변환할 수 있어도 모호한 표기와 정밀도를 잃은 기록은 구별하지 않는다", () => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  const file = join(agent, "config.yml")
+  for (const raw of [
+    "'0'",
+    '"0"',
+    "1.0",
+    "0.10",
+    "-0",
+    "+1",
+    "01",
+    ".5",
+    "1e3",
+    "1e-7",
+    "0o10",
+    "0x10",
+    "1_000",
+    ".inf",
+    ".nan",
+    "9007199254740992",
+    "0.20000000000000001",
+    "true",
+    "null",
+    "[0]",
+  ]) {
+    writeFileSync(file, `temperature: ${raw}\n`)
+    const { fingerprint } = readProfile(cwd, env)
+    expect(readSettingRecord(cwd, fingerprint, "19.6.1", "temperature", env).global, raw).toBe(
+      "unknown",
+    )
+  }
+})
+
 test("R11-AC7 한 항목의 독립된 두 파일 기록에서 인용과 모호한 평문을 구별한다", () => {
   const { agent, cwd, env } = isolated()
   const project = join(cwd, ".omp")

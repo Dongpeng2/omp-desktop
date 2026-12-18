@@ -326,7 +326,7 @@ test.each([
     "live.apiKey",
     "colorBlindMode",
     "theme.dark",
-    "tui.maxFps",
+    "retry.maxRetries",
     "auth.unpausedProviders",
     "not.a.setting",
   ])
@@ -391,6 +391,12 @@ test("R11-AC7 한 항목의 키·종류·순번을 엄격히 대조하고 파일
   const accepts = (value: unknown) =>
     response.safeParse({ requestId, ok: true, data: value }).success
   expect(accepts(data)).toBe(true)
+  const numeric = { id: "tui.maxFps", global: 1, project: "outside" }
+  expect(accepts(numeric)).toBe(true)
+  for (const global of [4, 15, -1, 0.5, true, "15", "15 fps"])
+    expect(accepts({ ...numeric, global })).toBe(false)
+  expect(accepts({ ...data, project: "outside" })).toBe(false)
+  expect(accepts({ id: "tui.vimMode", global: "outside", project: false })).toBe(false)
   for (const extra of [
     { path: "any" },
     { id: "live.apiKey" },
@@ -474,6 +480,8 @@ test("R11-AC7 설정 기록은 세 ID 외의 입력과 범위 밖 키·임의 �
     { apiKey: true },
     { symbolPreset: "custom" },
     { colorBlindMode: "ascii" },
+    { colorBlindMode: "outside" },
+    { symbolPreset: "outside" },
     { "tui.scrollbar": null },
     { fingerprint: "raw" },
   ]) {

@@ -1,5 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { ElectronApplication } from "playwright"
 
 import { answer, prompt } from "../e2e/consent"
@@ -107,6 +107,8 @@ test("R07-AC4·R14-AC1 숨긴 창에서 알림함을 열면 동명 세션 중 �
     expect(await win.evaluate((w) => w.isVisible())).toBe(true)
     const row = inbox.getByRole("button", { name: /질문.*주간 기록/ })
     await expect(row).toContainText(first)
+    await expect(row).toContainText(basename(workspace))
+    await expect(row).toHaveAccessibleName(/읽지 않음/)
     await page.screenshot({ path: info.outputPath("tray-inbox.png") })
     await row.click()
     const question = page.getByRole("dialog", { name: "OMP 질문" })
@@ -127,11 +129,17 @@ test("R07-AC4·R14-AC1 숨긴 창에서 알림함을 열면 동명 세션 중 �
     await expect(input).toHaveValue(draft)
     expect(await identity()).toBe(second)
     await bell.click()
+    const completed = inbox.getByRole("button", { name: /작업 완료.*주간 기록/ })
+    await expect(completed).toContainText(first)
+    await expect(completed).toHaveAccessibleName(/읽지 않음/)
+    await expect(row).toContainText(first)
+    await expect(row).not.toHaveAccessibleName(/읽지 않음/)
     await row.click()
     await expect(inbox).toContainText("이미 처리했거나 만료된 요청입니다.")
     await expect(question).toHaveCount(0)
     await page.screenshot({ path: info.outputPath("handled-question.png") })
     await page.keyboard.press("Escape")
+    await expect(bell).toHaveAccessibleName("알림함 · 읽지 않음 1개")
     await expect(input).toHaveValue(draft)
     expect(await identity()).toBe(second)
     expect(chat.calls).toHaveLength(2)

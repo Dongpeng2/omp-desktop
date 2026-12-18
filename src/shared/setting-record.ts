@@ -72,7 +72,9 @@ for (const row of settings) {
     !summary.has(row.id) &&
     !migrated.has(row.id.split(".", 1)[0] ?? "") &&
     (row.type === "boolean" ||
-      (row.type === "enum" && row.choices?.length && row.choices.length <= 100))
+      ((row.type === "enum" || row.type === "number") &&
+        row.choices?.length &&
+        row.choices.length <= 100))
   )
     readable.set(row.id, row)
 }
