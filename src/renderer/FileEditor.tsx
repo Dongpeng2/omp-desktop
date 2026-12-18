@@ -178,10 +178,10 @@ function selectMatch(input: HTMLTextAreaElement, { line, column, text }: FileEnt
   let start = 0
   for (let i = 1; i < line; i++) {
     start = value.indexOf("\n", start) + 1
-    if (!start) return
+    if (!start) return false
   }
   const offset = start + column - 1
-  if (!value.startsWith(text, offset) || value.lastIndexOf("\n", offset) >= start) return
+  if (!value.startsWith(text, offset) || value.lastIndexOf("\n", offset) >= start) return false
   input.setSelectionRange(offset, offset + text.length)
   input.scrollTop =
     (line - 1) * Number.parseFloat(getComputedStyle(input).lineHeight) - input.clientHeight / 2
@@ -194,6 +194,7 @@ function selectMatch(input: HTMLTextAreaElement, { line, column, text }: FileEnt
     input.scrollLeft = prefix.offsetWidth - input.clientWidth / 3
     prefix.remove()
   }
+  return true
 }
 
 function issue(ko: boolean, { step, code }: { step: Step; code: ErrorCode }) {
@@ -272,6 +273,7 @@ export function FileEditor(props: Props) {
   const [preview, setPreview] = useState(false)
   const [skill, setSkill] = useState<ReturnType<typeof inspectSkillDocument>>()
   const [selected, setSelected] = useState(false)
+  const [missed, setMissed] = useState(false)
   useLayoutEffect(() => {
     if (file?.conflict) setPreview(false)
   }, [file?.conflict])
@@ -305,7 +307,7 @@ export function FileEditor(props: Props) {
   const handle = file?.handle
   useLayoutEffect(() => {
     if (handle && input.current) {
-      selectMatch(input.current, entry)
+      setMissed(selectMatch(input.current, entry) === false)
       setSelected(input.current.selectionStart !== input.current.selectionEnd)
     }
   }, [handle, entry])
@@ -467,6 +469,13 @@ export function FileEditor(props: Props) {
       )}
       {file && (
         <>
+          {missed && !preview && (
+            <p className="file-notice" role="alert">
+              {ko
+                ? "검색한 위치에서 일치하는 글을 찾지 못했습니다. 파일을 닫고 다시 검색하세요."
+                : "No match at the original location. Close the file and search again."}
+            </p>
+          )}
           {file.conflict && (
             <div className="file-notice" role="alert">
               {ko
@@ -496,11 +505,13 @@ export function FileEditor(props: Props) {
                 }
                 onChange={(event) => {
                   setCopy(undefined)
+                  setMissed(false)
                   setSkill(undefined)
                   editor.change(event.currentTarget.value)
                 }}
                 onCompositionStart={(event) => {
                   setSkill(undefined)
+                  setMissed(false)
                   editor.change(event.currentTarget.value, true)
                 }}
                 onCompositionEnd={(event) => editor.change(event.currentTarget.value, false)}

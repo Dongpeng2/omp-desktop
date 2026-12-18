@@ -28,6 +28,59 @@ async function files(project: string, app: ElectronApplication, ko: boolean) {
   return { file, page }
 }
 
+for (const lang of ["ko", "en"] as const) {
+  test(`R08-AC1 검색 뒤 줄이 바뀌면 현재 파일에서 재검색하고 다른 위치를 대신 선택하지 않는다 · ${lang}`, async ({
+    launch,
+    project,
+  }, info) => {
+    const ko = lang === "ko"
+    const app = await launch(lang, {}, ko ? 1 : 1.5)
+    const { file, page } = await files(project, app, ko)
+    const search = page.getByRole("searchbox", {
+      name: ko ? "파일 이름과 내용 검색" : "Search file names and contents",
+    })
+    await search.fill("한글")
+    await search.press("Enter")
+    const old = page.getByRole("button", { name: /문서.md.*2:4/ })
+    await expect(old).toBeVisible()
+    const source = "# 문서\r\n새 줄\r\n여기 한글\r\n"
+    await writeFile(file, source)
+    await old.click()
+    await app.evaluate(({ BrowserWindow, nativeTheme }, light) => {
+      nativeTheme.themeSource = light ? "light" : "dark"
+      BrowserWindow.getAllWindows()[0]?.setSize(light ? 1280 : 640, light ? 820 : 440)
+    }, ko)
+    const dialog = page.getByRole("dialog")
+    const content = dialog.getByRole("textbox", { name: ko ? "파일 내용" : "File contents" })
+    await expect(content).toHaveValue(source.replaceAll("\r", ""))
+    const selected = () =>
+      content.evaluate((e: HTMLTextAreaElement) => e.value.slice(e.selectionStart, e.selectionEnd))
+    expect(await selected()).toBe("")
+    await dialog.screenshot({ path: info.outputPath(`stale-${lang}.png`) })
+    const notice = dialog.getByText(
+      ko
+        ? "검색한 위치에서 일치하는 글을 찾지 못했습니다. 파일을 닫고 다시 검색하세요."
+        : "No match at the original location. Close the file and search again.",
+      { exact: true },
+    )
+    await expect(notice).toBeInViewport({ ratio: 1 })
+    await expect(content).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1300, 900))
+    await search.fill("한글")
+    await search.press("Enter")
+    await page.getByRole("button", { name: /문서.md.*3:4/ }).click()
+    await expect(content).toBeFocused()
+    await expect(notice).toHaveCount(0)
+    expect(await selected()).toBe("한글")
+    expect(await readFile(file, "utf8")).toBe(source)
+    await dialog.screenshot({ path: info.outputPath(`found-${lang}.png`) })
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+  })
+}
+
 test("R08-AC1 실제 파일 검색과 트리에서 같은 파일을 열고 저장한 UTF-8 BOM과 개행을 유지한다", async ({
   project,
   launch,
