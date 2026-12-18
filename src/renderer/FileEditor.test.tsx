@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { StrictMode } from "react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import type { DocumentView } from "../shared/files"
+import type { CodeSelection, DocumentView } from "../shared/files"
 import { FileEditor } from "./FileEditor"
 
 const target = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
@@ -42,9 +42,9 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close")
 })
 
-async function open(onComment?: (selection: import("../shared/files").CodeSelection) => void) {
+async function open(onComment?: (selection: CodeSelection) => void, view = opened) {
   const files = {
-    read: vi.fn().mockResolvedValue(ok(opened)),
+    read: vi.fn().mockResolvedValue(ok(view)),
     draft: vi.fn(),
     save: vi.fn(),
     close: vi.fn().mockResolvedValue(ok(true)),
@@ -54,12 +54,100 @@ async function open(onComment?: (selection: import("../shared/files").CodeSelect
   const onClose = vi.fn()
   render(
     <StrictMode>
-      <FileEditor ko target={target} entry={entry} onClose={onClose} onComment={onComment} />
+      <FileEditor
+        ko
+        target={target}
+        entry={{ ...entry, path: view.relativePath }}
+        onClose={onClose}
+        onComment={onComment}
+      />
     </StrictMode>,
   )
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "파일 내용" })
   return { files, onClose, input }
 }
+
+test("R12-AC4·R08-AC1 프로젝트 Skill 원본 비교에서 편집·선택을 유지하고 불러온 본문과 대조한다", async () => {
+  const original = "# 제목\r\n여기 한글\r<img src=x> [링크](https://example.invalid)\n"
+  const { files, input } = await open(undefined, {
+    ...opened,
+    relativePath: ".agents/skills/guide/SKILL.md",
+    original,
+    current: original,
+    edited: "# 제목\n여기 한글\n새 문장\n",
+    dirty: true,
+  })
+  const compare = screen.getByRole<HTMLButtonElement>("button", { name: "원본 비교" })
+  expect(screen.queryByRole("button", { name: "Skill 형식 확인" })).toBeNull()
+  fireEvent.compositionStart(input)
+  expect(compare.disabled).toBe(true)
+  fireEvent.compositionEnd(input)
+  input.setSelectionRange(5, 10)
+  compare.focus()
+  fireEvent.click(compare)
+  expect(document.activeElement).toBe(compare)
+  expect(compare.getAttribute("aria-pressed")).toBe("true")
+  expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("여기 한글")
+  const source = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "불러온 원본" })
+  expect(source.readOnly).toBe(true)
+  expect(source.value).toBe("# 제목\n여기 한글\n<img src=x> [링크](https://example.invalid)\n")
+  expect(document.querySelector("img,a,script,[src],[href]")).toBeNull()
+  expect(screen.getByText("처음 다른 줄: 3")).toBeTruthy()
+  expect(files.read).toHaveBeenCalledOnce()
+  expect(files.draft).not.toHaveBeenCalled()
+  files.draft.mockResolvedValueOnce(ok(11))
+  input.focus()
+  fireEvent.change(input, { target: { value: source.value } })
+  expect(screen.getByText("본문 동일")).toBeTruthy()
+  expect(document.activeElement).toBe(input)
+  expect(files.draft).toHaveBeenCalledExactlyOnceWith({ ...key, text: source.value })
+  fireEvent.click(screen.getByRole("button", { name: "미리 보기" }))
+  await act(() => vi.dynamicImportSettled())
+  expect(screen.queryByRole("textbox", { name: "불러온 원본" })).toBeNull()
+  expect(await screen.findByRole("heading", { name: "제목" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "원문" }))
+  expect(input.value).toBe(source.value)
+  expect(files.save).not.toHaveBeenCalled()
+})
+
+test("R12-AC4·R08-AC3 프로젝트 Skill 원본 비교는 저장 후 갱신하고 충돌 시 디스크와 비교하며 초점을 유지한다", async () => {
+  const skill = { ...opened, relativePath: ".agents/skills/guide/SKILL.md" }
+  const { files, input } = await open(undefined, skill)
+  fireEvent.click(screen.getByRole("button", { name: "원본 비교" }))
+  const source = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "불러온 원본" })
+  const saved = { ...skill, original: "", current: "", edited: "", revision: 12 }
+  files.draft.mockResolvedValueOnce(ok(11)).mockResolvedValueOnce(ok(13))
+  files.save.mockResolvedValueOnce(ok(saved)).mockResolvedValueOnce(
+    ok({
+      ...saved,
+      edited: "다음 입력",
+      current: "외부 변경",
+      revision: 13,
+      dirty: true,
+      conflict: true,
+    }),
+  )
+  fireEvent.change(input, { target: { value: "" } })
+  expect(screen.getByText("처음 다른 줄: 1")).toBeTruthy()
+  fireEvent.keyDown(input, { key: "s", ctrlKey: true })
+  await screen.findByText("저장했습니다.")
+  expect(source.value).toBe("")
+  expect(screen.getByText("본문 동일")).toBeTruthy()
+  fireEvent.change(input, { target: { value: "다음 입력" } })
+  source.focus()
+  fireEvent.keyDown(source, { key: "s", ctrlKey: true })
+  await screen.findByText("외부 변경")
+  expect(screen.queryByRole("button", { name: "원본 비교" })).toBeNull()
+  expect(screen.queryByRole("textbox", { name: "불러온 원본" })).toBeNull()
+  expect(input.value).toBe("다음 입력")
+  expect(document.activeElement).toBe(input)
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "저장" }).disabled).toBe(true)
+})
+
+test("R12-AC4 하위 프로젝트의 동명 문서에는 프로젝트 Skill 원본 비교를 제공하지 않는다", async () => {
+  await open(undefined, { ...opened, relativePath: "other/.agents/skills/guide/SKILL.md" })
+  expect(screen.queryByRole("button", { name: "원본 비교" })).toBeNull()
+})
 
 test("R12-AC4 확인한 프로젝트 Skill의 검사 결과는 현재 편집본에만 남고 검사가 저장하지 않는다", async () => {
   const path = ".agents/skills/guide/SKILL.md"
@@ -95,6 +183,8 @@ test("R12-AC4 확인한 프로젝트 Skill의 검사 결과는 현재 편집본�
   expect(screen.getByRole("alert").textContent).toContain("경로 구분자")
   expect(input.value).toBe(original)
   expect(files.draft).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "원본 비교" }))
+  expect(screen.getByRole("alert").textContent).toContain("경로 구분자")
   fireEvent.compositionStart(input)
   expect(check.disabled).toBe(true)
   expect(screen.queryByRole("alert")).toBeNull()
