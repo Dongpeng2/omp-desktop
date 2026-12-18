@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, expect, test, vi } from "vitest"
 import type { Changes, RecoveryList, RecoverySession, Restored } from "../shared/recovery"
@@ -40,9 +40,11 @@ function setup(data: RecoveryList = { items: [source], interruptions: [] }) {
 }
 
 test("R10-AC3 다른 작업의 미결 경로를 드러내지 않고 작업 위치 복구로 안내한다", async () => {
-  setup({ items: [source], interruptions: [], workspaceBlocked: true })
-  render(<CheckpointPanel ko link={link} />)
+  const api = setup({ items: [source], interruptions: [], workspaceBlocked: true })
+  const { rerender } = render(<CheckpointPanel ko link={link} turnEnd={0} />)
   const point = await screen.findByRole("button", { name: /체크포인트.*파일 2개/ })
+  rerender(<CheckpointPanel ko link={link} turnEnd={1} />)
+  expect(api.list).toHaveBeenCalledTimes(1)
   expect(point.matches(":disabled")).toBe(true)
   expect(screen.getByText(/작업 위치 복구에서 먼저/)).toBeTruthy()
 })
@@ -89,6 +91,25 @@ const comparison = {
   conflicts: [],
   changes: [file],
 } satisfies Changes
+
+test("R10-AC1 작업 종료 시 일반 목록만 갱신하고 이전 자동 응답을 새 연결에 표시하지 않는다", async () => {
+  const api = setup({ items: [], interruptions: [] })
+  const { rerender } = render(<CheckpointPanel ko link={link} turnEnd={0} />)
+  await screen.findByText(/체크포인트가 없습니다/)
+  api.list.mockResolvedValueOnce(ok({ items: [source], interruptions: [] }))
+  rerender(<CheckpointPanel ko link={link} turnEnd={1} />)
+  await screen.findByRole("button", { name: /체크포인트.*파일 2개/ })
+  const late = Promise.withResolvers<RecoveryList>()
+  api.list.mockReturnValueOnce(late.promise.then(ok))
+  rerender(<CheckpointPanel ko link={link} turnEnd={2} />)
+  expect(api.list).toHaveBeenCalledTimes(3)
+  expect(screen.getByRole("status").textContent).toBe("불러오는 중…")
+  const next = { ...link, generation: crypto.randomUUID() }
+  rerender(<CheckpointPanel ko link={next} turnEnd={2} />)
+  await screen.findByText(/체크포인트가 없습니다/)
+  await act(async () => late.resolve({ items: [source], interruptions: [] }))
+  expect(screen.queryByRole("button", { name: /체크포인트.*파일 2개/ })).toBeNull()
+})
 
 test("R10-AC1 변경 전후와 현재를 비교하고 생성·삭제·제외 경로와 인덱스 차이를 구별한다", async () => {
   const api = setup()
@@ -147,8 +168,9 @@ test("R10-AC2 파일과 그 블록은 배타 선택하며 충돌 없는 다른 �
   )
   const confirm = Promise.withResolvers<Restored>()
   api.restore.mockReturnValue(confirm.promise.then(ok))
-  render(<CheckpointPanel ko={false} link={link} />)
+  const { rerender } = render(<CheckpointPanel ko={false} link={link} turnEnd={0} />)
   await user.click(await screen.findByRole("button", { name: /Checkpoint/ }))
+  rerender(<CheckpointPanel ko={false} link={link} turnEnd={1} />)
   expect(await screen.findByText(/Conflict/)).toBeTruthy()
   expect(screen.getByText(/Comparison only/)).toBeTruthy()
   const review = screen.getByRole("button", { name: "Review restore" })
@@ -166,6 +188,8 @@ test("R10-AC2 파일과 그 블록은 배타 선택하며 충돌 없는 다른 �
   await user.keyboard(" ")
   expect(api.restore).not.toHaveBeenCalled()
   await user.dblClick(review)
+  rerender(<CheckpointPanel ko={false} link={link} turnEnd={2} />)
+  expect(api.list).toHaveBeenCalledTimes(1)
   expect(api.restore).toHaveBeenCalledExactlyOnceWith({
     ...link,
     previewId: comparison.previewId,
@@ -179,6 +203,20 @@ test("R10-AC2 파일과 그 블록은 배타 선택하며 충돌 없는 다른 �
   )
   confirm.resolve({ applied: ["src/main.ts"], skipped: ["shared.txt"], conflicts: ["other.txt"] })
   expect(await screen.findByRole("button", { name: /Undo restore/ })).toBeTruthy()
+  api.list.mockResolvedValueOnce({
+    requestId: crypto.randomUUID(),
+    ok: false,
+    error: { code: "busy", messageKey: "busy", retryable: true },
+  })
+  rerender(<CheckpointPanel ko={false} link={link} turnEnd={3} />)
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /Undo restore/ }).matches(":disabled")).toBe(false),
+  )
+  expect(screen.getByText(/Applied/)).toBeTruthy()
+  expect(screen.queryByRole("alert")).toBeNull()
+  api.list.mockResolvedValueOnce(ok({ items: [], interruptions: [] }))
+  rerender(<CheckpointPanel ko={false} link={link} turnEnd={4} />)
+  await screen.findByText("No checkpoints in this session.")
   expect(screen.getByText(/Applied/)).toBeTruthy()
   expect(screen.getByText(/Skipped/)).toBeTruthy()
   expect(screen.getByText("src/main.ts")).toBeTruthy()
@@ -203,7 +241,7 @@ test("R10-AC3 복원 취소도 매번 새 비교를 요구하고 승인 취소·
       error: { code, messageKey: "private", retryable: true },
     })
   }
-  render(<CheckpointPanel ko link={link} />)
+  const { rerender } = render(<CheckpointPanel ko link={link} turnEnd={0} />)
   await user.click(await screen.findByRole("button", { name: /복원 취소/ }))
   const whole = () => screen.findByRole("checkbox", { name: /파일 전체/ })
   const review = () => screen.getByRole("button", { name: "복원 취소 검토" })
@@ -222,6 +260,10 @@ test("R10-AC3 복원 취소도 매번 새 비교를 요구하고 승인 취소·
     changeIds: [fresh.changes[0]?.id],
   })
   expect((await screen.findByRole("alert")).textContent).toMatch(/다시 비교/)
+  rerender(<CheckpointPanel ko link={link} turnEnd={1} />)
+  expect(api.list).toHaveBeenCalledTimes(1)
+  expect(screen.getByText("비교 시점")).toBeTruthy()
+  expect(screen.queryByText("현재")).toBeNull()
   expect(screen.getByText(file.path)).toBeTruthy()
   expect(screen.queryByText("private")).toBeNull()
   expect(review().matches(":disabled")).toBe(true)
@@ -346,8 +388,10 @@ test("R10-AC4 검증된 분리본만 복귀를 요청하고 승인 중 충돌하
       error: { code: "conflict", messageKey: "conflict", retryable: true },
     })
     .mockResolvedValueOnce(ok(null))
-  render(<CheckpointPanel ko link={link} />)
+  const { rerender } = render(<CheckpointPanel ko link={link} turnEnd={0} />)
   const restore = await screen.findByRole("button", { name: /분리한 원본 되돌리기/ })
+  rerender(<CheckpointPanel ko link={link} turnEnd={1} />)
+  expect(api.list).toHaveBeenCalledTimes(1)
   expect(screen.getByText("기존 경로가 비어 있을 때만 복귀합니다.")).toBeTruthy()
   expect(api.acknowledge).not.toHaveBeenCalled()
   await user.click(restore)
