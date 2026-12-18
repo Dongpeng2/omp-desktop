@@ -58,17 +58,18 @@ export type SettingVersion = z.infer<typeof settingVersion>
 
 const unconfirmed = z.enum(["absent", "unset", "unknown"])
 const recordedFlag = z.union([z.boolean(), unconfirmed])
-export const previewKeys = [
+export const booleanPreviewKeys = [
   "colorBlindMode",
   "tui.scrollbar",
   "model.loopGuard.checkAssistantContent",
 ] as const
-export type BooleanChange = { id: (typeof previewKeys)[number]; value: boolean | null }
+export const symbolPresets = ["unicode", "nerd", "ascii"] as const
+const preset = z.enum(symbolPresets)
 const recordedFile = z.strictObject({
   colorBlindMode: recordedFlag,
   "tui.scrollbar": recordedFlag,
   "model.loopGuard.checkAssistantContent": recordedFlag,
-  symbolPreset: z.union([z.enum(["unicode", "nerd", "ascii"]), unconfirmed]),
+  symbolPreset: z.union([preset, unconfirmed]),
 })
 const records = z.strictObject({ global: recordedFile, project: recordedFile })
 export type RecordedSettings = z.infer<typeof records>
@@ -101,15 +102,28 @@ export const singleRecord = z
   })
 export type SettingRecord = z.infer<typeof singleRecord>
 
-const previewId = z.enum(previewKeys)
+const changeFlag = z.strictObject({ id: z.enum(booleanPreviewKeys), value: z.boolean().nullable() })
+const changePreset = z.strictObject({ id: z.literal("symbolPreset"), value: preset.nullable() })
+export type SettingChange = z.infer<typeof changeFlag> | z.infer<typeof changePreset>
+const previewTarget = { candidateId: z.uuid(), projectId: z.uuid(), workspaceId: z.uuid() }
 const comparedFlag = z.union([z.boolean(), z.literal("unset")])
-const comparison = z.strictObject({
-  id: previewId,
-  before: comparedFlag,
-  after: comparedFlag,
-  changed: z.boolean(),
-  project: recordedFlag,
-})
+const comparedPreset = z.union([preset, z.literal("unset")])
+const comparison = z.discriminatedUnion("id", [
+  z.strictObject({
+    id: changeFlag.shape.id,
+    before: comparedFlag,
+    after: comparedFlag,
+    changed: z.boolean(),
+    project: recordedFlag,
+  }),
+  z.strictObject({
+    id: changePreset.shape.id,
+    before: comparedPreset,
+    after: comparedPreset,
+    changed: z.boolean(),
+    project: recordedFile.shape.symbolPreset,
+  }),
+])
 export type SettingComparison = z.infer<typeof comparison>
 
 export const runtimeApi = {
@@ -125,13 +139,10 @@ export const runtimeApi = {
   ),
   previewSetting: operation(
     "runtime:previewSetting",
-    z.strictObject({
-      candidateId: z.uuid(),
-      projectId: z.uuid(),
-      workspaceId: z.uuid(),
-      id: previewId,
-      value: z.boolean().nullable(),
-    }),
+    z.discriminatedUnion("id", [
+      changeFlag.extend(previewTarget),
+      changePreset.extend(previewTarget),
+    ]),
     comparison,
   ),
   recordedSettings: operation(

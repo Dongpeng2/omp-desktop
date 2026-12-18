@@ -354,7 +354,7 @@ export class Runtime {
         return owner.settingRecord({ projectId, workspaceId }, version, id)
       })
     })
-    handle(runtimeApi.previewSetting, ({ candidateId, projectId, workspaceId, id, value }) =>
+    handle(runtimeApi.previewSetting, ({ candidateId, projectId, workspaceId, ...change }) =>
       withSettings(candidateId, () => {
         const current = table
         table = undefined
@@ -365,7 +365,7 @@ export class Runtime {
           current.workspaceId !== workspaceId
         )
           throw new DesktopError("stale")
-        const result = current.preview({ id, value })
+        const result = current.preview(change)
         table = current
         return result
       }),
