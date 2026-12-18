@@ -1,13 +1,15 @@
+import { FilePenLine } from "lucide-react"
 import { useState } from "react"
 import type { FileTarget } from "../shared/files"
 import { explanations, failure, value } from "./useSessions"
 
-type Snapshot = { names: string[]; hidden: number; at: Date }
+type Snapshot = { names: string[]; hidden: number; at: Date; inspectionId?: string }
 
 type Project = {
   target?: FileTarget
   project?: string
   worktree: boolean
+  openSkill?: (name: string, inspectionId: string) => void
 }
 
 export function ProjectSkills({
@@ -26,10 +28,12 @@ export function ProjectSkills({
 function SkillFolders(props: { ko: boolean } & (Project | { connected: boolean })) {
   const { ko } = props
   const profile = "connected" in props
+  const openLabel = ko ? "편집기에서 열기" : "Open in editor"
   const target = profile ? props.connected && "profile" : props.target
   const [result, setResult] = useState<Snapshot | "busy" | "cancelled" | { error: string }>()
   const [query, setQuery] = useState("")
   const snapshot = typeof result === "object" && "names" in result ? result : undefined
+  const inspectionId = snapshot?.inspectionId
   const error = typeof result === "object" && "error" in result ? result.error : undefined
   const search = query.trim().toLowerCase()
   const names = search ? snapshot?.names.filter((n) => n.includes(search)) : snapshot?.names
@@ -203,8 +207,20 @@ function SkillFolders(props: { ko: boolean } & (Project | { connected: boolean }
                   }
                 >
                   {names.map((n) => (
-                    <li key={n} className="py-2">
-                      <bdi>{n}</bdi>
+                    <li key={n} className="flex items-center justify-between gap-2 py-2">
+                      <bdi className="min-w-0">{n}</bdi>
+                      {!profile && inspectionId && (
+                        <button
+                          className="icon-button shrink-0"
+                          type="button"
+                          title={openLabel}
+                          aria-label={`${openLabel}: ${n}`}
+                          disabled={!props.openSkill}
+                          onClick={() => props.openSkill?.(n, inspectionId)}
+                        >
+                          <FilePenLine aria-hidden="true" />
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>

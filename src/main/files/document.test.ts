@@ -113,8 +113,61 @@ function editor() {
     const { handle, revision } = await request(filesApi.read, { ...target, path: relativePath })
     return { ...target, handle, revision }
   }
-  return { files, file, request, open }
+  return { files, file, request, open, target, cwd, db, win }
 }
+
+test("R12-AC1 최근 확인한 위치의 실제 문서 한 개만 한 번 연다", async () => {
+  const { files, request, target, cwd, db, win, open } = editor()
+  const folder = join(cwd, ".agents", "skills", "guide")
+  const path = ".agents/skills/guide/SKILL.md"
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(cwd, path), "첫 번째")
+  const inspect = async () => {
+    const { inspectionId } = await request(filesApi.skills, target)
+    return { ...target, path, inspectionId }
+  }
+  const read = async (input: Awaited<ReturnType<typeof inspect>>) => request(filesApi.read, input)
+  const first = await inspect()
+  await expect(read({ ...first, path: relativePath })).rejects.toThrow("stale")
+  await expect(read(first)).rejects.toThrow("stale")
+  const previous = await inspect()
+  const other = await inspect()
+  await expect(read(previous)).rejects.toThrow("stale")
+  await expect(read({ ...other, workspaceId: randomUUID() })).rejects.toThrow("stale")
+  const changed = await inspect()
+  renameSync(join(cwd, path), join(folder, "before.md"))
+  writeFileSync(join(cwd, path), "두 번째")
+  await expect(read(changed)).rejects.toThrow("stale")
+  const failed = await inspect()
+  writeFileSync(join(cwd, path), Buffer.alloc(256 * 1024 + 1))
+  await expect(request(filesApi.skills, target)).rejects.toThrow("unsupported")
+  await expect(read(failed)).rejects.toThrow("stale")
+  writeFileSync(join(cwd, path), "세 번째")
+  for (const event of ["did-start-navigation", "render-process-gone"]) {
+    const query = await inspect()
+    win.webContents.emit(event)
+    await expect(read(query)).rejects.toThrow("stale")
+  }
+  const old = await inspect()
+  files.reset()
+  await expect(read(old)).rejects.toThrow("stale")
+  const active = await open()
+  const occupied = await inspect()
+  await expect(read(occupied)).rejects.toThrow("busy")
+  await request(filesApi.close, active)
+  await expect(read(occupied)).rejects.toThrow("stale")
+  const current = await inspect()
+  const doc = await read(current)
+  expect(doc.edited).toBe("세 번째")
+  await request(filesApi.close, { ...target, handle: doc.handle, revision: doc.revision })
+  await expect(read(current)).rejects.toThrow("stale")
+  const revoked = await inspect()
+  db.exec("UPDATE projects SET trustedIdentity=NULL")
+  await expect(read(revoked)).rejects.toThrow("denied")
+  expect(readFileSync(join(cwd, path), "utf8")).toBe("세 번째")
+  expect(db.prepare("SELECT * FROM openEditor").all()).toEqual([])
+  expect(files.editing).toBe(false)
+})
 
 test("R08-AC2 열린 문서의 해당 편집 버전에서만 원래 개행으로 선택하고 외부 변경을 거절한다", async () => {
   const { files, file, request, open } = editor()

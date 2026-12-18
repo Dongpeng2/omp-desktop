@@ -98,7 +98,7 @@ const skillFolders = z
   .refine(({ names, hidden }) => names.length + hidden <= 128)
 
 export const filesApi = {
-  skills: operation("files:skills", target, skillFolders),
+  skills: operation("files:skills", target, skillFolders.safeExtend({ inspectionId: id })),
   profileSkills: operation("files:profileSkills", z.strictObject({}), skillFolders),
   selection: operation("files:selection", codeRequest, codeResult),
   retained: operation(
@@ -115,7 +115,7 @@ export const filesApi = {
   search: operation("files:search", request.extend({ query: z.string().min(1).max(256) }), page),
   cancel: operation("files:cancel", scan, z.boolean()),
   pending: operation("files:pending", target, z.array(path)),
-  read: operation("files:read", target.extend({ path }), document),
+  read: operation("files:read", target.extend({ path, inspectionId: id.optional() }), document),
   draft: operation("files:draft", key.extend({ text }), revision),
   save: operation("files:save", key, document),
   editor: operation("files:editor", key, z.literal(true)),
