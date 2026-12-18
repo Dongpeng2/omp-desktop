@@ -1082,6 +1082,28 @@ test("R11-AC5 마지막 연결 검사 중 선택이 해제되면 읽은 결과�
   expect(await invoke(channel, key)).toMatchObject({ ok: false, error: { code: "stale" } })
 })
 
+test("R11-AC7 표의 위치와 신뢰가 유지되는 동안만 전역 변경을 비교한다", async () => {
+  const { key, sessions, project, projects, cwd, request, start } = await connected()
+  const config = join(dirname(cwd), ".omp", "agent", "config.yml")
+  writeFileSync(config, "colorBlindMode: false\nsymbolPreset: nerd\n")
+  const { preview } = sessions.recordedSettings(key)
+  const change = { id: "colorBlindMode", value: null } as const
+  expect(preview(change)).toStrictEqual({
+    id: change.id,
+    before: false,
+    after: "unset",
+    changed: true,
+    project: "unset",
+  })
+  writeFileSync(config, "colorBlindMode: false\nsymbolPreset: ascii\n")
+  expect(() => preview(change)).toThrow("conflict")
+  const latest = sessions.recordedSettings(key)
+  projects.revoke(key.projectId, project.revision)
+  expect(() => latest.preview(change)).toThrow("denied")
+  expect(request).not.toHaveBeenCalled()
+  expect(start).not.toHaveBeenCalled()
+})
+
 test("R11-AC7 열려 있는 세션과 선택한 작업 위치의 파일만 읽고 역할·인증·파일 원문은 보내지 않는다", async () => {
   const { key, sessions, request, start, db, file } = await connected()
   const original =
@@ -1099,10 +1121,10 @@ test("R11-AC7 열려 있는 세션과 선택한 작업 위치의 파일만 읽�
     global: unset,
     project: { ...unset, colorBlindMode: false, symbolPreset: "ascii" },
   }
-  expect(sessions.recordedSettings(target)).toStrictEqual(expected)
+  expect(sessions.recordedSettings(target).records).toStrictEqual(expected)
   expect(() => sessions.recordedSettings({ ...target, workspaceId: randomUUID() })).toThrow("stale")
   db.exec("UPDATE appState SET selectedSessionId=NULL")
-  expect(sessions.recordedSettings(target)).toStrictEqual(expected)
+  expect(sessions.recordedSettings(target).records).toStrictEqual(expected)
   db.exec("UPDATE appState SET selectedProjectId=NULL")
   expect(() => sessions.recordedSettings(target)).toThrow("stale")
   expect(readFileSync(file, "utf8")).toBe(original)

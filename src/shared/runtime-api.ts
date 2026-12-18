@@ -58,6 +58,12 @@ export type SettingVersion = z.infer<typeof settingVersion>
 
 const unconfirmed = z.enum(["absent", "unset", "unknown"])
 const recordedFlag = z.union([z.boolean(), unconfirmed])
+export const previewKeys = [
+  "colorBlindMode",
+  "tui.scrollbar",
+  "model.loopGuard.checkAssistantContent",
+] as const
+export type BooleanChange = { id: (typeof previewKeys)[number]; value: boolean | null }
 const recordedFile = z.strictObject({
   colorBlindMode: recordedFlag,
   "tui.scrollbar": recordedFlag,
@@ -95,6 +101,17 @@ export const singleRecord = z
   })
 export type SettingRecord = z.infer<typeof singleRecord>
 
+const previewId = z.enum(previewKeys)
+const comparedFlag = z.union([z.boolean(), z.literal("unset")])
+const comparison = z.strictObject({
+  id: previewId,
+  before: comparedFlag,
+  after: comparedFlag,
+  changed: z.boolean(),
+  project: recordedFlag,
+})
+export type SettingComparison = z.infer<typeof comparison>
+
 export const runtimeApi = {
   settingRecord: operation(
     "runtime:settingRecord",
@@ -105,6 +122,17 @@ export const runtimeApi = {
       id: settingId,
     }),
     singleRecord,
+  ),
+  previewSetting: operation(
+    "runtime:previewSetting",
+    z.strictObject({
+      candidateId: z.uuid(),
+      projectId: z.uuid(),
+      workspaceId: z.uuid(),
+      id: previewId,
+      value: z.boolean().nullable(),
+    }),
+    comparison,
   ),
   recordedSettings: operation(
     "runtime:recordedSettings",
