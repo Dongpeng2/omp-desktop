@@ -19,6 +19,7 @@ import { DatabaseSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
 import { deflateSync, inflateSync } from "node:zlib"
 import { beforeAll, expect, onTestFailed, test } from "vitest"
+import { failurePhases } from "../../../tests/fixtures/failure-phases"
 import { openDatabase, validate } from "../database"
 import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
@@ -31,7 +32,7 @@ import { gitCommand, run } from "./command"
 import { decodeRawIndex } from "./flags"
 import { confirmIndexIntent, indexIntent } from "./index-intent"
 import { source as gitSource, Review } from "./review"
-import { prepareStaging, reopenStaging, stagingRecord } from "./staging-owner"
+import { acknowledgeStaging, prepareStaging, reopenStaging, stagingRecord } from "./staging-owner"
 import { stagingReceipt } from "./staging-receipt"
 import { startWriter, waitForWriters } from "./writer.fixture"
 
@@ -315,37 +316,43 @@ async function workspacePlan(
   const userData = mkdtempSync(join(base, "workspace-"))
   const objects = new Objects(userData, objectHelper)
   const project = { revision: 1 }
-  const source = gitSource(
-    {
-      root: workspace,
-      repository: inspectRoot(main),
-      objects,
-      assertAccess: () => expect(inspectRoot(root)).toEqual(workspace),
-    },
-    () => project.revision,
-  )
-  const review = new Review()
+  const locate = () =>
+    gitSource(
+      {
+        root: workspace,
+        repository: inspectRoot(main),
+        objects,
+        assertAccess: () => expect(inspectRoot(root)).toEqual(workspace),
+      },
+      () => project.revision,
+    )
   const link = {
     projectId: randomUUID(),
     workspaceId: randomUUID(),
     ...(!unstage && { sessionId: randomUUID(), generation: randomUUID() }),
   }
-  const { files, revision } = await review.list(source, link)
-  const selected = files.find((item) => item.path === name)
-  if (!selected) throw new Error("비교 항목 없음")
-  const side = change === "added" || unstage ? ("staged" as const) : ("unstaged" as const)
-  const request = { link, revision, side, id: selected.id }
-  const { comparisonId, blocks } = await review.diff(source, request)
-  const plan = await review.plan(source, {
-    ...request,
-    comparisonId,
-    selection:
-      change === "modify" || change === "linked" ? blocks.slice(0, 1).map(({ id }) => id) : "all",
-    action: side === "staged" ? "unstage" : "stage",
-  })
+  const source = locate()
+  async function replan(current = locate()) {
+    const review = new Review()
+    const { files, revision } = await review.list(current, link)
+    const selected = files.find((item) => item.path === name)
+    if (!selected) throw new Error("비교 항목 없음")
+    const side = change === "added" || unstage ? ("staged" as const) : ("unstaged" as const)
+    const request = { link, revision, side, id: selected.id }
+    const { comparisonId, blocks } = await review.diff(current, request)
+    return review.plan(current, {
+      ...request,
+      comparisonId,
+      selection:
+        change === "modify" || change === "linked" ? blocks.slice(0, 1).map(({ id }) => id) : "all",
+      action: side === "staged" ? "unstage" : "stage",
+    })
+  }
   const environment = { objects, indexProbe, git: directGit }
   return {
-    plan,
+    plan: await replan(source),
+    replan,
+    locate,
     userData,
     root,
     admin,
@@ -627,6 +634,188 @@ test.each(["linked", "old"] as const)(
   },
 )
 
+testMutation("AT09 격리 원장: 미결 준비는 새 비교도 막는다", 45_000, async () => {
+  const { plan, replan, locate, environment, root, userData } = await workspacePlan("unstage")
+  const { id } = await prepareStaging(plan, environment)
+  const next = await replan()
+  expect(next.scopeSha256).not.toBe(plan.scopeSha256)
+  const before = evidence(root, userData)
+  await expect(prepareStaging(next, environment)).rejects.toThrow("busy")
+  expect(await reopenStaging(environment, id, locate)).toEqual({ status: "not-applied" })
+  await expect(acknowledgeStaging(environment, id, locate, "not-applied")).rejects.toThrow(
+    "conflict",
+  )
+  expect(evidence(root, userData)).toStrictEqual(before)
+})
+
+testMutation("AT09 격리 원장: 동시 준비 중 원문 수신 전 중단도 보류한다", 45_000, async () => {
+  const { plan, replan, locate, environment, root, userData } = await workspacePlan("unstage")
+  const competing = await replan()
+  const racing = {
+    ...plan,
+    async refresh() {
+      const current = await plan.refresh()
+      // 첫 준비의 재확인과 기록 사이에 두 번째 준비가 먼저 기록되고 O1 기동은 거절된다.
+      await expect(
+        prepareStaging(competing, {
+          ...environment,
+          indexProbe: { ...indexProbe, sha256: "0".repeat(64) },
+        }),
+      ).rejects.toThrow("denied")
+      return current
+    },
+  }
+  await expect(prepareStaging(racing, environment)).rejects.toThrow("busy")
+  using db = new DatabaseSync(join(userData, "git-staging.sqlite"), { readOnly: true })
+  const rows = db.prepare("SELECT id,scope,status,binding FROM staging").all()
+  expect(rows).toEqual([
+    { id: expect.any(String), scope: competing.scopeSha256, status: "prepared", binding: null },
+  ])
+  const id = String(rows[0]?.id)
+  const before = evidence(root, userData)
+  expect(await reopenStaging(environment, id, locate)).toEqual({ status: "unverified" })
+  await expect(acknowledgeStaging(environment, id, locate, "not-applied")).rejects.toThrow(
+    "conflict",
+  )
+  await expect(prepareStaging(plan, environment)).rejects.toThrow("busy")
+  expect(evidence(root, userData)).toStrictEqual(before)
+})
+
+testMutation("AT09 격리 원장: 완료 뒤 Git 변경은 새 준비를 막지 않는다", 45_000, async () => {
+  const { plan, replan, locate, environment, index, root } = await workspacePlan("unstage")
+  const original = snapshot(index)
+  const { id, publish } = await prepareStaging(plan, environment)
+  await publish()
+  expect(snapshot(index).bytes).toEqual(plan.candidate)
+  const previous = decodeRawIndex(original.bytes, "sha1").entries[1]?.oid
+  await run(git(root), ["update-index", "--cacheinfo", `100644,${previous},dir/file.txt`])
+  expect(await reopenStaging(environment, id, locate)).toEqual({ status: "unverified" })
+  const fresh = await prepareStaging(await replan(), environment)
+  expect(fresh.id).not.toBe(id)
+  await fresh.publish()
+  expect(await reopenStaging(environment, fresh.id, locate)).toEqual({ status: "applied" })
+})
+
+for (const fault of [
+  "created",
+  "ready",
+  "receiving",
+  "renamed",
+  "post-rename-error",
+  "revision",
+  "ledger",
+] as const) {
+  testMutation(`AT09 격리 원장: ${fault} 중단 뒤 게시 근거를 유지한다`, 45_000, async (signal) => {
+    const time = failurePhases("prepare", signal)
+    onTestFailed(time.report)
+    const { plan, environment, locate, replan, index, path, root, userData, project } =
+      await workspacePlan("unstage")
+    const original = snapshot(index)
+    const disk = snapshot(path)
+    const lock = `${index}.lock`
+    const db = join(userData, "git-staging.sqlite")
+    const probe =
+      fault === "ready" || fault === "revision" || fault === "ledger"
+        ? indexProbe
+        : { ...indexProbe, fault }
+    time.next("checkpoint")
+    let bound: Buffer | undefined
+    const operation = await prepareStaging(
+      {
+        ...plan,
+        check() {
+          if (fault === "ready" && lstatSync(lock, { throwIfNoEntry: false })) project.revision++
+          if (fault === "revision" || fault === "ledger") {
+            const stat = lstatSync(index, { bigint: true })
+            if (`${stat.dev}:${stat.ino}` !== original.identity) {
+              if (fault === "revision") project.revision++
+              else {
+                bound = readFileSync(db)
+                writer.exec("BEGIN IMMEDIATE")
+              }
+            }
+          }
+          plan.check()
+        },
+      },
+      { ...environment, indexProbe: probe },
+    )
+    using writer = new DatabaseSync(db)
+    const { id } = operation
+    time.next("publish")
+    const publishing = expect(operation.publish()).rejects.toMatchObject({ code: "uncertain" })
+    await expect(acknowledgeStaging(environment, id, locate, "not-applied")).rejects.toThrow("busy")
+    await publishing
+    time.next("lookup")
+    if (fault === "ledger") {
+      writer.exec("ROLLBACK")
+      expect(readFileSync(db)).toEqual(bound)
+    }
+    const row = writer.prepare("SELECT status FROM staging WHERE id=?").get(operation.id)
+    expect(row?.status).toBe(fault === "ledger" ? "bound" : "unverified")
+    const applied = !["created", "ready", "receiving"].includes(fault)
+    if (applied) expect(snapshot(index).bytes).toEqual(plan.candidate)
+    else expect(snapshot(index)).toStrictEqual(original)
+    expect(snapshot(path)).toStrictEqual(disk)
+    const resume = () => reopenStaging(environment, id, locate)
+    const acknowledge = (expected: "applied" | "not-applied") =>
+      acknowledgeStaging(environment, id, locate, expected)
+    if (!applied && lstatSync(lock, { throwIfNoEntry: false })) {
+      const held = evidence(root, userData)
+      expect(await resume()).toEqual({ status: "unverified" })
+      await expect(acknowledge("not-applied")).rejects.toThrow("conflict")
+      expect(evidence(root, userData)).toStrictEqual(held)
+      // 이 시험이 만든 중단 잠금만 별도 보관한다. 재개봉은 잠금을 정리하지 않는다.
+      renameSync(lock, join(userData, "interrupted.lock"))
+    }
+    const before = evidence(root, userData)
+    const expected = applied ? "applied" : "not-applied"
+    expect(await resume()).toEqual({ status: expected })
+    expect(evidence(root, userData)).toStrictEqual(before)
+    if (fault === "receiving" || fault === "ledger") {
+      time.next("acknowledge")
+      const next = applied ? undefined : await replan()
+      if (next) await expect(prepareStaging(next, environment)).rejects.toThrow("busy")
+      const prior = evidence(root, userData)
+      await expect(acknowledge(applied ? "not-applied" : "applied")).rejects.toThrow("conflict")
+      expect(evidence(root, userData)).toStrictEqual(prior)
+      await acknowledge(expected)
+      const after = evidence(root, userData)
+      expect(await resume()).toEqual({ status: expected })
+      await expect(operation.publish()).rejects.toThrow("stale")
+      await expect(acknowledge(expected)).rejects.toThrow("conflict")
+      expect(evidence(root, userData)).toStrictEqual(after)
+      if (next) expect((await prepareStaging(next, environment)).id).not.toBe(id)
+    }
+    time.finish()
+  })
+}
+
+testMutation("AT09 격리 원장: 남은 저널과 구버전을 그대로 보존한다", 45_000, async () => {
+  const { plan, environment, locate, replan, root, userData } = await workspacePlan("unstage")
+  const { id } = await prepareStaging(plan, environment)
+  const next = await replan()
+  const db = join(userData, "git-staging.sqlite")
+  for (const suffix of ["-journal", "-wal", "-shm"]) {
+    writeFileSync(db + suffix, "interrupted", { flag: "wx" })
+    const before = evidence(root, userData)
+    await expect(prepareStaging(next, environment)).rejects.toMatchObject({ code: "journal" })
+    expect(await reopenStaging(environment, id, locate)).toEqual({
+      status: "unverified",
+      reason: "journal",
+    })
+    expect(evidence(root, userData)).toStrictEqual(before)
+    renameSync(db + suffix, join(userData, `retained${suffix}`))
+  }
+  const old = new DatabaseSync(db)
+  old.exec("PRAGMA user_version=1")
+  old.close()
+  const before = evidence(root, userData)
+  await expect(prepareStaging(next, environment)).rejects.toThrow("unsupported")
+  expect(await reopenStaging(environment, id, locate)).toEqual({ status: "unverified" })
+  expect(evidence(root, userData)).toStrictEqual(before)
+})
+
 test("H 기존 원문으로 전체 Unstage하고 변경된 DB 버전·스키마·승인은 거절한다", {
   timeout: 45_000,
 }, async () => {
@@ -643,8 +832,8 @@ test("H 기존 원문으로 전체 Unstage하고 변경된 DB 버전·스키마�
   expect(await resume()).toEqual({ status: "applied" })
   const db = join(userData, "git-staging.sqlite")
   for (const sql of [
-    "PRAGMA user_version=2",
-    "PRAGMA user_version=1; CREATE TABLE extra(n)",
+    "PRAGMA user_version=1",
+    "PRAGMA user_version=2; CREATE TABLE extra(n)",
     "DROP TABLE extra; UPDATE staging SET binding='changed'",
   ]) {
     const writer = new DatabaseSync(db)
