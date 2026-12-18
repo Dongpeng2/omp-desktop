@@ -63,7 +63,7 @@ async function open(onComment?: (selection: CodeSelection) => void, hit = entry)
 
 test.each([
   [5, 1],
-  [1, 10],
+  [1, 9], // 문서 전체에서는 다음 줄의 한글과 일치하지만 첫 줄의 열이 아니다.
   [2, 1],
 ])(
   "R08-AC1 %i행 %i열이 더 이상 일치하지 않으면 다른 위치를 선택하지 않고 재검색을 안내한다",
