@@ -1,8 +1,68 @@
-import type { ElectronApplication } from "playwright"
+import type { ChildProcess } from "node:child_process"
+import type { ElectronApplication, Page } from "playwright"
 import { answer, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
-import { expectedRuntime } from "./environment"
+import { expectedRuntime, expectedVersion } from "./environment"
+
+// 진단 보고서와 독립적으로 이 임시 작업 폴더의 세션 RPC만 관찰한다.
+async function observeSession(app: ElectronApplication, workspace: string) {
+  const active = await app.evaluateHandle((_, cwd) => {
+    const pids = new Set<number>()
+    process
+      .getBuiltinModule("node:diagnostics_channel")
+      .subscribe("tracing:child_process.spawn:start", (value) => {
+        const { process: child, options } = value as {
+          process: ChildProcess
+          options: { cwd?: string }
+        }
+        if (options.cwd !== cwd || !child.spawnargs.includes("--session-id")) return
+        child.once("spawn", () => {
+          const pid = child.pid
+          if (!pid) return
+          pids.add(pid)
+          child.once("exit", () => pids.delete(pid))
+        })
+      })
+    return pids
+  }, workspace)
+  return async (page: Page, count: 0 | 1, path: string) => {
+    const pids = await active.evaluate((ids) => [...ids])
+    expect(pids).toHaveLength(count)
+    await expectDiagnostics(page, pids, path)
+  }
+}
+
+async function expectDiagnostics(page: Page, pids: number[], path: string) {
+  await button(page, "설정").click()
+  await button(page, "진단 센터").click()
+  const dialog = page.getByRole("dialog")
+  const preview = dialog.getByRole("textbox", { name: "보고서 미리보기" })
+  await expect(dialog.getByRole("button", { name: "보고서 저장" })).toBeEnabled()
+  if (!pids.length) {
+    // 재시작 직후 설치본 검증이 끝나도 세션을 다시 열기 전에는 실행 목록이 비어야 한다.
+    await expect(page.getByRole("contentinfo", { includeHidden: true })).toContainText(
+      expectedRuntime,
+    )
+    const refresh = dialog.getByRole("button", { name: "새로 고침" })
+    await refresh.click()
+    await expect(refresh).toBeEnabled()
+    await expect(dialog.getByRole("alert")).toHaveCount(0)
+  }
+  const report = await preview.inputValue()
+  expect(/^OMP Desktop \d+\.\d+/.test(report)).toBe(true)
+  expect(report.includes(`OMP ${expectedVersion} · RPC-UI v2 · 연결 검증됨`)).toBe(true)
+  expect(report.includes("실행 중인 프로세스 없음")).toBe(!pids.length)
+  expect(Array.from(report.matchAll(/^PID (\d+) /gm), (row) => Number(row[1]))).toEqual(pids)
+  if (pids.length) {
+    const metrics = /^PID \d+ · CPU (확인 불가|\d+\.\d+%) · RAM (확인 불가|\d+\.\d+ MiB)$/m
+    expect(metrics.test(report)).toBe(true)
+  }
+  const privateText = /[a-z]:[\\/]|\\\\|127\.0\.0\.1|vllm|질문|델타|원문|초안|복구 후 답변/i
+  expect(privateText.test(report)).toBe(false)
+  await dialog.screenshot({ path })
+  await page.keyboard.press("Escape")
+}
 
 async function quit(app: ElectronApplication) {
   await app.evaluate(({ app }) => app.quit())
@@ -14,7 +74,8 @@ for (const scenario of ["before", "normal", "after"] as const) {
     "R04-AC6·7 / " +
       {
         before: "R14-AC5 첫 델타 전 강제 종료 후 원문을 대조하기 전에는 재전송하지 않는다",
-        normal: "R14-AC5 종료 취소는 작업을 계속하고, 승인하면 대기 두 종류와 별도 초안을 복원한다",
+        normal:
+          "R14-AC5 종료 취소는 작업을 계속하고, 승인하면 대기 두 종류와 별도 초안을 복원한다 / R15-AC4·5 AT15 진단에 현재 RPC만 표시한다",
         after:
           "R14-AC3·4·5 AT14 첫 델타 후 강제 종료 시 후속 요청과 초안을 분리하고 재전송하지 않는다",
       }[scenario],
@@ -22,6 +83,7 @@ for (const scenario of ["before", "normal", "after"] as const) {
       test.setTimeout(107000)
       const app = await launch("ko", ompEnv)
       const page = await connect(app, workspace)
+      const running = scenario === "normal" && (await observeSession(app, workspace))
       await button(page, "Local 세션 시작").click()
       const input = page.getByRole("textbox", { name: "메시지", exact: true })
       await input.fill("전달 중인 질문")
@@ -74,6 +136,7 @@ for (const scenario of ["before", "normal", "after"] as const) {
           .toBe(true)
         chat.chunk(0, "취소 후 델타")
         await expect(log).toContainText("취소 후 델타")
+        if (running) await running(page, 1, info.outputPath("diagnosis-running.png"))
         for (const action of ["추가 지시", "후속 요청"]) {
           await input.fill(`${action} 원문`)
           await button(page, action).click()
@@ -90,6 +153,8 @@ for (const scenario of ["before", "normal", "after"] as const) {
       await expect.poll(() => chat.closed(0)).toBe(true)
       const reopened = await launch("ko", ompEnv)
       const next = await reopened.firstWindow()
+      const resumed = scenario === "normal" && (await observeSession(reopened, workspace))
+      if (resumed) await resumed(next, 0, info.outputPath("diagnosis-idle.png"))
       await button(next, "새 세션").click()
       await expect(next.getByRole("contentinfo")).toContainText(expectedRuntime)
       await expect(next.getByRole("alert").filter({ hasText: "점유" })).toHaveCount(0)
@@ -158,6 +223,7 @@ for (const scenario of ["before", "normal", "after"] as const) {
       chat.finish(1, "복구 후 답변")
       await expect(current.getByRole("region", { name: "대화 이력" })).toContainText("복구 후 답변")
       await expect(current.getByRole("status").filter({ hasText: "완료" })).toBeVisible()
+      if (resumed) await resumed(next, 1, info.outputPath("diagnosis-reopened.png"))
       expect(chat.calls).toHaveLength(2)
       const shutdown = reopened.waitForEvent("close")
       await reopened.evaluate(({ app }) => app.quit())
