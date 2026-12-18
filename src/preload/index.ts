@@ -144,6 +144,7 @@ const desktop = {
   changes: {
     list: method(changesApi.list),
     branches: method(changesApi.branches),
+    staged: method(changesApi.staged),
     diff: method(changesApi.diff),
     preview: method(changesApi.preview),
   },

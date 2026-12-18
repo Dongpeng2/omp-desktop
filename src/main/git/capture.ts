@@ -14,6 +14,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
+import { localAuthor } from "../../shared/changes"
 import { DesktopError } from "../ipc"
 import type { Root } from "../paths"
 import {
@@ -38,6 +39,7 @@ import { commitTree, headRef, tip } from "./head"
 import { parseChanges } from "./selection"
 
 type Source = {
+  readAuthor?: boolean
   workspace: Root
   repository: Root
   folder: string
@@ -102,13 +104,17 @@ function records(output: Buffer) {
   return lines
 }
 
-function configFormat(output: Buffer): Format {
+function localConfig(output: Buffer, readAuthor = false) {
   let format: Format = "sha1"
+  let name: string | undefined
+  let email: string | undefined
   const seen = new Set<string>()
   for (const pair of records(output)) {
     const key = pair.slice(0, pair.indexOf("\n"))
     supported(!seen.has(key))
     seen.add(key)
+    if (readAuthor && key === "user.name") name = pair.slice(key.length + 1)
+    if (readAuthor && key === "user.email") email = pair.slice(key.length + 1)
     if (pair === "extensions.objectformat\nsha256") format = "sha256"
     else if (
       /^(?:remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge)|user\.(?:name|email))\n.+$/.test(
@@ -124,7 +130,8 @@ function configFormat(output: Buffer): Format {
       )
   }
   supported(seen.has("core.repositoryformatversion"))
-  return format
+  const author = name && email ? localAuthor.safeParse({ name, email }).data : undefined
+  return { format, author: author ?? null }
 }
 
 // ls-tree -t도 포함해 모든 하위 트리의 원래 객체 바이트와 OID를 대조한다.
@@ -296,7 +303,7 @@ function blobSizes(ids: Set<string>, output: Buffer, target?: Target, length?: n
 }
 
 async function snapshot(
-  { workspace, repository, check }: Source,
+  { workspace, repository, check, readAuthor }: Source,
   home: string,
   identity: string,
   desired?: Version,
@@ -385,7 +392,7 @@ async function snapshot(
       "--list",
     ]),
   )
-  const format = configFormat(config)
+  const { format, author } = localConfig(config, readAuthor)
   const oid = "oid" in target ? target.oid : tip(target.ref, loose, packed, format)
   supported(!oid || oid.length === (format === "sha1" ? 40 : 64))
   unchanged(bytes || (!oid && before.noRefs && !packed))
@@ -630,6 +637,7 @@ async function snapshot(
     return {
       ref,
       oid,
+      author,
       entries,
       proof: proof.digest("hex"),
       originals,

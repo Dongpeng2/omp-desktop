@@ -61,6 +61,7 @@ async function openReview(side: GitSide, before: Version, after: Version, patch 
     format: "sha1" as const,
     ref: undefined,
     oid: undefined,
+    author: null,
     proof: "proof",
     rootIdentity: root.identity,
     location: {

@@ -106,6 +106,48 @@ async function listed(format = "sha1") {
   return { file, base, before, changes, link, options, selected, find }
 }
 
+test("R09-AC3 스테이징 검토는 온전한 로컬 작성자와 인덱스 변경만 확인한다", async () => {
+  const { cwd, base, git, options } = setup()
+  const source = { ...options, revision: 1 }
+  const link = { projectId: randomUUID(), workspaceId: randomUUID() }
+  const review = new Review()
+  git(cwd, "config", "--local", "user.email", "fixture@example.invalid")
+  const empty = await review.list(source, link)
+  await expect(review.staged(source, { link, revision: empty.revision })).resolves.toEqual({
+    branch: "main",
+    files: [],
+    author: null,
+  })
+  git(cwd, "config", "--local", "user.name", "작성자")
+  writeFileSync(join(cwd, "notes"), "staged")
+  git(cwd, "add", "notes")
+  writeFileSync(join(cwd, "notes"), "unstaged")
+  writeFileSync(join(cwd, "other"), "untracked")
+  const before = hashes(base)
+  const listing = await review.list(source, link)
+  expect(JSON.stringify(listing)).not.toContain("fixture@example.invalid")
+  const request = { link, revision: listing.revision }
+  await expect(review.staged(source, request)).resolves.toEqual({
+    branch: "main",
+    files: [{ path: "notes", staged: "added" }],
+    author: { name: "작성자", email: "fixture@example.invalid" },
+  })
+  expect(hashes(base)).toEqual(before)
+  await expect(review.staged({ ...source, revision: 2 }, request)).rejects.toThrow("stale")
+  git(cwd, "config", "--local", "user.name", "name\u202ereversed")
+  await expect(review.staged(source, request)).rejects.toThrow("stale")
+  const unsafe = await review.list(source, link)
+  await expect(review.staged(source, { link, revision: unsafe.revision })).resolves.toMatchObject({
+    author: null,
+  })
+  writeFileSync(join(cwd, "binary"), Buffer.from([0]))
+  git(cwd, "add", "binary")
+  const blocked = await review.list(source, link)
+  await expect(review.staged(source, { link, revision: blocked.revision })).rejects.toThrow(
+    "unsupported",
+  )
+})
+
 test("R09-AC4 로컬 브랜치는 압축 참조·일반 참조와 등록된 모든 위치의 커밋 전 이름을 구분한다", async () => {
   const { cwd, git, base, options } = setup()
   git(cwd, "commit", "--allow-empty", "-qm", "initial")

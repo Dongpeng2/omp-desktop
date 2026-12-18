@@ -8,11 +8,13 @@ import type {
   GitListing,
   GitPreview,
   GitSide,
+  StagedReview,
 } from "../shared/changes"
 import type { CodeSelection } from "../shared/files"
 import type { ErrorCode } from "../shared/ipc"
 import { CheckpointPanel } from "./CheckpointPanel"
 import { codeRange } from "./code-range"
+import { Close, Modal } from "./Palette"
 import "./changes.css"
 
 type Props = {
@@ -283,6 +285,104 @@ function LocalBranches({ ko, link, revision }: { ko: boolean; link: GitLink; rev
   )
 }
 
+function StagedChanges({
+  ko,
+  link,
+  revision,
+  status,
+}: Pick<Props, "ko" | "link"> & {
+  revision: string
+  status: Record<StagedReview["files"][number]["staged"], string>
+}) {
+  const [review, setReview] = useState<{ data?: StagedReview; error?: ErrorCode }>()
+  const label = ko ? "스테이징 검토" : "Review staged changes"
+  async function open() {
+    const pending = {}
+    setReview(pending)
+    const reply = await window.desktop.changes.staged({ link, revision }).catch(() => null)
+    setReview((current) =>
+      current !== pending
+        ? current
+        : reply?.ok
+          ? { data: reply.data }
+          : { error: reply?.error.code ?? "disconnected" },
+    )
+  }
+  const close = () => setReview(undefined)
+  const data = review?.data
+  return (
+    <>
+      <button type="button" aria-haspopup="dialog" onClick={open}>
+        {label}
+      </button>
+      {review && (
+        <Modal title={label} className="staged-review" onClose={close}>
+          <div className="actions">
+            <strong>{label}</strong>
+            <Close ko={ko} onClose={close} />
+          </div>
+          {review.error === "unsupported" ? (
+            <p role="alert">
+              {ko
+                ? "비교할 수 없는 파일이나 충돌이 있어 스테이징 전체를 확인할 수 없습니다."
+                : "Unsupported files or conflicts prevent a complete review."}
+            </p>
+          ) : review.error ? (
+            <Problem ko={ko} code={review.error} />
+          ) : !data ? (
+            <p role="status">{ko ? "스테이징 확인 중…" : "Checking staged changes…"}</p>
+          ) : (
+            <>
+              <p>
+                {ko ? "브랜치: " : "Branch: "}
+                <bdi>{data.branch ?? (ko ? "분리된 HEAD" : "Detached HEAD")}</bdi>
+              </p>
+              <p>
+                {ko ? "로컬 작성자 후보: " : "Local author candidate: "}
+                {data.author ? (
+                  <>
+                    <bdi>{data.author.name}</bdi> &lt;<bdi>{data.author.email}</bdi>&gt;
+                  </>
+                ) : ko ? (
+                  "작성자 확인 불가"
+                ) : (
+                  "Author unavailable"
+                )}
+              </p>
+              <p className="hint">
+                {ko
+                  ? "이 저장소에 설정된 값입니다. 실제 커밋 작성자나 GitHub 계정을 확인한 것은 아닙니다."
+                  : "Repository settings only. Neither the final commit author nor the GitHub account is verified."}
+              </p>
+              {!data.files.length ? (
+                <p role="status">{ko ? "스테이징한 파일이 없습니다." : "No staged files."}</p>
+              ) : (
+                <>
+                  <strong>
+                    {ko ? "스테이징" : "Staged"} ({data.files.length})
+                  </strong>
+                  <Pages ko={ko} count={Math.ceil(data.files.length / pageSize)} files>
+                    {(page) => (
+                      <ul>
+                        {data.files.slice(page * pageSize, (page + 1) * pageSize).map((file) => (
+                          <li className="changes-file actions" key={file.path}>
+                            <bdi>{file.path}</bdi>
+                            <span>{status[file.staged]}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Pages>
+                </>
+              )}
+            </>
+          )}
+        </Modal>
+      )}
+    </>
+  )
+}
+
 function Repository({
   ko,
   link,
@@ -390,6 +490,9 @@ function Repository({
           <GitBranch />
           <bdi>{listing.branch ?? (ko ? "브랜치 없음" : "No branch")}</bdi>
           <LocalBranches ko={ko} link={link} revision={listing.revision} />
+          {!open && (
+            <StagedChanges ko={ko} link={link} revision={listing.revision} status={status} />
+          )}
         </header>
         {!listing.files.length && (
           <p role="status">{ko ? "변경 사항이 없습니다." : "No changes."}</p>

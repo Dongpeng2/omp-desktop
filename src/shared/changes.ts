@@ -61,9 +61,29 @@ const branches = z.strictObject({
     .max(1000),
 })
 export type GitBranches = z.infer<typeof branches>
+const revision = z.strictObject({ link, revision: id })
+const identity = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]+$/u)
+export const localAuthor = z.strictObject({
+  name: identity.refine((value) => value.trim() === value),
+  email: identity.regex(/^[^\s@]+@[^\s@]+$/u),
+})
+const staged = z.strictObject({
+  branch: z.string().min(1).max(4096).nullable(),
+  files: z
+    .array(z.strictObject({ path: entry.shape.path, staged: entry.shape.staged.unwrap() }))
+    .max(10000),
+  author: localAuthor.nullable(),
+})
+export type StagedReview = z.infer<typeof staged>
+
 export const changesApi = {
   list: operation("changes:list", z.strictObject({ link }), listing),
-  branches: operation("changes:branches", z.strictObject({ link, revision: id }), branches),
+  branches: operation("changes:branches", revision, branches),
+  staged: operation("changes:staged", revision, staged),
   diff: operation("changes:diff", selection, diff),
   preview: operation("changes:preview", previewRequest, z.union([preview, limited])),
 }

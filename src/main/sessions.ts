@@ -1039,6 +1039,9 @@ export class Sessions {
     handle(changesApi.branches, (input) =>
       this.gitReview(input.link, (ctx) => this.changes.branches(this.gitSource(ctx), input)),
     )
+    handle(changesApi.staged, (input) =>
+      this.gitReview(input.link, (ctx) => this.changes.staged(this.gitSource(ctx), input)),
+    )
     handle(changesApi.diff, (input) =>
       this.gitReview(input.link, (ctx) => this.changes.diff(this.gitSource(ctx), input)),
     )

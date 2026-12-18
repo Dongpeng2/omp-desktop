@@ -461,7 +461,7 @@ export function Workspace({
           <ChangesPanel
             onComment={onComment}
             turnEnd={sessions.connected ? turnEnd : undefined}
-            key={view ? sessions.selectionEpoch : current.projectId}
+            key={view ? `${sessions.selectionEpoch}:${view.generation}` : current.workspaceId}
             ko={ko}
             link={
               view

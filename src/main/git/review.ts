@@ -8,6 +8,7 @@ import type {
   GitPreview,
   GitPreviewRequest,
   GitSelection,
+  StagedReview,
 } from "../../shared/changes"
 import { selectedCode, type TextRange } from "../files/selection"
 import { DesktopError } from "../ipc"
@@ -118,7 +119,7 @@ export class Review {
     }
   }
 
-  async branches(source: Source, { link, revision }: { link: GitLink; revision: string }) {
+  private async verified(source: Source, { link, revision }: { link: GitLink; revision: string }) {
     const current = this.current
     const generation = this.generation
     if (
@@ -138,10 +139,33 @@ export class Review {
         throw new DesktopError("stale")
       snapshot.originals()
     }
+    return { snapshot, check }
+  }
+
+  async branches(source: Source, request: { link: GitLink; revision: string }) {
+    const { snapshot, check } = await this.verified(source, request)
     check()
     const result = await localBranches(source.workspace.displayPath, snapshot)
     check()
     return result
+  }
+
+  async staged(
+    source: Source,
+    request: { link: GitLink; revision: string },
+  ): Promise<StagedReview> {
+    const { snapshot, check } = await this.verified({ ...source, readAuthor: true }, request)
+    check()
+    const files: StagedReview["files"] = []
+    for (const [path, { changes }] of snapshot.entries) {
+      if (changes.blocked) throw new DesktopError("unsupported")
+      if (changes.staged) files.push({ path, staged: changes.staged })
+    }
+    return {
+      branch: snapshot.ref?.slice("refs/heads/".length) ?? null,
+      files,
+      author: snapshot.author,
+    }
   }
 
   private target(source: Source, { link, id, revision, side }: GitSelection) {

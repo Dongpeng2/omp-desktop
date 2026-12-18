@@ -8,6 +8,95 @@ import { answer, prompt } from "./consent"
 import { expect, test } from "./desktop"
 
 for (const ko of [true, false])
+  test(`R09-AC3 ${ko ? "한국어 일반" : "영어 최소"} · 스테이징 검토와 작성자 만료`, async ({
+    launch,
+  }, info) => {
+    const work = await mkdtemp(join(await realpath(tmpdir()), "desk-staged-"))
+    const app = await launch(ko ? "ko" : "en", {}, ko ? 1 : 1.5)
+    try {
+      const { executable, args, options } = gitCommand(work)
+      const git = (...command: string[]) => execFileSync(executable, [...args, ...command], options)
+      git("init", "--template=", "-q", "-b", "main")
+      const email = `${"sample".repeat(10)}@example.invalid`
+      git("config", "--local", "user.name", "테스트 Fixture")
+      git("config", "--local", "user.email", email)
+      const note = join(work, "notes.txt")
+      await writeFile(note, "staged\n")
+      git("add", "notes.txt")
+      await writeFile(note, "working\n")
+      await writeFile(join(work, "untracked.txt"), "other\n")
+      const index = join(work, ".git", "index")
+      const before = await readFile(index)
+      const page = await app.firstWindow()
+      await app.evaluate(({ BrowserWindow, nativeTheme }, ko) => {
+        nativeTheme.themeSource = ko ? "light" : "dark"
+        BrowserWindow.getAllWindows()[0]?.setSize(ko ? 1536 : 640, ko ? 960 : 440)
+      }, ko)
+      await chooseFolder(app, work)
+      await button(page, ko ? "폴더 추가" : "Add folder").click()
+      await answer(await prompt(app), ko ? "폴더 신뢰" : "Trust folder")
+      await expect(
+        page.getByRole("combobox", { name: ko ? "프로젝트 권한" : "Project permissions" }),
+      ).toBeVisible()
+      const name = ko ? "변경 사항" : "Changes"
+      const tab = page.getByRole("tab", { name, exact: true })
+      if (!(await tab.isVisible())) await button(page, ko ? "오른쪽 패널" : "Right panel").click()
+      await tab.click()
+      const panel = page.getByRole("tabpanel", { name, exact: true })
+      await button(page, ko ? "Git 변경" : "Git changes").click()
+      await expect(panel).toContainText("notes.txt")
+      await expect(panel).not.toContainText(email)
+      await panel.screenshot({ path: info.outputPath("staged-panel.png") })
+      const nameOfReview = ko ? "스테이징 검토" : "Review staged changes"
+      const review = button(page, nameOfReview)
+      await review.press("Enter")
+      const dialog = page.getByRole("dialog", { name: nameOfReview })
+      await expect(dialog).toContainText(email)
+      await expect(dialog).toContainText("테스트 Fixture")
+      await expect(dialog).toContainText("main")
+      await expect(dialog.getByRole("listitem")).toHaveText([/notes\.txt/])
+      await expect(dialog).not.toContainText("untracked.txt")
+      expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await dialog.screenshot({ path: info.outputPath("staged-result.png") })
+      await page.keyboard.press("Escape")
+      await expect(review).toBeFocused()
+      await expect(page.getByText(email)).toHaveCount(0)
+      git("config", "--local", "--unset", "user.email")
+      await page.emulateMedia({ forcedColors: "active" })
+      await review.press("Enter")
+      await expect(dialog.getByRole("alert")).toContainText(ko ? "만료" : "out of date")
+      await expect(dialog).not.toContainText(email)
+      await dialog.screenshot({ path: info.outputPath("staged-stale.png") })
+      await dialog.getByRole("button", { name: ko ? "닫기" : "Close" }).click()
+      await panel.getByRole("button", { name: ko ? "새로 고침" : "Refresh" }).click()
+      await review.press("Enter")
+      await expect(dialog).toContainText(ko ? "작성자 확인 불가" : "Author unavailable")
+      await expect(dialog).not.toContainText("테스트 Fixture")
+      await dialog.screenshot({ path: info.outputPath("staged-recovered.png") })
+      await page.keyboard.press("Escape")
+      await writeFile(join(work, "unknown.bin"), Buffer.from([0]))
+      const refresh = panel.getByRole("button", { name: ko ? "새로 고침" : "Refresh" })
+      await refresh.click()
+      await review.press("Enter")
+      await expect(dialog.getByRole("alert")).toContainText(ko ? "전체" : "complete review")
+      await expect(dialog).not.toContainText("notes.txt")
+      await dialog.screenshot({ path: info.outputPath("staged-blocked.png") })
+      await page.keyboard.press("Escape")
+      expect(await readFile(index)).toEqual(before)
+      expect(await readFile(note, "utf8")).toBe("working\n")
+      await rm(join(work, "unknown.bin"))
+      git("read-tree", "--empty")
+      await refresh.click()
+      await review.press("Enter")
+      await expect(dialog).toContainText(ko ? "스테이징한 파일이 없습니다." : "No staged files.")
+      await dialog.screenshot({ path: info.outputPath("staged-empty.png") })
+    } finally {
+      await app.close()
+      await rm(work, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
+
+for (const ko of [true, false])
   test(`R09-AC4 ${ko ? "한국어 일반" : "영어 최소"} · 로컬 브랜치 검색과 등록 위치 구분`, async ({
     launch,
   }, info) => {
