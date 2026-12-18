@@ -61,6 +61,51 @@ async function open(onComment?: (selection: import("../shared/files").CodeSelect
   return { files, onClose, input }
 }
 
+test("R12-AC4 확인한 프로젝트 Skill의 검사 결과는 현재 편집본에만 남고 검사가 저장하지 않는다", async () => {
+  const path = ".agents/skills/guide/SKILL.md"
+  const original = "---\nname: first/second\n---\n문서"
+  const files = {
+    read: vi.fn().mockResolvedValue(
+      ok({
+        ...opened,
+        relativePath: path,
+        original,
+        edited: original,
+        current: original,
+        bom: false,
+        currentBom: false,
+      }),
+    ),
+    draft: vi.fn().mockResolvedValue(ok(11)),
+    save: vi.fn(),
+  }
+  vi.stubGlobal("desktop", { files })
+  render(
+    <FileEditor
+      ko
+      target={target}
+      entry={{ path, directory: false }}
+      inspectionId={crypto.randomUUID()}
+      onClose={vi.fn()}
+    />,
+  )
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "파일 내용" })
+  const check = screen.getByRole<HTMLButtonElement>("button", { name: "Skill 형식 확인" })
+  fireEvent.click(check)
+  expect(screen.getByRole("alert").textContent).toContain("경로 구분자")
+  expect(input.value).toBe(original)
+  expect(files.draft).not.toHaveBeenCalled()
+  fireEvent.compositionStart(input)
+  expect(check.disabled).toBe(true)
+  expect(screen.queryByRole("alert")).toBeNull()
+  fireEvent.compositionEnd(input)
+  fireEvent.change(input, { target: { value: "" } })
+  await waitFor(() => expect(files.draft).toHaveBeenCalledOnce())
+  fireEvent.click(check)
+  expect(screen.getByRole("alert").textContent).toContain("비어 있습니다")
+  expect(files.save).not.toHaveBeenCalled()
+})
+
 function cancel() {
   const event = new Event("cancel", { cancelable: true })
   fireEvent(screen.getByRole("dialog"), event)
