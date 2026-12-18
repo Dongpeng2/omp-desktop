@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [실창 복구와 분할별 인수 현황](work-log/2026-12-18.md#실창-복구와-분할별-인수-현황)에서 `606d299`까지의 병합 결과와 보류 사유를 확인한다. 실제 트레이 복귀에는 잠금 해제된 시험 데스크톱이 필요하다. T01–T15는 부분 검증이며 최종 후보는 아직 없다.
+**현재 상태**: [인덱스 경합과 설정 확인 뒤의 재개 기준](work-log/2026-12-18.md#인덱스-경합과-설정-확인-뒤의-재개-기준)에서 `34ec502`까지의 병합과 보류 사유를 확인한다. 실제 트레이 복귀에는 잠금 해제된 시험 데스크톱이 필요하다. T01–T15는 부분 검증이며 최종 후보는 아직 없다.
 
-**다음 행동**: Windows 실측의 통과 건수·기한을 확인하고 [편집본 복구](specs/operations.md)에서 원본 부재와 저장 승인을 구별한다. [기존 인증](work-log/2026-12-18.md#s15--기존-인증-확인-전-중단) 조회·전송은 해제 전까지 제외한다. [작업 추적표](development/task-tracker.md) · [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: 최초 생성 승인 뒤 Windows의 실제 종료 시점과 복구 목록의 준비 단계 실패를 대조한다. 원본이 사라진 편집본의 사본 저장은 승인 전 재실행하지 않는다. [기존 인증](work-log/2026-12-18.md#s15--기존-인증-확인-전-중단) 조회·전송은 해제 전까지 제외한다. [작업 추적표](development/task-tracker.md) · [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
