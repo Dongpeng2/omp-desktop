@@ -192,6 +192,8 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R12-AC9�
     testMutation(`규칙 최초 생성 ${victim} 강제 종료 · ${phase}`, 15_000, async (signal, defer) => {
       const time = failurePhases("prepare", signal)
       onTestFailed(time.report)
+      using observation = new DisposableStack()
+      observation.defer(time.finish)
       const fixture = setup(defer)
       const { work, data, workspaceId } = fixture
       time.next("publish")
