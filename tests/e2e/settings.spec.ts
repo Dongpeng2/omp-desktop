@@ -1,6 +1,20 @@
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import type { Locator } from "@playwright/test"
 import { expect, test } from "./desktop"
+
+async function expectClearOfCaption(control: Locator) {
+  await expect(control).toBeInViewport({ ratio: 1 })
+  const safe = await control.evaluate((element) => {
+    const overlay = (
+      navigator as Navigator & { windowControlsOverlay?: { getTitlebarAreaRect(): DOMRect } }
+    ).windowControlsOverlay?.getTitlebarAreaRect()
+    if (!overlay?.height) throw Error("창 제어 영역이 확인되지 않았습니다.")
+    const rect = element.getBoundingClientRect()
+    return rect.right <= overlay.right || rect.top >= overlay.bottom
+  })
+  expect(safe, control.toString()).toBe(true)
+}
 
 test("R07-AC3 알림 검색과 소리 설정은 작은 창에서 키보드로 조작하고 다시 열어도 유지된다", async ({
   launch,
@@ -71,16 +85,7 @@ test("R01-AC5 설정을 검색해 작은 창에서 단축키를 찾아도 분류
   const dialog = page.getByRole("dialog", { name: "Settings" })
   const search = dialog.getByRole("searchbox", { name: "Search settings" })
   await expect(search).toBeFocused({ timeout: 2500 })
-  const close = dialog.getByRole("button", { name: "Close" })
-  const safe = await close.evaluate((button) => {
-    const overlay = (
-      navigator as Navigator & { windowControlsOverlay?: { getTitlebarAreaRect(): DOMRect } }
-    ).windowControlsOverlay?.getTitlebarAreaRect()
-    const rect = button.getBoundingClientRect()
-    if (!overlay?.height) throw Error("창 제어 영역이 확인되지 않았습니다.")
-    return rect.right <= overlay.right || rect.top >= overlay.bottom
-  })
-  expect(safe).toBe(true)
+  await expectClearOfCaption(dialog.getByRole("button", { name: "Close" }))
   await search.fill("nothing matches")
   await expect(dialog.getByText("No matching settings.")).toBeVisible()
   await search.fill("terminal")
@@ -229,7 +234,11 @@ test("AT01 언어·테마·패널과 단축키를 함께 바꾼 뒤 새 키로 �
   await left.press("ArrowLeft")
   await expect(left).toHaveAttribute("aria-valuenow", String(width))
   await page.keyboard.press("Control+Comma")
-  await expect(page.getByRole("searchbox", { name: "설정 검색" })).toBeFocused()
+  const settings = page.getByRole("dialog", { name: "설정", exact: true })
+  await expect(settings.getByRole("searchbox", { name: "설정 검색" })).toBeFocused()
+  await expectClearOfCaption(settings.getByRole("heading", { name: "일반" }))
+  await expectClearOfCaption(settings.getByRole("searchbox"))
+  await expectClearOfCaption(settings.getByRole("button", { name: "닫기" }))
   await page.screenshot({ path: info.outputPath("general-ko.png") })
   await page.getByRole("combobox", { name: "언어" }).selectOption("en")
   await page.getByRole("combobox", { name: "Theme" }).selectOption("dark")
@@ -246,14 +255,42 @@ test("AT01 언어·테마·패널과 단축키를 함께 바꾼 뒤 새 키로 �
     BrowserWindow.getAllWindows()[0]?.setContentSize(640, 440)
   })
   const reopened = await next.firstWindow()
+  // Windows 150%에서 창 프레임 반올림과 무관하게 최소 콘텐츠 크기를 검증한다.
+  const session = await reopened.context().newCDPSession(reopened)
+  await session.send("Emulation.setDeviceMetricsOverride", {
+    width: 640,
+    height: 440,
+    deviceScaleFactor: 1.5,
+    mobile: false,
+  })
   const handle = reopened.getByRole("separator", { name: "Left panel width" })
   await expect(handle).toHaveAttribute("aria-valuenow", String(width))
+  await expect
+    .poll(() => reopened.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]))
+    .toEqual([640, 440, 1.5])
   await expect(reopened.getByRole("main")).toHaveCSS("background-color", "rgb(23, 29, 38)")
   await handle.press("Control+Shift+p")
-  await expect(reopened.getByRole("searchbox", { name: "Search commands" })).toBeFocused()
+  const palette = reopened.getByRole("dialog", { name: "Command palette" })
+  const commands = palette.getByRole("searchbox", { name: "Search commands" })
+  await expect(commands).toBeFocused()
+  await expectClearOfCaption(commands)
+  await expectClearOfCaption(palette.getByRole("button", { name: "Close" }))
+  await reopened.keyboard.type("no-such-command")
+  await reopened.keyboard.press("Enter")
+  await expect(palette.getByRole("status")).toHaveText("No matching commands.")
+  await expect(commands).toBeFocused()
+  await expect(commands).toHaveValue("no-such-command")
+  await reopened.screenshot({ path: info.outputPath("no-match-en.png") })
+  await reopened.keyboard.press("Control+a")
   await reopened.keyboard.type("Settings")
   await reopened.keyboard.press("Enter")
-  await expect(reopened.getByRole("searchbox", { name: "Search settings" })).toBeFocused()
+  const dialog = reopened.getByRole("dialog", { name: "Settings", exact: true })
+  const find = dialog.getByRole("searchbox", { name: "Search settings" })
+  await expect(find).toBeFocused()
+  await expectClearOfCaption(find)
+  await expectClearOfCaption(dialog.getByRole("heading", { name: "General" }))
+  await expectClearOfCaption(dialog.getByRole("button", { name: "Close" }))
+  await reopened.screenshot({ path: info.outputPath("general-en.png") })
   await reopened.keyboard.type("Command palette")
   await reopened.keyboard.press("Enter")
   const category = reopened.getByRole("button", { name: "Shortcuts", exact: true })
