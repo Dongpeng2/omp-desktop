@@ -4,7 +4,6 @@ import { isAbsolute, join, relative } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
 import type { BrowserWindow } from "electron"
-import { z } from "zod"
 import {
   agentDefinitionBodyApi,
   agentDefinitionsApi,
@@ -41,35 +40,18 @@ import {
 } from "./omp/install"
 import { profileHome, readProfile } from "./omp/profile"
 import { profileSkills } from "./omp/project-skills"
+import { checkRestricted, guardFrame, inspectionModel, restricted } from "./omp/restricted"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
 import { settingsSource } from "./omp/settings-catalog"
 import { inspectRoot } from "./paths"
 import type { Sessions } from "./sessions"
-import { matchesTools, type ToolMode } from "./tools/registry"
+import type { ToolMode } from "./tools/registry"
 import type { OmpUpdates } from "./updates/omp"
 
 type Candidate = RuntimeStatus["candidates"][number]
 type ChatAccess = { check(): void; paths: readonly string[]; initial?: ModelChoice }
 type Pending = { offer: Offer; release: Release; previous?: Executable }
 type Verification = Pick<NonNullable<RuntimeStatus["current"]>, "protocol" | "management">
-const state = z.object({
-  sessionId: z.string().min(1),
-  isStreaming: z.boolean(),
-  isSettled: z.boolean(),
-})
-
-const restricted = [
-  "--offline",
-  "--no-tools",
-  "--no-extensions",
-  "--no-lsp",
-  "--no-pty",
-  "--no-title",
-  "--no-skills",
-  "--no-context-files",
-  "--no-rules",
-]
-const inspectionModel = "openai/gpt-5.2"
 
 // 설치본 서명 검증과 별개로 실제 대화에 사용한 Windows x64 배포 파일만 고른다.
 function verifiedChatBuild(exe: Executable) {
@@ -130,33 +112,6 @@ function checkedProfile(cwd: string) {
     if (error instanceof DesktopError) throw new DesktopError("profile")
     throw error
   }
-}
-
-function guardFrame(frame: Frame, controlled: boolean) {
-  if (frame.type === "notice" && frame.source === "session-persistence")
-    throw new DesktopError("io")
-  if (
-    !controlled &&
-    frame.type === "extension_ui_request" &&
-    !["notify", "setStatus", "setWidget", "setTitle"].includes(String(frame.method))
-  )
-    throw new DesktopError("unsupported")
-}
-
-export async function checkRestricted(rpc: Rpc, management = false, toolMode?: ToolMode | "ask") {
-  const data = await rpc.request("get_state")
-  const safe = state
-    .extend({
-      dumpTools: z.unknown(),
-      model: z.object({ provider: z.string(), id: z.string() }).optional(),
-    })
-    .safeParse(data)
-  if (!safe.success || !matchesTools(safe.data.dumpTools, toolMode))
-    throw new DesktopError("unsupported")
-  const { model, isStreaming, isSettled } = safe.data
-  if (isStreaming || !isSettled) throw new DesktopError("busy")
-  if (management && (!model || `${model.provider}/${model.id}` !== inspectionModel))
-    throw new DesktopError("unsupported")
 }
 
 export class Runtime {
