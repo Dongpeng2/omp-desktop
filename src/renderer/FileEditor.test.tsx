@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { StrictMode } from "react"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import type { DocumentView } from "../shared/files"
+import type { CodeSelection, DocumentView } from "../shared/files"
 import { FileEditor } from "./FileEditor"
 
 const target = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
@@ -42,7 +42,7 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close")
 })
 
-async function open(onComment?: (selection: import("../shared/files").CodeSelection) => void) {
+async function open(onComment?: (selection: CodeSelection) => void, hit = entry) {
   const files = {
     read: vi.fn().mockResolvedValue(ok(opened)),
     draft: vi.fn(),
@@ -54,12 +54,31 @@ async function open(onComment?: (selection: import("../shared/files").CodeSelect
   const onClose = vi.fn()
   render(
     <StrictMode>
-      <FileEditor ko target={target} entry={entry} onClose={onClose} onComment={onComment} />
+      <FileEditor ko target={target} entry={hit} onClose={onClose} onComment={onComment} />
     </StrictMode>,
   )
   const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "파일 내용" })
   return { files, onClose, input }
 }
+
+test.each([
+  [5, 1],
+  [1, 10],
+  [2, 1],
+])(
+  "R08-AC1 %i행 %i열이 더 이상 일치하지 않으면 다른 위치를 선택하지 않고 재검색을 안내한다",
+  async (line, column) => {
+    const { input, files } = await open(undefined, { ...entry, line, column })
+    expect(input.selectionStart).toBe(input.selectionEnd)
+    expect(input.value).toBe("# 제목\n여기 한글\n")
+    expect(document.activeElement).toBe(input)
+    expect(screen.getByRole("alert").textContent).toContain("다시 검색")
+    files.draft.mockResolvedValue(ok(11))
+    fireEvent.change(input, { target: { value: "새 편집" } })
+    await waitFor(() => expect(screen.queryByText(/다시 검색/)).toBeNull())
+    expect(files.save).not.toHaveBeenCalled()
+  },
+)
 
 test("R12-AC4 확인한 프로젝트 Skill의 검사 결과는 현재 편집본에만 남고 검사가 저장하지 않는다", async () => {
   const path = ".agents/skills/guide/SKILL.md"
