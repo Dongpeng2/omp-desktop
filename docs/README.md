@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [S08–S12](work-log/2026-12-18.md#s08s12--로컬-검증)는 번호별 한 경로씩만 확인했다. S09는 별도 로컬 전용이다. 제품 기능 추가·병합이나 [작업별 전체 인수](development/task-tracker.md)는 아니다.
+**현재 상태**: [S13–S20](work-log/2026-12-18.md#s13s20--병렬-검증)은 `test/s13-s20-acceptance`에서 번호별 한 경로만 다뤘다. [S15](work-log/2026-12-18.md#s15--기존-인증-확인-전-중단)는 두 서명본에서 모두 다른 제공자 요청을 관찰해 중단했다. S16·S19는 후보의 합성 검증뿐이다. 기능 PR과 전체 인수는 남아 있다.
 
-**다음 행동**: 새 세션의 [S13 · 코드 의견·터미널 공유](development/session-prompts.md#s13--코드-의견터미널-공유--t08)에서 #50의 합성 초안 근거와 실제 OMP 인수를 구분하고 편집기 선택을 지정한 대화의 초안에 넣는 경로부터 확인한다. 전송은 별도 승인이다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: [S14 · 숫자 기록 조회 통합](development/session-prompts.md#s14--전체-cli-설정과-모델-역할--t11). 저장소 쓰기 권한이 확인되면 위 브랜치와 최신 `main`을 대조하고 PR을 연다. [작업 추적표](development/task-tracker.md) · [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
