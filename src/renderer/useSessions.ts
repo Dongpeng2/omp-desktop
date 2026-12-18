@@ -248,11 +248,18 @@ export function useSessions(
   function create({ projectId, workspaceId }: Pick<Workspace, "projectId" | "workspaceId">) {
     return run(() => value(api.create({ projectId, workspaceId })))
   }
-  function worktree(target: { branch: string } | { intentId: string }) {
+  function worktree(
+    target: { branch: string } | { intentId: string },
+    action: "start" | ((workspaceId: string) => void),
+  ) {
     if (!projectId) return
     return run(async () => {
       try {
         const w = await value(api.worktree({ projectId, ...target }))
+        if (action !== "start") {
+          action(w.workspaceId)
+          return
+        }
         return await value(api.create({ projectId, workspaceId: w.workspaceId }))
       } finally {
         refreshStatus()
