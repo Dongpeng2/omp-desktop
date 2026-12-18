@@ -12,6 +12,7 @@ import type {
 import { selectedCode, type TextRange } from "../files/selection"
 import { DesktopError } from "../ipc"
 import type { OwnerContext } from "../protection/records"
+import { localBranches } from "./branches"
 import { capture } from "./capture"
 import { gitCommand } from "./command"
 import { compare } from "./compare"
@@ -115,6 +116,32 @@ export class Review {
       branch: result.ref?.slice("refs/heads/".length) ?? null,
       revision,
     }
+  }
+
+  async branches(source: Source, { link, revision }: { link: GitLink; revision: string }) {
+    const current = this.current
+    const generation = this.generation
+    if (
+      !current ||
+      revision !== current.revision ||
+      origin(source) !== current.origin ||
+      !isDeepStrictEqual(current.link, link)
+    )
+      throw new DesktopError("stale")
+    const snapshot = await capture(source)
+    const check = () => {
+      if (
+        generation !== this.generation ||
+        origin(source) !== current.origin ||
+        current.proof !== snapshot.proof
+      )
+        throw new DesktopError("stale")
+      snapshot.originals()
+    }
+    check()
+    const result = await localBranches(source.workspace.displayPath, snapshot)
+    check()
+    return result
   }
 
   private target(source: Source, { link, id, revision, side }: GitSelection) {
