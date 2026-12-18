@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { answer, prompt } from "../e2e/consent"
 import { button, chooseFolder, connect } from "./actions"
@@ -519,6 +519,38 @@ test("R11-AC7 실제 설치본과 연결한 뒤 요청한 두 파일의 기록�
   await expect(table.getByRole("row", { name: /스크롤 막대/ })).toContainText("켬확인 필요")
   await expect(table).not.toContainText(/vllm|alpha|True/)
   await panel.screenshot({ path: info.outputPath("recorded-both-ko.png") })
+  async function snapshot() {
+    const files = await Promise.all(
+      [globalFile, projectFile].map(async (path) => {
+        const { ino, mtimeNs, ctimeNs } = await stat(path, { bigint: true })
+        return { ino, mtimeNs, ctimeNs, bytes: await readFile(path) }
+      }),
+    )
+    return { files, names: await readdir(agent) }
+  }
+  const original = await snapshot()
+  const compare = table.getByRole("button", { name: /색각 이상.*전역 변경 비교/ })
+  await compare.press("Enter")
+  const beforeAfter = table.getByRole("status")
+  await button(page, "켬").press("Enter")
+  await expect(beforeAfter).toContainText("끔 → 켬")
+  await expect(beforeAfter).toContainText("저장하지 않음")
+  await expect(button(page, "켬")).toBeFocused()
+  await panel.screenshot({ path: info.outputPath("preview-ko.png") })
+  await button(page, "끔").click()
+  await expect(beforeAfter).toContainText("변경 없음")
+  await button(page, "해제").click()
+  await expect(beforeAfter).toContainText("끔 → 미지정")
+  expect(await snapshot()).toEqual(original)
+  await writeFile(projectFile, `${projectText}# 이웃 변경\n`)
+  await button(page, "켬").click()
+  await expect(panel.getByRole("alert")).toContainText("다시 확인")
+  await expect(table).toHaveCount(0)
+  await panel.screenshot({ path: info.outputPath("preview-conflict-ko.png") })
+  await writeFile(projectFile, projectText)
+  await panel.getByRole("button", { name: "다시 확인", exact: true }).click()
+  await expect(compare).toBeVisible()
+  await expect(beforeAfter).toHaveCount(0)
   await button(page, "기록 숨기기").click()
   await expect(inspect).toBeFocused()
   await expect(table).toHaveCount(0)
@@ -543,6 +575,24 @@ test("R11-AC7 실제 설치본과 연결한 뒤 요청한 두 파일의 기록�
   await last.scrollIntoViewIfNeeded()
   await expect(last).toBeInViewport()
   await panel.screenshot({ path: info.outputPath("recorded-small-bottom.png") })
+  await records.getByRole("button", { name: /Fullscreen Scrollbar.*Compare global/ }).press("Enter")
+  const result = records.getByRole("status")
+  await button(page, "Off").press("Enter")
+  await expect(result).toContainText("On → Off")
+  await expect(result).toContainText("Not saved")
+  await expect(result).toBeInViewport({ ratio: 1 })
+  await expect(button(page, "Off")).toBeFocused()
+  await expect(button(page, "Off")).toBeInViewport({ ratio: 1 })
+  await panel.screenshot({ path: info.outputPath("preview-small-en.png") })
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+  await button(page, "On").press("Enter")
+  await expect(result).toContainText("No change")
+  await expect(result).toBeInViewport({ ratio: 1 })
+  await panel.screenshot({ path: info.outputPath("preview-contrast.png") })
+  await button(page, "Unset").press("Enter")
+  await expect(panel.getByRole("alert")).toContainText("cannot be previewed")
+  await expect(records).toHaveCount(0)
+  await page.emulateMedia({ forcedColors: "none" })
   expect(await readFile(globalFile, "utf8")).toBe(globalText)
   expect(await readFile(projectFile, "utf8")).toBe(projectText)
   await writeFile(projectFile, "tui: [")

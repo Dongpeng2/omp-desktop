@@ -230,7 +230,7 @@ function safeProvider(name: unknown, provider: unknown) {
 }
 
 export type RecordedFile = { doc: Document; text: string }
-type Recorded = Partial<Record<"global" | "project", RecordedFile>>
+export type Recorded = Partial<Record<"global" | "project", RecordedFile & { bytes: Buffer }>>
 
 export function readRecordedProfile<T>(
   cwd: string,
@@ -360,7 +360,7 @@ export function readProfile(
           throw new DesktopError("unsupported")
         if (doc.contents && !safeSettings(doc.contents)) chatSafe = false
         // 지문에 반영한 원본과 파싱 결과만 투영에 쓰고 프로필에는 보관하지 않는다.
-        if (recorded) recorded[source] = file
+        if (recorded) recorded[source] = { ...file, bytes }
         const role = doc.getIn(["modelRoles", "default"])
         if (role !== undefined)
           defaultModel = typeof role === "string" && role.trim() ? role.trim() : undefined
