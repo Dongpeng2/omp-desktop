@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [중간 안정화 병합 기록](work-log/2026-12-17.md#중간-안정화와-기존-pr-통합) · [작업 추적표](development/task-tracker.md). 기존 13건 중 12건을 병합하고 #37은 #54와 대조해 중복으로 닫았다. [S02](https://github.com/Dongpeng2/omp-desktop/pull/53)의 두 Worktree 편집기·셸 격리는 완료했다. AT08 전체나 v1.0 출시는 인수하지 않았다.
+**현재 상태**: [중간 안정화](work-log/2026-12-17.md#중간-안정화와-기존-pr-통합) 이후 [S03 · Skill 폴더 확인](work-log/2026-12-18.md)까지 검증했다. 신뢰한 현재 작업 위치의 폴더를 직접 확인하는 범위다. [T12](development/task-tracker.md) 전체 인수는 아니다.
 
-**다음 행동**: [최종 main 검증 기록](work-log/2026-12-17.md#중간-안정화와-기존-pr-통합)을 확인한 뒤 [S03](development/session-prompts.md#s03--작업-위치의-skill-폴더-확인--t12)으로 재개한다. `feat/t12-skills-inspection`(`bd8d901`)과 최신 main의 차이를 확인한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: [S03 PR](https://github.com/Dongpeng2/omp-desktop/pulls?q=is%3Apr+head%3Afeat%2Fs03-skill-folders)의 최종 심사·Windows 검사·병합을 확인한 뒤 [S04](development/session-prompts.md#s04--portable-예비-기동-실패와-후보-재사용-방지--t17)에서 `test/t09-keep-failed-candidates`와 최신 main을 대조한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
