@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [S05 · 여러 터미널 탭 종료](work-log/2026-12-18.md#s05--여러-터미널-탭-종료)는 #62·#72 이후 새 실패 근거가 없어 건너뛰었다. [T14](development/task-tracker.md)는 진행 중이다.
+**현재 상태**: [S06 · 창 닫기와 편집본 복구](work-log/2026-12-18.md#s06--창-닫기와-편집본-복구)에서 파일 창 정리 차단의 해제를 확인했다. AT08-복구 중 첫 편집 보관 직후 강제 종료·재시작만 통과했다. [T08·T14](development/task-tracker.md)는 진행 중이다.
 
-**다음 행동**: 새 세션에서 [S06 · 창 닫기와 편집본 복구](development/session-prompts.md#s06--창-닫기와-편집본-복구--t08t14)를 시작한다. `test/t14-close-edited-file`(`4b64832`)과 [#30](https://github.com/Dongpeng2/omp-desktop/pull/30)의 파일 창 정리 경계를 먼저 대조한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: 새 세션에서 [S07 · 기존 PR 한 건의 재개](development/session-prompts.md#s07--기존-pr-한-건의-재개--공통)로 열린 보류 PR 중 해제 근거가 갖춰진 후보가 있는지 먼저 확인한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
