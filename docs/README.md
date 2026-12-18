@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [S06 · 창 닫기와 편집본 복구](work-log/2026-12-18.md#s06--창-닫기와-편집본-복구)에서 파일 창 정리 차단의 해제를 확인했다. AT08-복구 중 첫 편집 보관 직후 강제 종료·재시작만 통과했다. [T08·T14](development/task-tracker.md)는 진행 중이다.
+**현재 상태**: [S07 · 기존 PR 한 건의 재개](work-log/2026-12-18.md#s07--기존-pr-한-건의-재개)는 열린 PR이 없어 건너뛰었다. [작업 추적표](development/task-tracker.md)의 제품 인수 상태는 그대로다.
 
-**다음 행동**: 새 세션에서 [S07 · 기존 PR 한 건의 재개](development/session-prompts.md#s07--기존-pr-한-건의-재개--공통)로 열린 보류 PR 중 해제 근거가 갖춰진 후보가 있는지 먼저 확인한다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: 새 세션의 [S08 · 프로젝트와 앱 설정](development/session-prompts.md#s08--프로젝트와-앱-설정--t01t03t15)에서 창·언어·단축키와 설정 탐색부터 기존 인수 근거를 대조해 첫 미검증 흐름 하나를 고른다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
