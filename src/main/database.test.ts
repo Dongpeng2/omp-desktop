@@ -610,6 +610,39 @@ test("AT15 미래 버전의 미반영 WAL을 자동 체크포인트하거나 지
   expect(readFileSync(`${file}-wal`).equals(pending)).toBe(true)
 })
 
+test("AT15 · R15-AC1 신버전 DB의 중단된 쓰기를 원본에서 복구하거나 이전 백업으로 바꾸지 않는다", () => {
+  const dir = directory()
+  const backup = mkdtempSync(join(dir, "desktop-v1-"))
+  versionOne(backup)
+  const saved = readFileSync(join(backup, "desktop.sqlite"))
+
+  // 시험용 작성자는 별도 폴더에서만 실행하고, 검사 대상에는 중단 시점의 사본만 둔다.
+  const live = directory()
+  {
+    using db = openDatabase(live)
+    db.exec(`${project}
+      PRAGMA user_version=999;
+      PRAGMA cache_size=1;
+      BEGIN IMMEDIATE;
+      UPDATE appState SET cleanExit=0;
+      DELETE FROM sessionIndex;
+      UPDATE projects SET name='미확정';
+    `)
+    for (const name of ["desktop.sqlite", "desktop.sqlite-journal"]) {
+      copyFileSync(join(live, name), join(dir, name))
+    }
+    db.exec("ROLLBACK")
+  }
+  const journal = join(dir, "desktop.sqlite-journal")
+  const pending = readFileSync(journal)
+  const files = readdirSync(dir)
+
+  expectProtected(dir, /Unsupported database version/)
+  expect(readFileSync(journal).equals(pending)).toBe(true)
+  expect(readFileSync(join(backup, "desktop.sqlite")).equals(saved)).toBe(true)
+  expect(readdirSync(dir)).toEqual(files)
+})
+
 test("AT15 DB 없는 폴더에 복구 저널이 남아 있으면 새 DB를 연결하지 않는다", () => {
   const dir = directory()
   const file = join(dir, "desktop.sqlite")
