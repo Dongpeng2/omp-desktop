@@ -54,8 +54,14 @@
   flex: 1;
 }
 .branch-toggle[aria-expanded="true"] {
-  color: var(--accent);
+  color: var(--selected-fg);
   background: var(--selected);
+}
+@media (forced-colors: active) {
+  .branch-toggle[aria-expanded="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 .branch-list {
   flex-basis: 100%;
