@@ -136,6 +136,79 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R10 · �
     expect(readFileSync(path, "utf8")).toBe("외부 아님\nx\ny\nz\n다른 변경\n")
   })
 
+  testMutation(
+    "R10-AC3 확인 중 외부 편집이 겹치면 모두 멈추고 재승인한 비충돌 블록만 복원한다",
+    10_000,
+    async (signal, defer) => {
+      const { ctx, cwd, start } = setup(defer)
+      const { executable, args, options } = gitCommand(cwd)
+      execFileSync(executable, [...args, "init", "-q"], options)
+      ctx.repository = ctx.root
+      const path = join(cwd, "edit")
+      const staged = Buffer.from("첫째\n기준\n셋째\n끝")
+      writeFileSync(path, staged)
+      execFileSync(executable, [...args, "add", "edit"], options)
+      const indexPath = join(cwd, ".git", "index")
+      const index = readFileSync(indexPath)
+      const before = Buffer.from("첫째\n사용자\r\n셋째\n끝")
+      const ai = Buffer.from("AI1\n사용자\r\nAI3\n끝")
+      const external = Buffer.from("외부1\n사용자\r\nAI3\n외부4")
+      writeFileSync(path, before)
+      const { id, write, finish } = await start()
+      signal.throwIfAborted()
+      await write("edit", ai)
+
+      const copies = [staged, index, before, ai]
+      async function preserved(current: Buffer) {
+        expect(readFileSync(path)).toEqual(current)
+        expect(readFileSync(indexPath)).toEqual(index)
+        for (const bytes of copies)
+          expect(await ctx.objects.get(hash("sha256", bytes))).toEqual(bytes)
+      }
+      await preserved(ai)
+      await finish(true)
+      await preserved(ai)
+
+      let approvals = 0
+      const recovery = new Recovery(
+        async ({ fields }) => {
+          signal.throwIfAborted()
+          expect(fields[1]?.value).toBe("edit")
+          if (++approvals === 1) writeFileSync(path, external)
+        },
+        () => true,
+      )
+      const initial = await recovery.preview(ctx, id)
+      const selected = initial.changes[0]?.blocks.map((b) => b.id ?? "") ?? []
+      expect(selected).toHaveLength(2)
+      await expect(recovery.restore(ctx, initial.previewId, selected)).rejects.toThrow("conflict")
+      await preserved(external)
+      expect(await recovery.list(ctx)).toMatchObject({
+        items: [{ id, interrupted: true }],
+        interruptions: [],
+      })
+
+      const fresh = await recovery.preview(ctx, id)
+      expect(fresh.conflicts).toEqual(["edit"])
+      const [change] = fresh.changes
+      expect(change).toMatchObject({
+        beforeText: before.toString(),
+        afterText: ai.toString(),
+        currentText: external.toString(),
+        blocks: [{ after: "AI1\n" }, { after: "AI3\n" }],
+      })
+      expect(change?.id).toBeUndefined()
+      expect(change?.blocks[0]?.id).toBeUndefined()
+      copies.push(external)
+      await preserved(external)
+      const safe = change?.blocks[1]?.id ?? ""
+      const result = await recovery.restore(ctx, fresh.previewId, [safe])
+      expect(approvals).toBe(2)
+      expect(result).toEqual({ applied: ["edit"], skipped: [], conflicts: [] })
+      await preserved(Buffer.from("외부1\n사용자\r\n셋째\n외부4"))
+    },
+  )
+
   test("복원 확인 중 두 번째 파일에 미저장 편집본이 생기면 첫 파일도 바꾸지 않는다", async () => {
     const { ctx, cwd, start } = setup()
     const { id, write, finish } = await start()
