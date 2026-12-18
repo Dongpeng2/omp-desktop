@@ -28,6 +28,62 @@ async function files(project: string, app: ElectronApplication, ko: boolean) {
   return { file, page }
 }
 
+for (const lang of ["ko", "en"] as const) {
+  test(`R08-AC1 다른 작업 중 파일 열기를 거절하면 같은 문서를 다시 시도한다 · ${lang}`, async ({
+    launch,
+    project,
+  }, info) => {
+    const ko = lang === "ko"
+    await writeFile(join(project, "first.txt"), "Separate document")
+    const app = await launch(lang, {}, ko ? 1 : 1.5)
+    await app.evaluate(({ BrowserWindow, nativeTheme }, light) => {
+      nativeTheme.themeSource = light ? "light" : "dark"
+      BrowserWindow.getAllWindows()[0]?.setSize(light ? 1536 : 640, light ? 960 : 440)
+    }, ko)
+    const { file, page } = await files(project, app, ko)
+    // 실제 첫 문서를 반납하기 전 다른 파일의 읽기는 busy로 거절된다.
+    const first = await page.evaluate(async () => {
+      const list = await window.desktop.project.list()
+      const selected =
+        list.ok && list.data.projects.find((p) => p.projectId === list.data.selectedProjectId)
+      if (!selected || !selected.trusted) throw Error("Missing project")
+      const { projectId, workspaceId } = selected
+      const opened = await window.desktop.files.read({ projectId, workspaceId, path: "first.txt" })
+      if (!opened.ok) throw Error("Cannot hold first document")
+      const { handle, revision } = opened.data
+      return { projectId, workspaceId, handle, revision }
+    })
+    await button(page, "notes").click()
+    await button(page, "문서.md").click()
+    const dialog = page.getByRole("dialog", { name: ko ? "파일 편집기" : "File editor" })
+    const alert = dialog.getByRole("alert")
+    await expect(alert).toBeVisible()
+    await page.screenshot({ path: info.outputPath("busy.png") })
+    if (!ko) {
+      await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" })
+      await expect(alert).toBeInViewport({ ratio: 1 })
+      await page.screenshot({ path: info.outputPath("busy-contrast.png") })
+    }
+    const released = await page.evaluate((key) => window.desktop.files.close(key), first)
+    expect(released.ok).toBe(true)
+    await expect(alert).toContainText(
+      ko
+        ? "다른 작업이 끝난 뒤 다시 시도하세요."
+        : "Try again when the current operation has finished.",
+    )
+    await dialog.getByRole("button", { name: ko ? "다시 시도" : "Retry" }).press("Enter")
+    await expect(alert).toHaveCount(0)
+    const content = dialog.getByRole("textbox", { name: ko ? "파일 내용" : "File contents" })
+    await expect(content).toHaveValue("# 문서\n여기 한글\n")
+    await expect(content).toBeFocused()
+    await page.screenshot({ path: info.outputPath("retried.png") })
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    expect(await readFile(file, "utf8")).toBe("\ufeff# 문서\r\n여기 한글\n")
+    expect(await readFile(join(project, "first.txt"), "utf8")).toBe("Separate document")
+  })
+}
+
 test("R08-AC1 실제 파일 검색과 트리에서 같은 파일을 열고 저장한 UTF-8 BOM과 개행을 유지한다", async ({
   project,
   launch,

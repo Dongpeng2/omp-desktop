@@ -67,6 +67,25 @@ async function open(onComment?: (selection: CodeSelection) => void, view = opene
   return { files, onClose, input }
 }
 
+test("R08-AC1 열기 보류 중 자동으로 다시 읽지 않고 사용자가 원할 때 같은 문서를 연다", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, error: { code: "busy" } })
+    .mockResolvedValue(ok(opened))
+  vi.stubGlobal("desktop", { files: { read } })
+  render(<FileEditor ko target={target} entry={entry} onClose={vi.fn()} />)
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "다른 작업이 끝난 뒤 다시 시도하세요.",
+  )
+  expect(read).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole("button", { name: "다시 시도" }))
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "파일 내용" })
+  expect(input.value).toBe("# 제목\n여기 한글\n")
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read).toHaveBeenLastCalledWith({ ...target, path: entry.path, inspectionId: undefined })
+})
+
 test("R12-AC4·R08-AC1 프로젝트 Skill 원본 비교에서 편집·선택을 유지하고 불러온 본문과 대조한다", async () => {
   const original = "# 제목\r\n여기 한글\r<img src=x> [링크](https://example.invalid)\n"
   const { files, input } = await open(undefined, {

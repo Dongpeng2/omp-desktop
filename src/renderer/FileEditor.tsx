@@ -209,6 +209,10 @@ function issue(ko: boolean, { step, code }: { step: Step; code: ErrorCode }) {
   }
   if (code === "cancelled") return ko ? "취소했습니다." : "Cancelled."
   if (step === "read") {
+    if (code === "busy")
+      return ko
+        ? "다른 작업이 끝난 뒤 다시 시도하세요."
+        : "Try again when the current operation has finished."
     if (code === "disconnected")
       return ko
         ? "편집본을 해독하지 못했습니다. 원래 PC와 Windows 사용자로 다시 열거나 설정 → 업데이트에서 확인하세요."
