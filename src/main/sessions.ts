@@ -12,7 +12,7 @@ import { type NoticeDisplay, notificationApi } from "../shared/notifications"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import { rulesApi } from "../shared/rules"
 import type { ApprovalMode } from "../shared/runtime"
-import type { SettingVersion } from "../shared/runtime-api"
+import type { BooleanChange, SettingVersion } from "../shared/runtime-api"
 import {
   type Edit,
   type Page,
@@ -36,7 +36,7 @@ import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import type { Application } from "./omp/project-rules"
 import { type Rpc, RpcError } from "./omp/rpc"
-import { readRecordedSettings, readSettingRecord } from "./omp/settings-boolean"
+import { previewBoolean, readRecordedSettings, readSettingRecord } from "./omp/settings-boolean"
 import { readResult } from "./omp/transcript"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
@@ -912,7 +912,22 @@ export class Sessions {
   }
 
   recordedSettings(target: Location) {
-    return this.readSettings(target, readRecordedSettings)
+    return this.readSettings(target, (cwd, fingerprint, readPath) => {
+      const generation = this.current?.generation
+      const check = () => {
+        if (readPath() !== cwd || this.current?.generation !== generation)
+          throw new DesktopError("stale")
+      }
+      return {
+        records: readRecordedSettings(cwd, fingerprint),
+        preview: (change: BooleanChange) => {
+          check()
+          const result = previewBoolean(cwd, fingerprint, change)
+          check()
+          return result
+        },
+      }
+    })
   }
 
   settingRecord(target: Location, version: SettingVersion, id: string) {
@@ -921,14 +936,17 @@ export class Sessions {
     )
   }
 
-  private readSettings<T>(target: Location, read: (cwd: string, fingerprint: string) => T) {
+  private readSettings<T>(
+    target: Location,
+    read: (cwd: string, fingerprint: string, readPath: () => string) => T,
+  ) {
     const assertAccess = this.workspaceAccess(target)
     const readPath = () => {
       assertAccess()
       return this.trees.require(target.projectId, target.workspaceId).displayPath
     }
     const cwd = readPath()
-    const records = read(cwd, readProfile(cwd).fingerprint)
+    const records = read(cwd, readProfile(cwd).fingerprint, readPath)
     if (readPath() !== cwd) throw new DesktopError("stale")
     return records
   }
