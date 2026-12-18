@@ -61,6 +61,25 @@ async function open(onComment?: (selection: import("../shared/files").CodeSelect
   return { files, onClose, input }
 }
 
+test("R08-AC1 열기 보류 중 자동으로 다시 읽지 않고 사용자가 원할 때 같은 문서를 연다", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, error: { code: "busy" } })
+    .mockResolvedValue(ok(opened))
+  vi.stubGlobal("desktop", { files: { read } })
+  render(<FileEditor ko target={target} entry={entry} onClose={vi.fn()} />)
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "다른 작업이 끝난 뒤 다시 시도하세요.",
+  )
+  expect(read).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole("button", { name: "다시 시도" }))
+  const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "파일 내용" })
+  expect(input.value).toBe("# 제목\n여기 한글\n")
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read).toHaveBeenLastCalledWith({ ...target, path: entry.path, inspectionId: undefined })
+})
+
 test("R12-AC4 확인한 프로젝트 Skill의 검사 결과는 현재 편집본에만 남고 검사가 저장하지 않는다", async () => {
   const path = ".agents/skills/guide/SKILL.md"
   const original = "---\nname: first/second\n---\n문서"
