@@ -232,9 +232,19 @@ kbd {
 }
 @container session (height < 260px) {
   .session-heading {
+    grid-template-columns: fit-content(50%) minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    align-items: center;
+    column-gap: 12px;
     padding: 4px 12px;
     max-height: 22cqh;
     overflow: auto;
+  }
+  .session-heading > h1 {
+    text-wrap: nowrap;
+  }
+  .session-heading > :is(.feedback, button) {
+    grid-column: 1 / -1;
   }
   .session-notice {
     max-height: 20cqh;
