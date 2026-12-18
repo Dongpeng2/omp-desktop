@@ -15,7 +15,8 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { DatabaseSync } from "node:sqlite"
-import { describe, expect } from "vitest"
+import { describe, expect, onTestFailed } from "vitest"
+import { failurePhases } from "../../../tests/fixtures/failure-phases"
 import { openDatabase } from "../database"
 import { RulePreview } from "../omp/project-rules"
 import { inspectRoot } from "../paths"
@@ -188,10 +189,16 @@ async function checkLocked(ctx: WorkspaceContext, bytes: Buffer) {
 
 describe.runIf(process.platform === "win32" && process.arch === "x64")("R12-AC9·10", () => {
   for (const { victim, phase } of trials) {
-    testMutation(`규칙 최초 생성 ${victim} 강제 종료 · ${phase}`, 15_000, async (_, defer) => {
+    testMutation(`규칙 최초 생성 ${victim} 강제 종료 · ${phase}`, 15_000, async (signal, defer) => {
+      const time = failurePhases("prepare", signal)
+      onTestFailed(time.report)
+      using observation = new DisposableStack()
+      observation.defer(time.finish)
       const fixture = setup(defer)
       const { work, data, workspaceId } = fixture
+      time.next("publish")
       const { bytes, sha256, row } = await interrupt(fixture, victim, phase)
+      time.next("verify-backup")
       const { id, stagedIdentity, stagedName, preRef, expectedRef, indexRef: index } = row
       const blocked = phase === "ready"
       const applied = phase === "published"
@@ -238,6 +245,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R12-AC9�
         return connection.db.prepare("SELECT * FROM mutations").all()
       }
       expect(verify(ctx, false)).toEqual([row])
+      time.next("lookup")
       const { view, pending } = await recoveryList(ctx)
       expect(view).toEqual({
         items: [],
@@ -259,6 +267,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R12-AC9�
       expect(seen.held).toBe("none")
       await expect(inspectInterruption({ ...ctx, sessionId: "s" }, id)).rejects.toThrow("stale")
       expect(verify(ctx, false)).toEqual([row])
+      time.next("acknowledge")
       if (blocked) {
         await expect(acknowledge(ctx, seen)).rejects.toThrow("conflict")
         await checkLocked(ctx, bytes)
@@ -266,6 +275,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R12-AC9�
         await acknowledge(ctx, seen)
       }
       await expect(acknowledge(ctx, seen)).rejects.toThrow("stale")
+      time.next("verify-original")
       const final = ctx.db.prepare("SELECT * FROM mutations").get()
       if (blocked) expect(final).toEqual(row)
       else {
@@ -278,6 +288,7 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("R12-AC9�
       }
       expect(verify(ctx, true)).toEqual([final])
       ctx.db.close()
+      time.next("lookup")
       const again = reopen(fixture, defer)
       const reopened = await recoveryList(again)
       expect(reopened.view).toEqual(blocked ? view : { items: [], interruptions: [] })
