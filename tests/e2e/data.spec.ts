@@ -2,6 +2,7 @@ import { once } from "node:events"
 import { readFile, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { join } from "node:path"
+import type { ElectronApplication } from "playwright"
 import { answer, field, prompt } from "./consent"
 import { expect, test } from "./desktop"
 
@@ -236,6 +237,59 @@ for (const lang of ["ko", "en"]) {
   })
 }
 
+async function checkIdentity(app: ElectronApplication, report: string) {
+  const { version, productName } = JSON.parse(await readFile("package.json", "utf8"))
+  expect(await app.evaluate(({ app }) => app.getName())).toBe(productName)
+  expect(report.split("\n")[0]).toBe(`OMP Desktop ${version}`)
+}
+
+const observedStart = "start\nwindow\n"
+const control = "chromium\nnode\nnode\n"
+
+async function probeNetwork(app: ElectronApplication) {
+  await using server = createServer((_, response) => {
+    response.writeHead(204, { Connection: "close" }).end()
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("loopback required")
+  await app.evaluate(async ({ session }, port) => {
+    const url = `http://127.0.0.1:${port}/probe`
+    const result = await session.defaultSession.fetch(url, { method: "POST" })
+    if (result.status !== 204) throw new Error("Chromium loopback failed")
+    const request = process.getBuiltinModule("node:http").get(url, { agent: false })
+    const { once } = process.getBuiltinModule("node:events")
+    const [response] = await once(request, "response")
+    response.resume()
+    if (response.statusCode !== 204) throw new Error("Node loopback failed")
+    // TLS 연결도 새 소켓을 만든다. 인증서나 요청 데이터 없이 TCP 연결 직후 닫는다.
+    const socket = process.getBuiltinModule("node:tls").connect(port, "127.0.0.1")
+    socket.once("connect", () => socket.destroy())
+    await once(socket, "close")
+  }, address.port)
+}
+
+test("R15-AC3 첫 창 전부터 일반 설정과 진단을 거쳐 정상 종료할 때까지 새 Node 연결과 Chromium 전송을 대조한다", async ({
+  home,
+  launch,
+}) => {
+  const app = await launch("ko", {}, undefined, "network")
+  const page = await app.firstWindow()
+  const log = join(home, "network-events.txt")
+  await probeNetwork(app)
+  expect(await readFile(log, "utf8")).toBe(observedStart + control)
+  await page.getByRole("button", { name: "설정", exact: true }).click()
+  await page.getByRole("button", { name: "진단 센터" }).click()
+  const preview = page.getByRole("textbox", { name: "보고서 미리보기" })
+  await expect(preview).toHaveValue(/OMP Desktop \d+\.\d+/)
+  await checkIdentity(app, await preview.inputValue())
+  await page.keyboard.press("Escape")
+  await probeNetwork(app)
+  await app.close()
+  expect(await readFile(log, "utf8")).toBe(`${observedStart}${control}${control}quit:0\n`)
+})
+
 test("R15-AC3·4·5 손상된 DB의 진단 미리보기·복사·저장과 실패 후 종료까지 로컬에서 처리한다", async ({
   home,
   launch,
@@ -244,42 +298,11 @@ test("R15-AC3·4·5 손상된 DB의 진단 미리보기·복사·저장과 실�
   const invalid = "invalid-local-data-do-not-copy"
   await writeFile(db, invalid)
   const file = join(home, "report.txt")
-  const app = await launch()
+  const app = await launch("ko", {}, undefined, "network")
   const page = await app.firstWindow()
-  // 앱 기동 이후의 기본 Chromium 세션과 main의 새 Node 연결만 관찰한다.
-  // 양쪽 모두 진단 전후에 빈 루프백 요청으로 검출을 확인하고 주소·내용은 기록하지 않는다.
-  await using server = createServer((_, response) => {
-    response.writeHead(204, { Connection: "close" }).end()
-  })
-  server.listen(0, "127.0.0.1")
-  await once(server, "listening")
-  const address = server.address()
-  if (!address || typeof address === "string") throw new Error("loopback required")
   const log = join(home, "network-events.txt")
-  const probe = await app.evaluateHandle(
-    ({ app, session }, { log, url }) => {
-      const { appendFileSync } = process.getBuiltinModule("node:fs")
-      session.defaultSession.webRequest.onSendHeaders((details) => {
-        if (/^(https?|wss?):/.test(details.url)) appendFileSync(log, "chromium\n")
-      })
-      process.getBuiltinModule("node:diagnostics_channel").subscribe("net.client.socket", () => {
-        appendFileSync(log, "node\n")
-      })
-      app.once("quit", (_, code) => appendFileSync(log, `quit:${code}\n`))
-      return async () => {
-        const result = await session.defaultSession.fetch(url, { method: "POST" })
-        if (result.status !== 204) throw new Error("Chromium loopback failed")
-        const request = process.getBuiltinModule("node:http").get(url, { agent: false })
-        const [response] = await process.getBuiltinModule("node:events").once(request, "response")
-        response.resume()
-        if (response.statusCode !== 204) throw new Error("Node loopback failed")
-      }
-    },
-    { log, url: `http://127.0.0.1:${address.port}/probe` },
-  )
-  await probe.evaluate((run) => run())
-  const control = "chromium\nnode\n"
-  expect(await readFile(log, "utf8")).toBe(control)
+  await probeNetwork(app)
+  expect(await readFile(log, "utf8")).toBe(observedStart + control)
 
   await expect(page.getByRole("alert")).toContainText("desktop.sqlite")
   await page.getByRole("button", { name: "OMP 준비" }).click()
@@ -298,6 +321,7 @@ test("R15-AC3·4·5 손상된 DB의 진단 미리보기·복사·저장과 실�
   const preview = page.getByRole("textbox", { name: "보고서 미리보기" })
   await expect(preview).toHaveValue(/OMP Desktop \d+\.\d+/)
   const report = await preview.inputValue()
+  await checkIdentity(app, report)
   expect(report).toContain("저장소")
   expect(report).toMatch(
     /\d{4}-\d\d-\d\d \d\d:\d\d:\d\d · 저장소 · 읽기 또는 쓰기 실패 \(io\)\n원본을 보존/,
@@ -326,9 +350,9 @@ test("R15-AC3·4·5 손상된 DB의 진단 미리보기·복사·저장과 실�
   const refreshed = await preview.inputValue()
   expect(refreshed).not.toContain(home)
   expect(refreshed).not.toMatch(/Clipboard is not available|report\.txt/)
-  await probe.evaluate((run) => run())
+  await probeNetwork(app)
   await app.close()
-  expect(await readFile(log, "utf8")).toBe(`${control}${control}quit:0\n`)
+  expect(await readFile(log, "utf8")).toBe(`${observedStart}${control}${control}quit:0\n`)
   expect(await readFile(db, "utf8")).toBe(invalid)
   const history = JSON.parse(await readFile(join(home, "diagnostics.json"), "utf8"))
   expect(history).toEqual(

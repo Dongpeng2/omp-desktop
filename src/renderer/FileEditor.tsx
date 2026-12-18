@@ -12,6 +12,7 @@ import {
 } from "react"
 import type { CodeSelection, DocumentView, FileEntry, FileTarget } from "../shared/files"
 import type { ErrorCode } from "../shared/ipc"
+import { inspectSkillDocument } from "../shared/skill-document"
 import { codeRange } from "./code-range"
 import { displayPath } from "./file-name"
 import { Close, Modal } from "./Palette"
@@ -244,6 +245,22 @@ function issue(ko: boolean, { step, code }: { step: Step; code: ErrorCode }) {
     : "Save not confirmed. Check the file and permissions, then try again."
 }
 
+const skillMessages = {
+  empty: ["Skill 문서가 비어 있습니다.", "The Skill document is empty."],
+  separator: [
+    "Skill 이름에 경로 구분자(/ 또는 \\)를 쓸 수 없습니다.",
+    "Skill names cannot contain path separators (/ or \\).",
+  ],
+  unknown: [
+    "이 형식은 Desktop에서 확인할 수 없습니다. 원문을 검토하세요.",
+    "Desktop cannot check this format. Review the source.",
+  ],
+  checked: [
+    "기본 형식에서 문제가 발견되지 않았습니다. OMP 실행 여부는 확인하지 않았습니다.",
+    "No basic format issues found. Not tested in OMP.",
+  ],
+}
+
 export function FileEditor(props: Props) {
   const { ko, entry, onComment } = props
   const [, update] = useReducer((n: number) => n + 1, 0)
@@ -253,6 +270,7 @@ export function FileEditor(props: Props) {
   const input = useRef<HTMLTextAreaElement>(null)
   const [copy, setCopy] = useState<"done" | "manual">()
   const [preview, setPreview] = useState(false)
+  const [skill, setSkill] = useState<ReturnType<typeof inspectSkillDocument>>()
   const [selected, setSelected] = useState(false)
   useLayoutEffect(() => {
     if (file?.conflict) setPreview(false)
@@ -367,6 +385,15 @@ export function FileEditor(props: Props) {
           >
             {ko ? "미리 보기" : "Preview"}
           </button>
+          {props.inspectionId && !preview && !file.conflict && (
+            <button
+              type="button"
+              disabled={locked}
+              onClick={() => setSkill(file.bom ? "unknown" : inspectSkillDocument(text))}
+            >
+              {ko ? "Skill 형식 확인" : "Check Skill format"}
+            </button>
+          )}
           {onComment && !preview && !file.conflict && (
             <button
               type="button"
@@ -398,6 +425,11 @@ export function FileEditor(props: Props) {
             {ko ? "외부 편집기로 열기" : "Open in external editor"}
           </button>
         </div>
+      )}
+      {skill && !preview && !file?.conflict && (
+        <p className="file-notice" role={skill === "checked" ? "status" : "alert"}>
+          {skillMessages[skill][ko ? 0 : 1]}
+        </p>
       )}
       {failure && (
         <div
@@ -464,9 +496,13 @@ export function FileEditor(props: Props) {
                 }
                 onChange={(event) => {
                   setCopy(undefined)
+                  setSkill(undefined)
                   editor.change(event.currentTarget.value)
                 }}
-                onCompositionStart={(event) => editor.change(event.currentTarget.value, true)}
+                onCompositionStart={(event) => {
+                  setSkill(undefined)
+                  editor.change(event.currentTarget.value, true)
+                }}
                 onCompositionEnd={(event) => editor.change(event.currentTarget.value, false)}
               />
             </div>
