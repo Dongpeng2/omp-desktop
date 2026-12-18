@@ -132,6 +132,26 @@ for (const lang of ["ko", "en"] as const) {
     await check().press("Enter")
     await expect(result()).toContainText(ko ? "변경 1건" : "1 change")
     await expect(failure).toHaveCount(0)
+    const title = ko ? "변경 사항" : "Changes"
+    const tab = page.getByRole("tab", { name: title, exact: true })
+    if (!(await tab.isVisible())) await button(page, ko ? "오른쪽 패널" : "Right panel").click()
+    await tab.click()
+    const panel = page.getByRole("tabpanel", { name: title, exact: true })
+    await button(page, ko ? "Git 변경" : "Git changes").click()
+    await expect(panel).toContainText("notes.txt")
+    await expect(panel).not.toContainText("tree.txt")
+    await button(page, ko ? "로컬 브랜치" : "Local branches").press("Enter")
+    const rows = panel.getByRole("listitem")
+    await expect(rows.filter({ hasText: branch })).toContainText(
+      ko ? "다른 위치" : "Other workspace",
+    )
+    await expect(rows.filter({ hasText: "main" })).toContainText(
+      ko ? "현재 위치" : "Current workspace",
+    )
+    const created = rows.filter({ hasText: branch })
+    await created.scrollIntoViewIfNeeded()
+    await expect(created).toBeInViewport({ ratio: 1 })
+    await panel.screenshot({ path: info.outputPath(`origin-${lang}.png`) })
     expect(git("branch", "--show-current")).toBe("main")
     expect(await readFile(index)).toEqual(before)
     expect(await readFile(file, "utf8")).toBe("local only")
