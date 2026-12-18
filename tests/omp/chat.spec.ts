@@ -146,7 +146,8 @@ test("R01-AC2 작은 창에 두 패널을 복원하고 다시 연 뒤 같은 대
     nativeTheme.themeSource = "light"
     BrowserWindow.getAllWindows()[0]?.setContentSize(1536, 960)
   })
-  await create(page, "패널 복원")
+  const title = "양쪽 패널을 다시 연 뒤에도 긴 대화 제목과 작업 위치를 함께 확인하기"
+  await create(page, title)
   const left = page.getByRole("separator", { name: "왼쪽 패널 너비" })
   await left.press("ArrowRight")
   await expect(left).toHaveAttribute("aria-valuenow", "280")
@@ -177,7 +178,7 @@ test("R01-AC2 작은 창에 두 패널을 복원하고 다시 연 뒤 같은 대
   const sidebar = reopened.getByRole("navigation")
   const tools = reopened.getByRole("tablist")
   await expect(tools).toBeInViewport({ ratio: 1 })
-  await sidebar.getByRole("button", { name: "패널 복원", exact: true }).click()
+  await sidebar.getByRole("button", { name: title, exact: true }).click()
   const input = reopened.getByRole("textbox", { name: "메시지", exact: true })
   await expect(input).toHaveValue("복원한 초안")
   await reopened.screenshot({ path: info.outputPath("panels-restored.png") })

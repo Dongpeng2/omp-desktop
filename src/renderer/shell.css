@@ -240,6 +240,9 @@ kbd {
     max-height: 22cqh;
     overflow: auto;
   }
+  .session-heading > h1 {
+    text-wrap: nowrap;
+  }
   .session-heading > :is(.feedback, button) {
     grid-column: 1 / -1;
   }
