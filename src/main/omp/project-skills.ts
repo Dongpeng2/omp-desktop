@@ -45,7 +45,10 @@ export function profileSkills(root: Root, db: DatabaseSync, check: () => void) {
   }).catch(failure)
 }
 
-export async function projectSkills(ctx: WorkspaceContext) {
+export async function projectSkills(
+  ctx: WorkspaceContext,
+  retain?: (path: string, verify: () => void) => void,
+) {
   const { projectId, workspaceId, generation, root, repository } = ctx
   const rootIdentity = root.identity
   function denyHome() {
@@ -63,24 +66,36 @@ export async function projectSkills(ctx: WorkspaceContext) {
     if (inspectRoot(home).identity === rootIdentity) throw new DesktopError("denied")
   }
   denyHome()
-  const result = await discover(root, (path) => {
-    if (ctx.sessionId !== null) throw new DesktopError("denied")
-    if (
-      ctx.projectId !== projectId ||
-      ctx.workspaceId !== workspaceId ||
-      ctx.generation !== generation ||
-      ctx.root !== root ||
-      ctx.root.identity !== rootIdentity ||
-      ctx.repository !== repository
-    )
-      throw new DesktopError("stale")
-    assertDocument(ctx, path)
-  }).catch(failure)
+  const result = await discover(
+    root,
+    (path) => {
+      if (ctx.sessionId !== null) throw new DesktopError("denied")
+      if (
+        ctx.projectId !== projectId ||
+        ctx.workspaceId !== workspaceId ||
+        ctx.generation !== generation ||
+        ctx.root !== root ||
+        ctx.root.identity !== rootIdentity ||
+        ctx.repository !== repository
+      )
+        throw new DesktopError("stale")
+      assertDocument(ctx, path)
+    },
+    (path, verify) =>
+      retain?.(path, () => {
+        denyHome()
+        verify()
+      }),
+  ).catch(failure)
   denyHome()
   return result
 }
 
-async function discover(root: Root, authorize: (path: string) => void) {
+async function discover(
+  root: Root,
+  authorize: (path: string) => void,
+  retain?: (path: string, verify: () => void) => void,
+) {
   const names: string[] = []
   let hidden = 0
   authorize(".agents")
@@ -141,8 +156,10 @@ async function discover(root: Root, authorize: (path: string) => void) {
     total += file.size
     if (file.size > 256n * 1024n || total > 2n * 1024n * 1024n)
       throw new DesktopError("unsupported")
-    if (skillName.test(name)) names.push(name)
-    else hidden++
+    if (skillName.test(name)) {
+      names.push(name)
+      retain?.(path, verify)
+    } else hidden++
   }
   for (const verify of checks) verify()
   check()

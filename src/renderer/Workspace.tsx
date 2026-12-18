@@ -122,7 +122,11 @@ export function Workspace({
     if (stalePalette) setModal(null)
   }, [stalePalette])
   const [todoTarget, setTodoTarget] = useState<HTMLDivElement | null>(null)
-  const [editingFile, setDocument] = useState<{ target: FileTarget; entry: FileEntry }>()
+  const [editingFile, setDocument] = useState<{
+    target: FileTarget
+    entry: FileEntry
+    inspectionId?: string
+  }>()
   const [epoch, setEpoch] = useState(0)
   const target = current?.trusted
     ? {
@@ -836,6 +840,18 @@ export function Workspace({
                 project={current?.name}
                 target={target}
                 worktree={view?.workspace.kind === "worktree"}
+                openSkill={
+                  target && !editingFile && !sessions.pending && !projectState.pending
+                    ? (name, inspectionId) => {
+                        close()
+                        setDocument({
+                          target,
+                          inspectionId,
+                          entry: { path: `.agents/skills/${name}/SKILL.md`, directory: false },
+                        })
+                      }
+                    : undefined
+                }
               />
             ))}
           {modal === "agents" &&
