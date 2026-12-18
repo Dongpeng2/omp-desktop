@@ -143,6 +143,7 @@ const desktop = {
   },
   changes: {
     list: method(changesApi.list),
+    branches: method(changesApi.branches),
     diff: method(changesApi.diff),
     preview: method(changesApi.preview),
   },

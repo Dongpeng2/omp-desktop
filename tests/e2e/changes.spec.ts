@@ -1,11 +1,106 @@
 import { execFileSync } from "node:child_process"
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gitCommand } from "../../src/main/git/command"
 import { button, chooseFolder } from "../omp/actions"
 import { answer, prompt } from "./consent"
 import { expect, test } from "./desktop"
+
+for (const ko of [true, false])
+  test(`R09-AC4 ${ko ? "한국어 일반" : "영어 최소"} · 로컬 브랜치 검색과 등록 위치 구분`, async ({
+    launch,
+  }, info) => {
+    const base = await mkdtemp(join(await realpath(tmpdir()), "desk-branches-"))
+    const app = await launch(ko ? "ko" : "en", {}, ko ? 1 : 1.5)
+    try {
+      const work = join(base, "project")
+      await mkdir(work)
+      const { executable, args, options } = gitCommand(work)
+      const git = (...command: string[]) =>
+        execFileSync(
+          executable,
+          [...args, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", ...command],
+          options,
+        )
+      git("init", "--template=", "-q", "-b", "main")
+      const note = join(work, "notes.txt")
+      await writeFile(note, "original\n")
+      git("add", "notes.txt")
+      git("commit", "-qm", "base")
+      const topic = `topic/${"새로운-변경-".repeat(8)}draft`
+      git("branch", topic)
+      git("branch", "topic/검토")
+      git("pack-refs", "--all")
+      git("worktree", "add", "-q", "-b", "design", join(base, "other"))
+      await writeFile(note, "working\n")
+      const index = join(work, ".git", "index")
+      const before = await readFile(index)
+      const page = await app.firstWindow()
+      await app.evaluate(({ BrowserWindow, nativeTheme }, ko) => {
+        nativeTheme.themeSource = ko ? "light" : "dark"
+        BrowserWindow.getAllWindows()[0]?.setSize(ko ? 1536 : 640, ko ? 960 : 440)
+      }, ko)
+      await chooseFolder(app, work)
+      await button(page, ko ? "폴더 추가" : "Add folder").click()
+      await answer(await prompt(app), ko ? "폴더 신뢰" : "Trust folder")
+      await expect(
+        page.getByRole("combobox", { name: ko ? "프로젝트 권한" : "Project permissions" }),
+      ).toBeVisible()
+      const name = ko ? "변경 사항" : "Changes"
+      const tab = page.getByRole("tab", { name, exact: true })
+      if (!(await tab.isVisible())) await button(page, ko ? "오른쪽 패널" : "Right panel").click()
+      await tab.click()
+      const panel = page.getByRole("tabpanel", { name, exact: true })
+      await button(page, ko ? "Git 변경" : "Git changes").click()
+      await expect(panel).toContainText("notes.txt")
+      await panel.screenshot({ path: info.outputPath("branch-list.png") })
+      const toggle = button(page, ko ? "로컬 브랜치" : "Local branches")
+      await toggle.press("Enter")
+      const search = panel.getByRole("searchbox", { name: ko ? "브랜치 검색" : "Search branches" })
+      await expect(search).toBeFocused()
+      await expect(panel.getByRole("listitem").filter({ hasText: "main" })).toContainText(
+        ko ? "현재 위치" : "Current workspace",
+      )
+      await expect(panel.getByRole("listitem").filter({ hasText: "design" })).toContainText(
+        ko ? "다른 위치" : "Other workspace",
+      )
+      await expect(panel.getByRole("listitem")).toHaveCount(4)
+      await panel.screenshot({ path: info.outputPath("branch-results.png") })
+      await search.fill("none")
+      await expect(
+        panel
+          .getByRole("status")
+          .filter({ hasText: ko ? "일치하는 브랜치가 없습니다." : "No matching branches." }),
+      ).toBeVisible()
+      await search.fill("DRAFT")
+      const item = panel.getByRole("listitem")
+      await expect(item).toHaveCount(1)
+      await expect(item).toContainText(topic)
+      await item.scrollIntoViewIfNeeded()
+      expect(await item.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await panel.screenshot({ path: info.outputPath("branch-long.png") })
+      await search.press("Escape")
+      await expect(toggle).toBeFocused()
+      await expect(search).toHaveCount(0)
+      await writeFile(note, "external\n")
+      await page.emulateMedia({ forcedColors: "active" })
+      await toggle.press("Enter")
+      await expect(panel.getByRole("alert")).toContainText(ko ? "만료" : "out of date")
+      await expect(panel.getByText("design")).toHaveCount(0)
+      await panel.screenshot({ path: info.outputPath("branch-stale.png") })
+      await panel.getByRole("button", { name: ko ? "새로 고침" : "Refresh" }).click()
+      await toggle.click()
+      await expect(search).toBeFocused()
+      await expect(panel.getByRole("listitem")).toHaveCount(4)
+      await panel.screenshot({ path: info.outputPath("branch-recovered.png") })
+      expect(await readFile(index)).toEqual(before)
+      expect(await readFile(note, "utf8")).toBe("external\n")
+    } finally {
+      await app.close()
+      await rm(base, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
 
 test("R09-AC1 Git 변경에서 같은 파일의 두 범위를 구분하고 실제 인덱스와 디스크를 보존한다", async ({
   launch,
