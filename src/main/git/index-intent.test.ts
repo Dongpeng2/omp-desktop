@@ -3,7 +3,8 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { expect, test } from "vitest"
+import { expect, onTestFailed, test } from "vitest"
+import { failurePhases } from "../../../tests/fixtures/failure-phases"
 import { bindIndexLock, confirmIndexIntent, indexIntent } from "./index-intent"
 import { startWriter } from "./writer.fixture"
 
@@ -198,9 +199,13 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
     const args = JSON.stringify([approved, current, candidate.toString("hex")])
     using cleanup = new DisposableStack()
     cleanup.defer(() => rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
+    const time = failurePhases("boot")
+    onTestFailed(time.report)
     const { parent, closed, lines, finish } = await startWriter(home, writer, args, 4000)
+    time.next("wait-create")
     try {
       expect((await lines.next()).value).toBe("CREATE")
+      time.next("read-created")
       expect(reopen(path)).toStrictEqual({ ...approved, lockIdentity: null })
       const lock = { identity: after.identity, bytes: Buffer.alloc(0), mtime: "" }
       let index = before
@@ -215,29 +220,37 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
         }
       }
       if (step !== "created") {
+        time.next("wait-data")
         parent.stdin.write(`${lock.identity}\n`)
         const data = await lines.next()
         if (step === "reused") {
           expect(data.done).toBe(true)
+          time.next("wait-close")
           expect(await closed).toEqual([2, null])
+          time.next("reopen")
           expect(reopen(path)).toStrictEqual({ ...approved, lockIdentity: null })
           return
         }
         if (data.done) throw new Error("데이터 수신 전 종료")
         expect(data.value).toMatch(/^DATA [0-9a-f]+$/)
+        time.next("read-bound")
         expect(reopen(path)).toStrictEqual(bound)
         lock.bytes = Buffer.from(data.value.slice(5), "hex")
         expect(lock.bytes).toEqual(candidate)
         if (step !== "received") {
           lock.mtime = before.mtime
+          time.next("wait-go")
           parent.stdin.write("PREPARED\n")
           expect((await lines.next()).value).toBe("GO")
           if (step !== "prepared") index = { ...lock, lockIdentity: null }
         }
       }
+      time.next("stop-writer")
       if (step === "published") parent.stdin.write("PUBLISHED\n")
       else expect(parent.kill()).toBe(true)
+      time.next("wait-close")
       expect(await closed).toEqual(step === "published" ? [0, null] : [null, "SIGTERM"])
+      time.next("reopen")
       const saved = reopen(path)
       expect(saved).toStrictEqual(step === "created" ? { ...approved, lockIdentity: null } : bound)
       const observed = index === before ? { ...index, lockIdentity: lock.identity } : index
@@ -246,6 +259,13 @@ test.each(["created", "received", "prepared", "interrupted", "published", "reuse
           ? { index: "candidate", lock: "absent" }
           : { index: "original", lock: "unverified" },
       )
+    } catch (error) {
+      time.next(
+        error instanceof Error && error.name === "AssertionError"
+          ? "assertion-failed"
+          : "writer-failed",
+      )
+      throw error
     } finally {
       // 합성 인덱스는 다시 연 원장의 판독까지 4초 안에 확인한다.
       await finish(performance.now())
