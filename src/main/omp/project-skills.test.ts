@@ -197,6 +197,17 @@ test("R12-AC1 사용자 홈을 프로젝트로 선택해도 전역 폴더를 탐
   await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
 })
 
+test("R12-AC1 프로젝트 확인 전후 홈 환경이 모호하면 한도 초과와 구분해 거절한다", async () => {
+  const { base, cwd, ctx, add } = setup()
+  add("project-only")
+  const pending = projectSkills(ctx)
+  vi.stubEnv("HOMEPATH", cwd.slice(2))
+  await expect(pending).rejects.toMatchObject({ code: "profile" })
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "profile" })
+  stubHome(base)
+  await expect(projectSkills(ctx)).resolves.toEqual({ names: ["project-only"], hidden: 0 })
+})
+
 test("R12-AC1 홈의 정션 표기로도 프로젝트 확인에서 프로필 목록을 얻을 수 없다", async () => {
   const { ctx, base, cwd, add } = setup()
   add("profile-only")

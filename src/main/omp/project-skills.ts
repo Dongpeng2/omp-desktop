@@ -52,8 +52,15 @@ export async function projectSkills(ctx: WorkspaceContext) {
     for (const home of [process.env.USERPROFILE, process.env.HOME]) {
       if (home && !relative(home, root.displayPath)) throw new DesktopError("denied")
     }
-    if (inspectRoot(profileHome(process.env)).identity === rootIdentity)
-      throw new DesktopError("denied")
+    let home: string
+    try {
+      home = profileHome(process.env)
+    } catch (error) {
+      if (error instanceof DesktopError && error.code === "unsupported")
+        throw new DesktopError("profile")
+      throw error
+    }
+    if (inspectRoot(home).identity === rootIdentity) throw new DesktopError("denied")
   }
   denyHome()
   const result = await discover(root, (path) => {

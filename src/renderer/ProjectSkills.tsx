@@ -96,7 +96,7 @@ function SkillFolders(props: { ko: boolean } & (Project | { connected: boolean }
             ? ko
               ? "폴더 항목 수나 문서 크기가 확인 한도를 넘었습니다."
               : "Too many entries or Skill files too large to inspect."
-            : code === "denied" || code === "stale"
+            : code === "denied" || code === "stale" || code === "profile"
               ? explanations[code][ko ? 0 : 1]
               : ko
                 ? "목록을 확인하지 못했습니다. 폴더 구성을 확인한 뒤 다시 시도하세요."

@@ -9,6 +9,52 @@ async function addSkill(folder: string, name: string) {
   await writeFile(join(folder, name, "SKILL.md"), "---\nname: not-the-folder\n---\nprivate-note\n")
 }
 
+test("R12-AC1 프로젝트 확인 중 홈 환경이 모호하면 원인을 알리고 이전 목록을 지운다", async ({
+  home,
+  project,
+  launch,
+}, info) => {
+  const app = await launch("ko", {}, 1)
+  const page = await app.firstWindow()
+  await app.evaluate(({ BrowserWindow, nativeTheme }) => {
+    nativeTheme.themeSource = "light"
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1536, 960)
+  })
+  await chooseFolder(app, project)
+  await button(page, "폴더 추가").click()
+  await answer(await prompt(app, "이 폴더를 신뢰할까요?"), "폴더 신뢰")
+  await expect(page.getByRole("combobox", { name: "프로젝트 권한" })).toBeVisible()
+  await addSkill(join(project, ".agents", "skills"), "project-only")
+  await page.keyboard.press("Control+Comma")
+  await button(page, "Skills").click()
+  const scope = page.getByRole("region", { name: "현재 프로젝트" })
+  const items = scope.getByRole("listitem")
+  await button(page, "파일 확인").press("Enter")
+  await expect(items).toHaveText(["project-only"])
+
+  // 격리한 Electron 프로세스에서만 USERPROFILE과 다른 홈 경로를 지정한다.
+  await app.evaluate((_, path) => {
+    process.env.HOMEPATH = path
+  }, home.slice(2))
+  await scope.getByRole("button", { name: "다시 확인", exact: true }).press("Enter")
+  const alert = scope.getByRole("alert")
+  await expect(alert).toBeInViewport()
+  await expect(items).toHaveCount(0)
+  await expect(scope.locator("time")).toHaveCount(0)
+  await expect(scope.getByRole("button", { name: "다시 시도", exact: true })).toBeFocused()
+  await page.screenshot({ path: info.outputPath("project-home-error.png") })
+  await expect(alert).toContainText("OMP 프로필과 환경 설정", { timeout: 1500 })
+  await expect(alert).not.toContainText("한도")
+
+  await app.evaluate((_, path) => {
+    process.env.HOMEPATH = path
+  }, join(home, "profile").slice(2))
+  await page.keyboard.press("Enter")
+  await expect(items).toHaveText(["project-only"])
+  await expect(alert).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath("project-home-recovered.png") })
+})
+
 test("R12-AC1 현재 작업 위치에서 직접 확인한 Skill만 필터하고 오류 뒤에는 목록을 지운다", async ({
   project: toolRoot,
   launch,
