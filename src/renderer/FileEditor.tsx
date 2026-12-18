@@ -55,13 +55,14 @@ type Props = {
   ko: boolean
   target: FileTarget
   entry: FileEntry
+  inspectionId?: string
   onClose: () => void
   onComment?: (code: CodeSelection) => void
 }
 type Command = "close" | "discard" | "save" | "editor"
 type Step = "read" | "draft" | Command
 
-function session({ target, entry, onClose }: Props, update: () => void) {
+function session({ target, entry, inspectionId, onClose }: Props, update: () => void) {
   let file: DocumentView | undefined
   let text = ""
   let encrypted = ""
@@ -81,7 +82,7 @@ function session({ target, entry, onClose }: Props, update: () => void) {
   async function execute(step: Step, body: string) {
     const api = window.desktop.files
     if (!file) {
-      const reply = await api.read({ ...target, path: entry.path })
+      const reply = await api.read({ ...target, path: entry.path, inspectionId })
       if (!reply.ok) return reply.error.code
       accept(reply.data)
       text = encrypted
@@ -248,6 +249,7 @@ export function FileEditor(props: Props) {
   const [, update] = useReducer((n: number) => n + 1, 0)
   const [editor] = useState(() => session(props, update))
   const { file, text, failure, requested, dirty, busy, composing, saved } = editor.view()
+  const inspectAgain = props.inspectionId && failure?.step === "read"
   const input = useRef<HTMLTextAreaElement>(null)
   const [copy, setCopy] = useState<"done" | "manual">()
   const [preview, setPreview] = useState(false)
@@ -403,15 +405,26 @@ export function FileEditor(props: Props) {
           role={failure.code === "cancelled" ? "status" : "alert"}
         >
           <span>{issue(ko, failure)}</span>
-          {(failure.step === "read" || failure.step === "draft" || failure.step === "close") && (
-            <button
-              type="button"
-              onClick={() =>
-                editor.request(failure.step === "close" ? "close" : undefined, input.current?.value)
-              }
-            >
-              {ko ? "다시 시도" : "Retry"}
-            </button>
+          {inspectAgain ? (
+            <span>
+              {ko
+                ? "닫고 설정의 Skills에서 다시 확인하세요."
+                : "Close and inspect again in Settings → Skills."}
+            </span>
+          ) : (
+            (failure.step === "read" || failure.step === "draft" || failure.step === "close") && (
+              <button
+                type="button"
+                onClick={() =>
+                  editor.request(
+                    failure.step === "close" ? "close" : undefined,
+                    input.current?.value,
+                  )
+                }
+              >
+                {ko ? "다시 시도" : "Retry"}
+              </button>
+            )
           )}
         </div>
       )}
