@@ -283,9 +283,10 @@ test("R11-AC7 전역을 바꾸지 않고 비교하며 검색 후에는 늦게 �
   }
   const runtime = {
     settingsSource: vi.fn().mockResolvedValue(v0),
-    recordedSettings: vi
-      .fn()
-      .mockResolvedValue({ ok: true, data: { global: saved, project: saved } }),
+    recordedSettings: vi.fn().mockResolvedValue({
+      ok: true,
+      data: { global: saved, project: { ...saved, colorBlindMode: "unknown" } },
+    }),
     previewSetting: vi.fn().mockReturnValueOnce(late.promise),
   }
   vi.stubGlobal("desktop", { runtime })
@@ -295,6 +296,7 @@ test("R11-AC7 전역을 바꾸지 않고 비교하며 검색 후에는 늦게 �
   const open = screen.getAllByRole("button", { name: /전역 변경 비교/ })
   expect(open).toHaveLength(1)
   await user.click(open[0] as HTMLElement)
+  expect(screen.getByText(/프로젝트 기록이 우선할 수 있습니다/)).toBeTruthy()
   expect(runtime.previewSetting).not.toHaveBeenCalled()
   await user.click(screen.getByRole("button", { name: "해제" }))
   expect(runtime.previewSetting).toHaveBeenCalledWith({

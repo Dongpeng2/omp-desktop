@@ -579,6 +579,7 @@ test("R11-AC7 실제 설치본과 연결한 뒤 요청한 두 파일의 기록�
   const result = records.getByRole("status")
   await button(page, "Off").press("Enter")
   await expect(result).toContainText("On → Off")
+  await expect(records.getByText(/project record may take precedence/)).toBeInViewport({ ratio: 1 })
   await expect(result).toContainText("Not saved")
   await expect(result).toBeInViewport({ ratio: 1 })
   await expect(button(page, "Off")).toBeFocused()

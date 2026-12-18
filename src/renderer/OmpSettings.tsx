@@ -600,7 +600,7 @@ function RecordRows({
                             </>
                           )}
                     </p>
-                    {typeof records.project[id] === "boolean" && (
+                    {records.project[id] !== "absent" && records.project[id] !== "unset" && (
                       <p className="hint">
                         {ko
                           ? "프로젝트 기록이 우선할 수 있습니다. 적용 여부는 확인하지 않았습니다."
