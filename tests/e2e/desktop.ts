@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { test as base } from "@playwright/test"
 import { type ElectronApplication, _electron as electron } from "playwright"
 
@@ -50,6 +50,7 @@ export const test = base.extend<{
     lang?: string,
     env?: Record<string, string>,
     scale?: number,
+    observe?: "network",
   ) => Promise<ElectronApplication>
 }>({
   folders: async ({ browserName }, use) => {
@@ -79,8 +80,27 @@ export const test = base.extend<{
     let stopping = false
     let pending: Promise<ElectronApplication | undefined> | undefined
     // 본문 만료로 정리가 먼저 시작돼도 생성한 자식은 실행기가 인계받아 닫는다.
-    async function acquire(options: ReturnType<typeof desktopOptions>) {
+    async function acquire(options: ReturnType<typeof desktopOptions>, observe?: "network") {
       await app?.close()
+      if (observe === "network") {
+        // CJS 파일을 바로 열면 app.getVersion()이 Electron 버전으로 바뀐다.
+        const dir = join(home, "app")
+        const { name, productName, version, main } = JSON.parse(
+          await readFile("package.json", "utf8"),
+        )
+        await mkdir(dir)
+        await writeFile(
+          join(dir, "package.json"),
+          JSON.stringify({ name, productName, version, main: "index.cjs" }),
+        )
+        await writeFile(
+          join(dir, "index.cjs"),
+          [resolve("tests/e2e/network.cjs"), resolve(main)]
+            .map((file) => `require(${JSON.stringify(file)})`)
+            .join("\n"),
+        )
+        options.args[0] = dir
+      }
       if (stopping) return
       const current = await electron.launch(options)
       app = current
@@ -109,9 +129,9 @@ export const test = base.extend<{
     try {
       await mkdir(join(home, "profile", ".omp", "agent"), { recursive: true })
       folders.inUse = true
-      await use(async (lang = "ko", env = {}, scale) => {
+      await use(async (lang = "ko", env = {}, scale, observe) => {
         if (stopping || pending) throw Error("앱을 실행할 수 없는 상태입니다.")
-        pending = acquire(desktopOptions(home, lang, env, scale))
+        pending = acquire(desktopOptions(home, lang, env, scale), observe)
         const current = await pending
         pending = undefined
         if (stopping || !current) throw Error("앱을 실행하던 시험이 종료됐습니다.")
