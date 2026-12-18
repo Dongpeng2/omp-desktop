@@ -25,6 +25,7 @@ function setup(data: GitListing) {
   type Api = Window["desktop"]["changes"]
   const changes = {
     list: vi.fn<Api["list"]>().mockResolvedValue(ok(data)),
+    branches: vi.fn<Api["branches"]>(),
     diff: vi.fn<Api["diff"]>(),
     preview: vi.fn<Api["preview"]>(),
   }
@@ -35,6 +36,37 @@ function setup(data: GitListing) {
 function button(name: string | RegExp) {
   return screen.getByRole("button", { name })
 }
+
+test("R09-AC4 브랜치 접기와 변경 목록 갱신 뒤 늦은 답을 버리고 거절과 빈 목록을 구별한다", async () => {
+  const api = setup(clean)
+  const user = userEvent.setup()
+  render(<ChangesPanel ko link={link} />)
+  await user.click(button("Git 변경"))
+  const open = await screen.findByRole("button", { name: "로컬 브랜치" })
+  expect(api.branches).not.toHaveBeenCalled()
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof api.branches>>>()
+  api.branches
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValue(ok({ detached: true, items: [] }))
+  await user.click(open)
+  expect(api.branches).toHaveBeenCalledExactlyOnceWith({ link, revision: clean.revision })
+  await user.keyboard("{Escape}")
+  expect(document.activeElement).toBe(open)
+  await user.click(open)
+  expect((await screen.findByRole("alert")).textContent).toContain("연결이 끊겼습니다")
+  await act(async () =>
+    pending.resolve(
+      ok({ detached: false, items: [{ name: "old", position: "other", unborn: false }] }),
+    ),
+  )
+  expect(screen.queryByText("old")).toBeNull()
+  await user.click(button("새로 고침"))
+  await user.click(await screen.findByRole("button", { name: "로컬 브랜치" }))
+  expect(await screen.findByText("로컬 브랜치가 없습니다.")).toBeTruthy()
+  expect(screen.getByText("분리된 HEAD")).toBeTruthy()
+  expect(screen.queryByRole("alert")).toBeNull()
+})
 
 test("R09-AC1 기본 체크포인트를 유지하고 직접 연 Git 조회에서만 로컬 폴더와 변경 없음을 구별한다", async () => {
   const api = setup({ local: true })
