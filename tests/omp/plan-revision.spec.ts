@@ -1,9 +1,10 @@
-import { readdir } from "node:fs/promises"
+import { readdir, readFile, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 import { answer, field, prompt } from "../e2e/consent"
 import { button, connect, create } from "./actions"
 import { expect, test } from "./chat-fixture"
 
-test("R05-AC5 수정 요청 뒤 새 계획만 검토하고 구현 확인을 취소한 뒤 거절한다", async ({
+test("R05-AC5 수정 요청 뒤 구현 확인을 취소해도 대화·다른 초안·파일을 지킨다", async ({
   launch,
   ompEnv,
   project: workspace,
@@ -11,9 +12,17 @@ test("R05-AC5 수정 요청 뒤 새 계획만 검토하고 구현 확인을 취�
 }, info) => {
   const app = await launch("ko", ompEnv)
   const page = await connect(app, workspace)
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  const other = "배포 기록"
+  const draft = "다음 배포에 포함할 문구는 아직 보내지 않음"
+  await create(page, other)
+  await input.fill(draft)
+  await expect(input).toHaveValue(draft)
+
+  await button(page, "새 작업").click()
   const session = "안내서 계획"
   await create(page, session)
-  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  await expect(input).toHaveValue("")
   const tools = page.getByRole("combobox", { name: "도구 모드" })
   const permission = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
   const plan = page.getByRole("dialog", { name: "계획안" })
@@ -23,7 +32,16 @@ test("R05-AC5 수정 요청 뒤 새 계획만 검토하고 구현 확인을 취�
   await expect(tools).toHaveValue("plan")
   expect(await readdir(workspace)).toEqual([])
 
-  await input.fill("설치 안내서 계획을 세워 주세요")
+  const file = "안내서.txt"
+  const original = Buffer.from("기존 설치 안내\r\n작성 중인 문구\n")
+  await writeFile(join(workspace, file), original, { flag: "wx" })
+  async function expectUnchanged() {
+    expect(await readdir(workspace)).toEqual([file])
+    expect(await readFile(join(workspace, file))).toEqual(original)
+  }
+
+  const request = "설치 안내서 계획을 세워 주세요"
+  await input.fill(request)
   await expect(button(page, "전송")).toBeEnabled()
   await input.press("Enter")
   await expect.poll(() => chat.calls.length).toBe(1)
@@ -87,12 +105,14 @@ test("R05-AC5 수정 요청 뒤 새 계획만 검토하고 구현 확인을 취�
     latest.replaceAll("\n", "⟦U+000A⟧\n"),
   )
   expect(chat.calls).toHaveLength(4)
+  await expectUnchanged()
   await confirm.screenshot({ path: info.outputPath("confirm-revision.png") })
   await answer(confirm, "구현 시작", false)
   await expect(button(page, "요청 검토")).toBeEnabled()
   await expect(goal).toHaveValue("시작 안내")
   await expect(page.getByRole("alert")).toHaveCount(0)
   expect(chat.calls).toHaveLength(4)
+  await expectUnchanged()
   await page.screenshot({ path: info.outputPath("cancelled-revision.png") })
 
   await button(page, "계획 거절").click()
@@ -103,8 +123,30 @@ test("R05-AC5 수정 요청 뒤 새 계획만 검토하고 구현 확인을 취�
   await expect(input).toHaveValue("")
   await expect(page.getByRole("alert")).toHaveCount(0)
   await page.screenshot({ path: info.outputPath("rejected-plan.png") })
-  expect(await readdir(workspace)).toEqual([])
+  await expectUnchanged()
   expect(chat.calls).toHaveLength(4)
-  for (const call of chat.calls)
+
+  await button(page, other).click()
+  await expect(button(page, other)).toHaveAttribute("aria-current", "true")
+  await expect(input).toHaveValue(draft)
+  await expect(tools).toHaveValue("off")
+  await expect(page.getByText("저장된 대화가 없습니다.", { exact: true })).toBeVisible()
+  await expect(button(page, "계획 검토")).toHaveCount(0)
+
+  await button(page, session).click()
+  await expect(button(page, session)).toHaveAttribute("aria-current", "true")
+  await expect(tools).toHaveValue("plan")
+  await expect(input).toHaveValue("")
+  const history = page.getByRole("region", { name: "대화 이력" })
+  await expect(history.getByText("수정한 계획을 확인해 주세요", { exact: true })).toBeVisible()
+  await expect(history.getByText(revision, { exact: true })).toBeVisible()
+  const start = button(page, "처음으로 이동")
+  if (await start.isVisible()) await start.click()
+  await expect(history.getByText(request, { exact: true })).toBeVisible()
+  await expect(history.getByText("설치 계획을 확인해 주세요", { exact: true })).toBeVisible()
+  expect(chat.calls).toHaveLength(4)
+  for (const call of chat.calls) {
     expect(JSON.stringify(call.tools ?? [])).not.toContain("desk_change")
+    expect(JSON.stringify(call.messages)).not.toContain(draft)
+  }
 })

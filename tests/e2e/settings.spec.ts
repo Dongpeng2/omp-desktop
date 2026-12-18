@@ -215,6 +215,58 @@ test("R01-AC6 충돌한 명령을 알려 주고 재실행 후 새 조합만 실�
   await expect(reopened.getByRole("searchbox")).toBeFocused()
 })
 
+test("AT01 언어·테마·패널과 단축키를 함께 바꾼 뒤 새 키로 설정을 찾아 복귀한다", async ({
+  launch,
+}, info) => {
+  const app = await launch("ko", {}, 1)
+  const page = await app.firstWindow()
+  await app.evaluate(({ BrowserWindow, nativeTheme }) => {
+    nativeTheme.themeSource = "light"
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1536, 960)
+  })
+  const left = page.getByRole("separator", { name: "왼쪽 패널 너비" })
+  const width = Number(await left.getAttribute("aria-valuenow")) - 8
+  await left.press("ArrowLeft")
+  await expect(left).toHaveAttribute("aria-valuenow", String(width))
+  await page.keyboard.press("Control+Comma")
+  await expect(page.getByRole("searchbox", { name: "설정 검색" })).toBeFocused()
+  await page.screenshot({ path: info.outputPath("general-ko.png") })
+  await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+  await page.getByRole("combobox", { name: "Theme" }).selectOption("dark")
+  const search = page.getByRole("searchbox", { name: "Search settings" })
+  await search.fill("Command palette")
+  await search.press("Enter")
+  await page.getByRole("textbox", { name: "Command palette" }).press("Control+Shift+p")
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("separator", { name: "Left panel width" })).toBeFocused()
+
+  const next = await launch("ko", {}, 1.5)
+  await next.evaluate(({ BrowserWindow, nativeTheme }) => {
+    nativeTheme.themeSource = "light"
+    BrowserWindow.getAllWindows()[0]?.setContentSize(640, 440)
+  })
+  const reopened = await next.firstWindow()
+  const handle = reopened.getByRole("separator", { name: "Left panel width" })
+  await expect(handle).toHaveAttribute("aria-valuenow", String(width))
+  await expect(reopened.getByRole("main")).toHaveCSS("background-color", "rgb(23, 29, 38)")
+  await handle.press("Control+Shift+p")
+  await expect(reopened.getByRole("searchbox", { name: "Search commands" })).toBeFocused()
+  await reopened.keyboard.type("Settings")
+  await reopened.keyboard.press("Enter")
+  await expect(reopened.getByRole("searchbox", { name: "Search settings" })).toBeFocused()
+  await reopened.keyboard.type("Command palette")
+  await reopened.keyboard.press("Enter")
+  const category = reopened.getByRole("button", { name: "Shortcuts", exact: true })
+  await expect(category).toBeFocused()
+  await expect(category).toBeInViewport({ ratio: 1 })
+  await expect(reopened.getByRole("textbox", { name: "Command palette" })).toHaveValue(
+    "Ctrl+Shift+P",
+  )
+  await reopened.screenshot({ path: info.outputPath("shortcuts-en.png") })
+  await reopened.keyboard.press("Escape")
+  await expect(handle).toBeFocused()
+})
+
 test("R01-AC2 / R15-AC2 손상된 설정은 자동 저장·창 종료 시에도 보존한다", async ({
   home,
   launch,
