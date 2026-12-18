@@ -126,6 +126,12 @@
   border-radius: 0;
   border-inline: 0;
 }
+.file-panes .file-original {
+  background: var(--bg);
+}
+.file-panes:has(.file-original) > div {
+  min-height: 96px;
+}
 .file-preview.turns {
   max-width: none;
   margin-inline: 0;

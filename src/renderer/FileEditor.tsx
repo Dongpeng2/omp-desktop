@@ -6,6 +6,7 @@ import {
   type SyntheticEvent,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -261,6 +262,15 @@ const skillMessages = {
   ],
 }
 
+function firstDifference(original: string, text: string) {
+  if (original === text) return
+  let line = 1
+  for (let i = 0; original[i] === text[i]; i++) {
+    if (text[i] === "\n") line++
+  }
+  return line
+}
+
 export function FileEditor(props: Props) {
   const { ko, entry, onComment } = props
   const [, update] = useReducer((n: number) => n + 1, 0)
@@ -269,11 +279,23 @@ export function FileEditor(props: Props) {
   const inspectAgain = props.inspectionId && failure?.step === "read"
   const input = useRef<HTMLTextAreaElement>(null)
   const [copy, setCopy] = useState<"done" | "manual">()
-  const [preview, setPreview] = useState(false)
+  const [mode, setMode] = useState<"source" | "preview" | "compare">("source")
+  const preview = mode === "preview"
+  const canCompare =
+    file && !file.conflict && /^\.agents\/skills\/[^/]+\/SKILL\.md$/.test(file.relativePath)
+  const comparing = canCompare && mode === "compare"
+  const original = comparing ? file.original : undefined
+  const baseline = useMemo(() => original?.replace(/\r\n?/g, "\n"), [original])
+  const difference = useMemo(
+    () => (baseline === undefined ? undefined : firstDifference(baseline, text)),
+    [baseline, text],
+  )
   const [skill, setSkill] = useState<ReturnType<typeof inspectSkillDocument>>()
   const [selected, setSelected] = useState(false)
   useLayoutEffect(() => {
-    if (file?.conflict) setPreview(false)
+    if (!file?.conflict) return
+    setMode("source")
+    if (document.activeElement === document.body) input.current?.focus()
   }, [file?.conflict])
   useLayoutEffect(() => {
     if (copy === "manual") {
@@ -321,7 +343,7 @@ export function FileEditor(props: Props) {
       await navigator.clipboard.writeText(text)
       if (editor.view().text === text) setCopy("done")
     } catch {
-      setPreview(false)
+      setMode("source")
       setCopy("manual")
     }
   }
@@ -374,17 +396,27 @@ export function FileEditor(props: Props) {
       </header>
       {file && (
         <div className="file-toolbar actions">
-          <button type="button" aria-pressed={!preview} onClick={() => setPreview(false)}>
+          <button type="button" aria-pressed={mode === "source"} onClick={() => setMode("source")}>
             {ko ? "원문" : "Source"}
           </button>
           <button
             type="button"
             aria-pressed={preview}
             disabled={composing}
-            onClick={() => setPreview(true)}
+            onClick={() => setMode("preview")}
           >
             {ko ? "미리 보기" : "Preview"}
           </button>
+          {canCompare && (
+            <button
+              type="button"
+              aria-pressed={comparing}
+              disabled={composing}
+              onClick={() => setMode("compare")}
+            >
+              {ko ? "원본 비교" : "Compare original"}
+            </button>
+          )}
           {props.inspectionId && !preview && !file.conflict && (
             <button
               type="button"
@@ -481,6 +513,20 @@ export function FileEditor(props: Props) {
                   {ko ? "편집본" : "Your edits"} · {file.bom ? "UTF-8 BOM" : "UTF-8"}
                 </h2>
               )}
+              {comparing && (
+                <h2>
+                  {ko ? "편집본" : "Your edits"} ·{" "}
+                  <span>
+                    {difference
+                      ? ko
+                        ? `처음 다른 줄: ${difference}`
+                        : `First difference: line ${difference}`
+                      : ko
+                        ? "본문 동일"
+                        : "Same text"}
+                  </span>
+                </h2>
+              )}
               {preview && <FilePreview ko={ko} path={entry.path} text={text} />}
               <textarea
                 hidden={preview}
@@ -512,6 +558,19 @@ export function FileEditor(props: Props) {
                   {ko ? "디스크 파일" : "On disk"} · {file.currentBom ? "UTF-8 BOM" : "UTF-8"}
                 </h2>
                 <pre>{file.current}</pre>
+              </div>
+            )}
+            {comparing && (
+              <div>
+                <h2>{ko ? "불러온 원본 · 읽기 전용" : "Loaded original · Read-only"}</h2>
+                <textarea
+                  className="file-original"
+                  aria-label={ko ? "불러온 원본" : "Loaded original"}
+                  readOnly
+                  spellCheck={false}
+                  wrap="off"
+                  value={baseline}
+                />
               </div>
             )}
           </div>
