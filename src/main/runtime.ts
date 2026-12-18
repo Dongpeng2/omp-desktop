@@ -10,6 +10,7 @@ import {
   agentDefinitionsApi,
   closeAgentDefinitionsApi,
   compareAgentDefinitionApi,
+  previewAgentDefinitionDeleteApi,
 } from "../shared/agent-definitions"
 import { catalogApi } from "../shared/catalog"
 import type { ModelChoice } from "../shared/chat"
@@ -279,7 +280,7 @@ export class Runtime {
     }
   }
 
-  private definitionConsent(compare: boolean) {
+  private definitionConsent(action: "view" | "compare" | "removal") {
     return (scope: "project" | "user", name: string) => {
       const ko = this.korean()
       const field = {
@@ -289,23 +290,32 @@ export class Runtime {
       return confirm(
         this.win,
         ko,
-        compare
+        action === "removal"
           ? {
-              title: ko ? "변경 전후를 비교할까요?" : "Compare your changes?",
+              title: ko ? "삭제 시 영향을 확인할까요?" : "Preview removal?",
               fields: [field],
               notice: ko
-                ? "원문 일부를 다시 표시합니다. 제안은 저장되거나 OMP로 전송되지 않습니다."
-                : "Parts of the original will be shown again. Your changes won’t be saved or sent to OMP.",
-              action: ko ? "비교" : "Compare",
+                ? "프로젝트와 사용자 폴더에서 같은 이름의 정의가 남을지 확인합니다. 저장하거나 삭제하지 않으며 OMP로 보내지 않습니다."
+                : "Check whether a definition with this name would remain in the project or user folder. Nothing will be saved, deleted, or sent to OMP.",
+              action: ko ? "영향 확인" : "Preview impact",
             }
-          : {
-              title: ko ? "정의 본문을 열까요?" : "View definition text?",
-              fields: [field],
-              notice: ko
-                ? "민감한 내용이 포함될 수 있습니다. 화면에만 표시하며 OMP로 전송하지 않습니다."
-                : "May contain sensitive information. Shown here only, not sent to OMP.",
-              action: ko ? "본문 보기" : "View text",
-            },
+          : action === "compare"
+            ? {
+                title: ko ? "변경 전후를 비교할까요?" : "Compare your changes?",
+                fields: [field],
+                notice: ko
+                  ? "원문 일부를 다시 표시합니다. 제안은 저장되거나 OMP로 전송되지 않습니다."
+                  : "Parts of the original will be shown again. Your changes won’t be saved or sent to OMP.",
+                action: ko ? "비교" : "Compare",
+              }
+            : {
+                title: ko ? "정의 본문을 열까요?" : "View definition text?",
+                fields: [field],
+                notice: ko
+                  ? "민감한 내용이 포함될 수 있습니다. 화면에만 표시하며 OMP로 전송하지 않습니다."
+                  : "May contain sensitive information. Shown here only, not sent to OMP.",
+                action: ko ? "본문 보기" : "View text",
+              },
       )
     }
   }
@@ -377,10 +387,13 @@ export class Runtime {
       return null
     })
     handle(agentDefinitionBodyApi, ({ id }) =>
-      this.definitions.body(id, this.definitionConsent(false)),
+      this.definitions.body(id, this.definitionConsent("view")),
     )
     handle(compareAgentDefinitionApi, (input) =>
-      this.definitions.compare(input, this.definitionConsent(true)),
+      this.definitions.compare(input, this.definitionConsent("compare")),
+    )
+    handle(previewAgentDefinitionDeleteApi, ({ id }) =>
+      this.definitions.deletionImpact(id, this.definitionConsent("removal")),
     )
     handle(runtimeApi.inspect, () => this.exclusive(() => this.inspect()))
     handle(runtimeApi.select, ({ candidateId }) =>

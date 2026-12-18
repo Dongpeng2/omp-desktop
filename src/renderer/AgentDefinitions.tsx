@@ -72,7 +72,12 @@ export function AgentDefinitions({
   trusted: boolean
 }) {
   const [result, setResult] = useState<AgentSummary[] | ErrorCode | "loading">()
-  const [body, setBody] = useState<{ id: string; text?: string; data?: AgentDefinitionBody }>()
+  const [body, setBody] = useState<{
+    id: string
+    text?: string
+    data?: AgentDefinitionBody
+    impact?: boolean | "loading"
+  }>()
   const [proposal, setProposal] = useState<DraftSource>()
   const request = useRef(0)
   const scan = useRef<HTMLButtonElement>(null)
@@ -93,6 +98,22 @@ export function AgentDefinitions({
     const reply = await window.desktop.runtime.agentDefinitions({}).catch(() => null)
     if (token === request.current)
       setResult(reply?.ok ? reply.data : (reply?.error.code ?? "disconnected"))
+  }
+  async function impact(id: string) {
+    if (!body || body.id !== id || proposal || body.impact === "loading") return
+    const token = ++request.current
+    setBody({ ...body, impact: "loading" })
+    const reply = await window.desktop.runtime
+      .previewAgentDefinitionDelete({ id })
+      .catch(() => null)
+    if (token !== request.current) return
+    if (reply?.ok || reply?.error.code === "cancelled") {
+      setBody({ ...body, impact: reply.ok ? reply.data.userSameName : undefined })
+      return
+    }
+    setBody(undefined)
+    setResult(reply?.error.code ?? "disconnected")
+    scan.current?.focus()
   }
   async function show(id: string) {
     const token = ++request.current
@@ -229,7 +250,10 @@ export function AgentDefinitions({
                                       opening
                                         ? undefined
                                         : expanded
-                                          ? () => setBody(undefined)
+                                          ? () => {
+                                              request.current++
+                                              setBody(undefined)
+                                            }
                                           : () => show(item.id)
                                     }
                                   >
@@ -269,8 +293,10 @@ export function AgentDefinitions({
                             (body.data.editableBody || body.data.editableDescription) && (
                               <button
                                 type="button"
-                                className="secondary mt-2"
+                                className="secondary mt-2 mr-2"
+                                disabled={body.impact === "loading"}
                                 onClick={() => {
+                                  setBody({ ...body, impact: undefined })
                                   if (body.data)
                                     setProposal({
                                       id: item.id,
@@ -283,6 +309,47 @@ export function AgentDefinitions({
                               >
                                 {ko ? "수정안 작성" : "Draft changes"}
                               </button>
+                            )}
+                          {expanded &&
+                            "name" in item &&
+                            scope === "project" &&
+                            item.declaresEmptyTools && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="secondary mt-2"
+                                  aria-disabled={
+                                    body.impact === "loading" || !!proposal || undefined
+                                  }
+                                  onClick={() => impact(item.id)}
+                                >
+                                  {ko ? "삭제 시 영향 확인" : "Preview removal"}
+                                </button>
+                                {body.impact !== undefined && (
+                                  <p ref={revealBody} className="hint mt-2" role="status">
+                                    {body.impact === "loading" ? (
+                                      ko ? (
+                                        "확인 중…"
+                                      ) : (
+                                        "Checking…"
+                                      )
+                                    ) : (
+                                      <>
+                                        {body.impact
+                                          ? ko
+                                            ? "삭제해도 사용자 폴더에 같은 이름의 정의가 남습니다."
+                                            : "A user definition with this name would remain."
+                                          : ko
+                                            ? "삭제하면 확인한 두 폴더에 같은 이름의 정의가 남지 않습니다."
+                                            : "Neither checked folder would have a definition with this name."}
+                                        {ko
+                                          ? " 저장하거나 삭제하지 않았습니다. OMP의 실제 선택은 다를 수 있습니다."
+                                          : " Nothing was saved or deleted. OMP may select differently."}
+                                      </>
+                                    )}
+                                  </p>
+                                )}
+                              </>
                             )}
                         </li>
                       )
