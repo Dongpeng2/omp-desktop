@@ -37,7 +37,11 @@ export function categoryNames(ko: boolean) {
 export type SettingsPage = keyof ReturnType<typeof categoryNames>
 
 function revealCategory(button: HTMLButtonElement | null) {
-  button?.scrollIntoView?.({ block: "nearest" })
+  if (!button) return
+  const reveal = () => button.scrollIntoView?.({ block: "nearest" })
+  reveal()
+  window.addEventListener("resize", reveal)
+  return () => window.removeEventListener("resize", reveal)
 }
 
 export function SettingsDialog({
