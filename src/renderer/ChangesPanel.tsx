@@ -321,62 +321,64 @@ function StagedChanges({
             <strong>{label}</strong>
             <Close ko={ko} onClose={close} />
           </div>
-          {review.error === "unsupported" ? (
-            <p role="alert">
-              {ko
-                ? "비교할 수 없는 파일이나 충돌이 있어 스테이징 전체를 확인할 수 없습니다."
-                : "Unsupported files or conflicts prevent a complete review."}
-            </p>
-          ) : review.error ? (
-            <Problem ko={ko} code={review.error} />
-          ) : !data ? (
-            <p role="status">{ko ? "스테이징 확인 중…" : "Checking staged changes…"}</p>
-          ) : (
-            <>
-              <p>
-                {ko ? "브랜치: " : "Branch: "}
-                <bdi>{data.branch ?? (ko ? "분리된 HEAD" : "Detached HEAD")}</bdi>
-              </p>
-              <p>
-                {ko ? "로컬 작성자 후보: " : "Local author candidate: "}
-                {data.author ? (
-                  <>
-                    <bdi>{data.author.name}</bdi> &lt;<bdi>{data.author.email}</bdi>&gt;
-                  </>
-                ) : ko ? (
-                  "작성자 확인 불가"
-                ) : (
-                  "Author unavailable"
-                )}
-              </p>
-              <p className="hint">
+          <div className="staged-body">
+            {review.error === "unsupported" ? (
+              <p role="alert">
                 {ko
-                  ? "이 저장소에 설정된 값입니다. 실제 커밋 작성자나 GitHub 계정을 확인한 것은 아닙니다."
-                  : "Repository settings only. Neither the final commit author nor the GitHub account is verified."}
+                  ? "비교할 수 없는 파일이나 충돌이 있어 스테이징 전체를 확인할 수 없습니다."
+                  : "Unsupported files or conflicts prevent a complete review."}
               </p>
-              {!data.files.length ? (
-                <p role="status">{ko ? "스테이징한 파일이 없습니다." : "No staged files."}</p>
-              ) : (
-                <>
-                  <strong>
-                    {ko ? "스테이징" : "Staged"} ({data.files.length})
-                  </strong>
-                  <Pages ko={ko} count={Math.ceil(data.files.length / pageSize)} files>
-                    {(page) => (
-                      <ul>
-                        {data.files.slice(page * pageSize, (page + 1) * pageSize).map((file) => (
-                          <li className="changes-file actions" key={file.path}>
-                            <bdi>{file.path}</bdi>
-                            <span>{status[file.staged]}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </Pages>
-                </>
-              )}
-            </>
-          )}
+            ) : review.error ? (
+              <Problem ko={ko} code={review.error} />
+            ) : !data ? (
+              <p role="status">{ko ? "스테이징 확인 중…" : "Checking staged changes…"}</p>
+            ) : (
+              <>
+                <p>
+                  {ko ? "브랜치: " : "Branch: "}
+                  <bdi>{data.branch ?? (ko ? "분리된 HEAD" : "Detached HEAD")}</bdi>
+                </p>
+                <p>
+                  {ko ? "로컬 작성자 후보: " : "Local author candidate: "}
+                  {data.author ? (
+                    <>
+                      <bdi>{data.author.name}</bdi> &lt;<bdi>{data.author.email}</bdi>&gt;
+                    </>
+                  ) : ko ? (
+                    "작성자 확인 불가"
+                  ) : (
+                    "Author unavailable"
+                  )}
+                </p>
+                <p className="hint">
+                  {ko
+                    ? "이 저장소에 설정된 값입니다. 실제 커밋 작성자나 GitHub 계정을 확인한 것은 아닙니다."
+                    : "Repository settings only. Neither the final commit author nor the GitHub account is verified."}
+                </p>
+                {!data.files.length ? (
+                  <p role="status">{ko ? "스테이징한 파일이 없습니다." : "No staged files."}</p>
+                ) : (
+                  <>
+                    <strong>
+                      {ko ? "스테이징" : "Staged"} ({data.files.length})
+                    </strong>
+                    <Pages ko={ko} count={Math.ceil(data.files.length / pageSize)} files>
+                      {(page) => (
+                        <ul>
+                          {data.files.slice(page * pageSize, (page + 1) * pageSize).map((file) => (
+                            <li className="changes-file actions" key={file.path}>
+                              <bdi>{file.path}</bdi>
+                              <span>{status[file.staged]}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </Pages>
+                  </>
+                )}
+              </>
+            )}
+          </div>
         </Modal>
       )}
     </>

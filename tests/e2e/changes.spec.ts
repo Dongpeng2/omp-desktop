@@ -90,6 +90,21 @@ for (const ko of [true, false])
       await review.press("Enter")
       await expect(dialog).toContainText(ko ? "스테이징한 파일이 없습니다." : "No staged files.")
       await dialog.screenshot({ path: info.outputPath("staged-empty.png") })
+      await page.keyboard.press("Escape")
+      for (let i = 0; i < 24; i++) {
+        await writeFile(join(work, `staged-${i.toString().padStart(2, "0")}.txt`), `${i}`)
+      }
+      git("add", "--", "staged-*.txt")
+      await refresh.click()
+      await review.press("Enter")
+      const last = dialog.getByRole("listitem").filter({ hasText: "staged-23.txt" })
+      await last.scrollIntoViewIfNeeded()
+      await expect(last).toBeInViewport({ ratio: 1 })
+      await dialog.screenshot({ path: info.outputPath("staged-scroll.png") })
+      await expect(dialog.getByRole("button", { name: ko ? "닫기" : "Close" })).toBeInViewport({
+        ratio: 1,
+      })
+      await expect(dialog.getByText(nameOfReview, { exact: true })).toBeInViewport({ ratio: 1 })
     } finally {
       await app.close()
       await rm(work, { recursive: true, force: true, maxRetries: 5 })
