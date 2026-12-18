@@ -1,45 +1,39 @@
-import type { ChildProcess } from "node:child_process"
+import { execFileSync } from "node:child_process"
+import { basename, join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import type { ElectronApplication, Page } from "playwright"
 import { answer, prompt } from "../e2e/consent"
 import { button, connect } from "./actions"
 import { expect, test } from "./chat-fixture"
 import { expectedRuntime, expectedVersion } from "./environment"
 
-// 진단 보고서와 독립적으로 이 임시 작업 폴더의 세션 RPC만 관찰한다.
-async function observeSession(app: ElectronApplication, workspace: string) {
-  const active = await app.evaluateHandle((_, cwd) => {
-    const pids = new Set<number>()
-    process
-      .getBuiltinModule("node:diagnostics_channel")
-      .subscribe("tracing:child_process.spawn:start", (value) => {
-        const { process: child, options } = value as {
-          process: ChildProcess
-          options: { cwd?: string }
-        }
-        if (options.cwd !== cwd || !child.spawnargs.includes("--session-id")) return
-        child.once("spawn", () => {
-          const pid = child.pid
-          if (!pid) return
-          pids.add(pid)
-          child.once("exit", () => pids.delete(pid))
-        })
-      })
-    return pids
-  }, workspace)
-  return async (page: Page, count: 0 | 1, path: string) => {
-    const pids = await active.evaluate((ids) => [...ids])
-    expect(pids).toHaveLength(count)
-    await expectDiagnostics(page, pids, path)
-  }
+// 첫 창보다 먼저 시작된 프로세스도 포함한다. 명령행·경로·다른 부모의 자식은 조회하지 않는다.
+function running(parent: number) {
+  if (!Number.isSafeInteger(parent) || parent <= 0) throw Error("앱 프로세스를 확인할 수 없습니다.")
+  const SystemRoot = process.env.SystemRoot ?? "C:\\Windows"
+  const command = `$ErrorActionPreference='Stop'
+    $id = [int]$env:OMPD_PID
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=$id AND Name='omp.exe'" -Property ProcessId | ForEach-Object { $_.ProcessId }`
+  const output = execFileSync(
+    join(SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+    { encoding: "utf8", windowsHide: true, env: { SystemRoot, OMPD_PID: String(parent) } },
+  ).trim()
+  return output
+    ? output
+        .split(/\s+/)
+        .map(Number)
+        .sort((a, b) => a - b)
+    : []
 }
 
-async function expectDiagnostics(page: Page, pids: number[], path: string) {
+async function expectDiagnostics(app: ElectronApplication, page: Page, count: 0 | 1, path: string) {
   await button(page, "설정").click()
   await button(page, "진단 센터").click()
   const dialog = page.getByRole("dialog")
   const preview = dialog.getByRole("textbox", { name: "보고서 미리보기" })
   await expect(dialog.getByRole("button", { name: "보고서 저장" })).toBeEnabled()
-  if (!pids.length) {
+  if (!count) {
     // 재시작 직후 설치본 검증이 끝나도 세션을 다시 열기 전에는 실행 목록이 비어야 한다.
     await expect(page.getByRole("contentinfo", { includeHidden: true })).toContainText(
       expectedRuntime,
@@ -49,11 +43,16 @@ async function expectDiagnostics(page: Page, pids: number[], path: string) {
     await expect(refresh).toBeEnabled()
     await expect(dialog.getByRole("alert")).toHaveCount(0)
   }
+  const parent = await app.evaluate(() => process.pid)
+  const pids = running(parent)
   const report = await preview.inputValue()
+  expect(isDeepStrictEqual(pids, running(parent))).toBe(true)
+  expect(pids.length).toBe(count)
   expect(/^OMP Desktop \d+\.\d+/.test(report)).toBe(true)
   expect(report.includes(`OMP ${expectedVersion} · RPC-UI v2 · 연결 검증됨`)).toBe(true)
   expect(report.includes("실행 중인 프로세스 없음")).toBe(!pids.length)
-  expect(Array.from(report.matchAll(/^PID (\d+) /gm), (row) => Number(row[1]))).toEqual(pids)
+  const listed = Array.from(report.matchAll(/^PID (\d+) /gm), (row) => Number(row[1]))
+  expect(isDeepStrictEqual(listed, pids)).toBe(true)
   if (pids.length) {
     const metrics = /^PID \d+ · CPU (확인 불가|\d+\.\d+%) · RAM (확인 불가|\d+\.\d+ MiB)$/m
     expect(metrics.test(report)).toBe(true)
@@ -81,9 +80,13 @@ for (const scenario of ["before", "normal", "after"] as const) {
       }[scenario],
     async ({ launch, workspace, ompEnv, chat }, info) => {
       test.setTimeout(107000)
+      if (
+        scenario === "normal" &&
+        basename(process.env.OMP_TEST_EXE ?? "").toLowerCase() !== "omp.exe"
+      )
+        throw Error("진단 대조에 전용 omp.exe를 지정하세요.")
       const app = await launch("ko", ompEnv)
       const page = await connect(app, workspace)
-      const running = scenario === "normal" && (await observeSession(app, workspace))
       await button(page, "Local 세션 시작").click()
       const input = page.getByRole("textbox", { name: "메시지", exact: true })
       await input.fill("전달 중인 질문")
@@ -136,7 +139,7 @@ for (const scenario of ["before", "normal", "after"] as const) {
           .toBe(true)
         chat.chunk(0, "취소 후 델타")
         await expect(log).toContainText("취소 후 델타")
-        if (running) await running(page, 1, info.outputPath("diagnosis-running.png"))
+        await expectDiagnostics(app, page, 1, info.outputPath("diagnosis-running.png"))
         for (const action of ["추가 지시", "후속 요청"]) {
           await input.fill(`${action} 원문`)
           await button(page, action).click()
@@ -153,8 +156,8 @@ for (const scenario of ["before", "normal", "after"] as const) {
       await expect.poll(() => chat.closed(0)).toBe(true)
       const reopened = await launch("ko", ompEnv)
       const next = await reopened.firstWindow()
-      const resumed = scenario === "normal" && (await observeSession(reopened, workspace))
-      if (resumed) await resumed(next, 0, info.outputPath("diagnosis-idle.png"))
+      if (scenario === "normal")
+        await expectDiagnostics(reopened, next, 0, info.outputPath("diagnosis-idle.png"))
       await button(next, "새 세션").click()
       await expect(next.getByRole("contentinfo")).toContainText(expectedRuntime)
       await expect(next.getByRole("alert").filter({ hasText: "점유" })).toHaveCount(0)
@@ -223,7 +226,8 @@ for (const scenario of ["before", "normal", "after"] as const) {
       chat.finish(1, "복구 후 답변")
       await expect(current.getByRole("region", { name: "대화 이력" })).toContainText("복구 후 답변")
       await expect(current.getByRole("status").filter({ hasText: "완료" })).toBeVisible()
-      if (resumed) await resumed(next, 1, info.outputPath("diagnosis-reopened.png"))
+      if (scenario === "normal")
+        await expectDiagnostics(reopened, next, 1, info.outputPath("diagnosis-reopened.png"))
       expect(chat.calls).toHaveLength(2)
       const shutdown = reopened.waitForEvent("close")
       await reopened.evaluate(({ app }) => app.quit())

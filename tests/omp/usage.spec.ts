@@ -19,7 +19,10 @@ const measured = test.extend<{ assertActive: () => void }>({
   assertActive: async ({ browserName: _browserName }, use, info) => {
     const started = performance.now()
     await use(() => {
-      if (info.status !== "passed" || performance.now() - started >= info.timeout)
+      if (
+        info.status !== "passed" ||
+        (info.timeout > 0 && performance.now() - started >= info.timeout)
+      )
         throw Error("사용량 시험이 끝났습니다.")
     })
   },
