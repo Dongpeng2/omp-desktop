@@ -130,6 +130,103 @@ test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하
   expect(git("show", ":hello.txt")).toBe("staged")
 })
 
+test("R03-AC3·4 / AT03 같은 Git 폴더의 두 Local 세션에서 Worktree 권고를 취소한 뒤 새 확인으로만 전송한다", async ({
+  home,
+  project,
+  ompEnv,
+  chat,
+  launch,
+}, info) => {
+  const source = join(project, "source")
+  await repository(home, source)
+  const env = { ...ompEnv, ProgramFiles: process.env.ProgramFiles ?? "C:\\Program Files" }
+  const app = await launch("ko", env)
+  const page = await connect(app, source)
+  const main = page.getByRole("main")
+  const input = main.getByRole("textbox", { name: "메시지", exact: true })
+  const send = button(page, "전송")
+  const history = main.getByRole("region", { name: "대화 이력" })
+  const messages = history.getByRole("article").locator(":scope > div")
+  const first = button(page, "강변 조사")
+  const second = button(page, "숲길 조사")
+  const initial = "강변 표지판 위치를 알려 주세요."
+  const question = "숲길 입구는 어디인가요?"
+
+  // 이미 작성한 Local 초안으로 돌아올 때가 아니라 전송할 때 확인한다.
+  await expect(button(page, "Worktree 만들기")).toBeEnabled()
+  await create(page, "숲길 조사")
+  await input.fill(question)
+  await button(page, "새 작업").click()
+  await create(page, "강변 조사")
+  await expect(main).toContainText(`Local · ${source}`)
+  await expect(input).toHaveValue("")
+  await input.fill(initial)
+  await send.click()
+  await expect.poll(() => chat.calls.length).toBe(1)
+  expect(JSON.stringify(chat.calls[0]?.messages.at(-1)?.content)).toContain(initial)
+  chat.chunk(0, "강변 표지판은")
+  await expect(history).toContainText("강변 표지판은")
+  await expect(input).toHaveValue("")
+  await input.fill("다음 강변 질문")
+
+  async function onlyFirstRunning() {
+    await expect(first).toHaveAccessibleDescription(/^실행 중 · Local/)
+    await expect(second).toHaveAccessibleDescription(/^대기 중 · Local/)
+    await expect(main.getByText("저장된 대화가 없습니다.", { exact: true })).toBeVisible()
+    expect(chat.closed(0)).toBe(false)
+    expect(chat.calls).toHaveLength(1)
+  }
+
+  async function askToSend() {
+    await second.click()
+    await expect(second).toHaveAttribute("aria-current", "true")
+    await expect(main).toContainText(`Local · ${source}`)
+    await expect(input).toHaveValue(question)
+    await expect(send).toBeEnabled()
+    await onlyFirstRunning()
+    await send.click()
+    const panel = await prompt(app, "같은 폴더에서 작업을 계속할까요?")
+    expect(await field(panel, "작업 위치").textContent()).toBe(source)
+    await expect(field(panel, "실행 중인 세션")).toHaveText("강변 조사")
+    await expect(field(panel, "새 요청 세션")).toHaveText("숲길 조사")
+    await expect(panel.locator("main p")).toHaveText(
+      "여러 세션이 같은 파일을 변경하면 충돌할 수 있습니다. 가능하면 별도 Worktree에서 시작하세요.",
+    )
+    await onlyFirstRunning()
+    return panel
+  }
+
+  const warning = await askToSend()
+  await warning.screenshot({ path: info.outputPath("local-conflict.png") })
+  await answer(warning, "Local 계속", false)
+  await expect(send).toBeEnabled()
+  await expect(input).toHaveValue(question)
+  await onlyFirstRunning()
+  chat.chunk(0, " 다리 옆")
+  await first.click()
+  await expect(input).toHaveValue("다음 강변 질문")
+  await expect(history).toContainText("강변 표지판은 다리 옆")
+  await expect(button(page, "중단")).toBeEnabled()
+
+  await answer(await askToSend(), "Local 계속", true, onlyFirstRunning)
+  await expect.poll(() => chat.calls.length).toBe(2)
+  expect(JSON.stringify(chat.calls[1]?.messages.at(-1)?.content)).toContain(question)
+  expect(JSON.stringify(chat.calls[1]?.messages)).not.toContain("강변")
+  await expect(first).toHaveAccessibleDescription(/^실행 중 · Local/)
+  await expect(second).toHaveAccessibleDescription(/^실행 중 · Local/)
+  await expect(input).toHaveValue("")
+  chat.finish(0, "입니다.")
+  await expect(first).toHaveAccessibleDescription(/^완료 · Local/)
+  await expect(button(page, "중단")).toBeEnabled()
+  chat.finish(1, "숲길 입구는 북쪽입니다.")
+  await expect(second).toHaveAccessibleDescription(/^완료 · Local/)
+  await expect(messages).toHaveText([question, "숲길 입구는 북쪽입니다."])
+  await first.click()
+  await expect(input).toHaveValue("다음 강변 질문")
+  await expect(messages).toHaveText([initial, "강변 표지판은 다리 옆입니다."])
+  expect(chat.calls).toHaveLength(2)
+})
+
 test("R03-AC2·4·7 / AT03 같은 저장소의 Local과 Worktree에서 동시 작업한 뒤 원래 대화와 초안을 다시 연다", async ({
   home,
   project,
