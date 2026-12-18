@@ -17,7 +17,7 @@ import { expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
 import { readRecordedRoles } from "./model-roles"
 import { profileHome, readProfile } from "./profile"
-import { readRecordedSettings, readSettingRecord } from "./settings-boolean"
+import { previewBoolean, readRecordedSettings, readSettingRecord } from "./settings-boolean"
 
 function isolated() {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-profile-"))
@@ -27,6 +27,40 @@ function isolated() {
   const env = { HOME: home, USERPROFILE: home }
   return { home, cwd, env, agent: join(home, ".omp", "agent") }
 }
+
+test("R11-AC7 전역 미리보기에서 프로젝트 값을 복사하지 않고 이웃 변경도 거절한다", () => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  mkdirSync(join(cwd, ".omp"))
+  const config = join(agent, "config.yml")
+  const id = "colorBlindMode"
+  const bytes = Buffer.from("\uFEFF# 유지\r\ncolorBlindMode: false\r\nsymbolPreset: ascii\r\n")
+  writeFileSync(join(cwd, ".omp", "config.yml"), "colorBlindMode: true\n")
+  const inspect = () => readProfile(cwd, env).fingerprint
+  const preview = (proof: string, value: boolean | null) =>
+    previewBoolean(cwd, proof, { id, value }, env)
+  expect(() => preview(inspect(), true)).toThrow("unsupported")
+  writeFileSync(config, bytes)
+  const proof = inspect()
+  expect(preview(proof, true)).toStrictEqual({
+    id,
+    before: false,
+    after: true,
+    changed: true,
+    project: true,
+  })
+  expect(preview(proof, false)).toMatchObject({ after: false, changed: false })
+  expect(preview(proof, null)).toMatchObject({ after: "unset", changed: true })
+  expect(readFileSync(config)).toEqual(bytes)
+  expect(readdirSync(agent)).toEqual(["config.yml"])
+  writeFileSync(config, Buffer.concat([bytes, Buffer.from("# 새 주석\r\n")]))
+  expect(() => preview(proof, true)).toThrow("conflict")
+  for (const text of ["", "colorBlindMode: False\n", "colorBlindMode: true\n"]) {
+    writeFileSync(config, text)
+    expect(() => preview(inspect(), null)).toThrow("unsupported")
+    expect(readFileSync(config, "utf8")).toBe(text)
+  }
+})
 
 const catalog = [
   { provider: "local", id: "alpha", name: "비공개 표시명", reasoning: true },

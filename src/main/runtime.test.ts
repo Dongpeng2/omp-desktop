@@ -439,6 +439,49 @@ test("R11-AC7 한 항목의 키·종류·순번을 엄격히 대조하고 파일
     expect(accepts({ ...data, ...extra })).toBe(false)
 })
 
+test("R11-AC7 승인한 표가 없거나 다른 항목을 읽은 뒤에는 전역 비교를 시작하지 않는다", async () => {
+  const { runtime } = await connected()
+  const preview = vi.fn(() => ({
+    id: "colorBlindMode",
+    before: false,
+    after: true,
+    changed: true,
+    project: "absent",
+  }))
+  const run = bind(runtime, {
+    recordedSettings: () => ({ records: { global: readFields, project: readFields }, preview }),
+    settingRecord: () => ({ id: "tui.vimMode", global: true, project: "unset" }),
+  } as unknown as Sessions)
+  const key = {
+    candidateId: runtime.status.current?.candidateId,
+    projectId: randomUUID(),
+    workspaceId: randomUUID(),
+  }
+  const change = { id: "colorBlindMode", value: true }
+  const input = { ...key, ...change }
+  const op = runtimeApi.previewSetting
+  await expect(run(op, input)).rejects.toThrow("stale")
+  await run(runtimeApi.recordedSettings, key)
+  await expect(run(op, { ...input, workspaceId: randomUUID() })).rejects.toThrow("stale")
+  await run(runtimeApi.recordedSettings, key)
+  await expect(run(op, { ...input, candidateId: randomUUID() })).rejects.toThrow("stale")
+  await run(runtimeApi.recordedSettings, key)
+  await run(runtimeApi.settingRecord, { ...key, id: "tui.vimMode" })
+  await expect(run(op, input)).rejects.toThrow("stale")
+  expect(preview).not.toHaveBeenCalled()
+  await run(runtimeApi.recordedSettings, key)
+  const data = { id: change.id, before: false, after: true, changed: true, project: "absent" }
+  expect(await run(op, input)).toEqual(data)
+  expect(preview).toHaveBeenCalledWith(change)
+  const requestId = randomUUID()
+  for (const extra of [{ id: "symbolPreset" }, { value: "true" }, { scope: "project" }])
+    expect(op.request.safeParse({ requestId, input: { ...input, ...extra } }).success).toBe(false)
+  for (const extra of [{ before: "absent" }, { project: "raw" }, { path: "config.yml" }])
+    expect(
+      op.response.safeParse({ requestId, ok: true, data: { ...data, ...extra } }).success,
+    ).toBe(false)
+})
+
 const readFields = {
   colorBlindMode: true,
   "tui.scrollbar": false,
@@ -448,7 +491,8 @@ const readFields = {
 
 test("R11-AC7 설치본과 작업 위치가 일치하면 정해진 기록만 반환하고 호출 전후의 설치본을 대조한다", async () => {
   const { runtime, launch, exe } = await connected()
-  const recordedSettings = vi.fn(() => ({ global: readFields, project: readFields }))
+  const table = { records: { global: readFields, project: readFields }, preview: vi.fn() }
+  const recordedSettings = vi.fn(() => table)
   const run = bind(runtime, { recordedSettings } as unknown as Sessions)
   const target = { projectId: randomUUID(), workspaceId: randomUUID() }
   const candidateId = runtime.status.current?.candidateId
@@ -465,7 +509,7 @@ test("R11-AC7 설치본과 작업 위치가 일치하면 정해진 기록만 반
   expect(recordedSettings).toHaveBeenCalledWith(target)
   recordedSettings.mockImplementationOnce(() => {
     writeFileSync(exe, "replaced during inspect")
-    return { global: readFields, project: readFields }
+    return table
   })
   await expect(run(op, key)).rejects.toThrow("stale")
   expect(runtime.status.current).toBeUndefined()

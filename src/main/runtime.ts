@@ -313,9 +313,19 @@ export class Runtime {
   bind(handle: ReturnType<typeof bindWindow>, sessions?: Sessions) {
     this.sessions = sessions
     handle(catalogApi, () => this.exclusive(() => this.observe(readCatalog)))
-    handle(runtimeApi.settingsSource, ({ candidateId }) =>
-      this.exclusive(async () => ({ version: this.settingsVersion(candidateId) })),
-    )
+    // 한 창의 마지막 요약표에만 연결한다. 경로·지문은 창에 전달하지 않는다.
+    let table:
+      | {
+          selection: Runtime["selected"]
+          projectId: string
+          workspaceId: string
+          preview: ReturnType<Sessions["recordedSettings"]>["preview"]
+        }
+      | undefined
+    handle(runtimeApi.settingsSource, ({ candidateId }) => {
+      table = undefined
+      return this.exclusive(async () => ({ version: this.settingsVersion(candidateId) }))
+    })
     const withSettings = <T>(
       candidateId: string,
       read: (owner: Sessions, version: SettingVersion) => T,
@@ -329,13 +339,35 @@ export class Runtime {
           throw new DesktopError("stale")
         return result
       })
-    handle(runtimeApi.recordedSettings, ({ candidateId, projectId, workspaceId }) =>
-      withSettings(candidateId, (owner) => owner.recordedSettings({ projectId, workspaceId })),
-    )
-    handle(runtimeApi.settingRecord, ({ candidateId, projectId, workspaceId, id }) =>
-      withSettings(candidateId, (owner, version) => {
+    handle(runtimeApi.recordedSettings, ({ candidateId, projectId, workspaceId }) => {
+      table = undefined
+      return withSettings(candidateId, (owner) => {
+        const { records, preview } = owner.recordedSettings({ projectId, workspaceId })
+        table = { selection: this.selected, projectId, workspaceId, preview }
+        return records
+      })
+    })
+    handle(runtimeApi.settingRecord, ({ candidateId, projectId, workspaceId, id }) => {
+      table = undefined
+      return withSettings(candidateId, (owner, version) => {
         if (!recordDefinition(id, version)) throw new DesktopError("unsupported")
         return owner.settingRecord({ projectId, workspaceId }, version, id)
+      })
+    })
+    handle(runtimeApi.previewSetting, ({ candidateId, projectId, workspaceId, id, value }) =>
+      withSettings(candidateId, () => {
+        const current = table
+        table = undefined
+        if (
+          !current ||
+          current.selection !== this.selected ||
+          current.projectId !== projectId ||
+          current.workspaceId !== workspaceId
+        )
+          throw new DesktopError("stale")
+        const result = current.preview({ id, value })
+        table = current
+        return result
       }),
     )
     handle(filesApi.profileSkills, () => this.exclusive(() => this.inspectProfileSkills()))

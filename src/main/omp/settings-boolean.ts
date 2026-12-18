@@ -1,13 +1,16 @@
 import { isDeepStrictEqual } from "node:util"
 import { isMap, isScalar, type YAMLMap } from "yaml"
-import type { SettingVersion } from "../../shared/runtime-api"
+import { type BooleanChange, previewKeys, type SettingVersion } from "../../shared/runtime-api"
 import { recordDefinition } from "../../shared/setting-record"
 import { settings } from "../../shared/settings-definitions"
 import { DesktopError } from "../ipc"
-import { parseConfig, type RecordedFile, readRecordedProfile } from "./profile"
-
-// 19.6.0·19.6.1의 #migrateRawSettings에서 경로와 상위 맵을 이주하지 않는 항목만.
-const allowed = ["colorBlindMode", "tui.scrollbar", "model.loopGuard.checkAssistantContent"]
+import {
+  parseConfig,
+  type Recorded,
+  type RecordedFile,
+  readProfile,
+  readRecordedProfile,
+} from "./profile"
 
 function parse(bytes: Buffer) {
   if (!Buffer.isBuffer(bytes) || bytes.length > 1024 * 1024) throw new DesktopError("unsupported")
@@ -123,6 +126,30 @@ export function readRecordedSettings(
   return readRecordedProfile(cwd, expectedFingerprint, env, projectSettings)
 }
 
+export function previewBoolean(
+  cwd: string,
+  fingerprint: string,
+  { id, value }: BooleanChange,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const files: Recorded = {}
+  if (readProfile(cwd, env, files).fingerprint !== fingerprint) throw new DesktopError("conflict")
+  const before = projectSettings(files.global)[id]
+  if (!files.global || before === "absent" || before === "unknown")
+    throw new DesktopError("unsupported")
+  const candidate = globalBooleanCandidate(files.global.bytes, id, value ?? undefined)
+  const after = projectSettings(parse(candidate))[id]
+  if (after === "absent" || after === "unknown" || after !== (value ?? "unset"))
+    throw new DesktopError("unsupported")
+  return {
+    id,
+    before,
+    after,
+    changed: before !== after,
+    project: projectSettings(files.project)[id],
+  }
+}
+
 function change(text: string, parent: YAMLMap, key: string, value: boolean | undefined) {
   const pair = parent.items.find((item) => isScalar(item.key) && item.key.value === key)
   if (!pair) {
@@ -163,7 +190,7 @@ export function globalBooleanCandidate(
   id: string,
   value: boolean | undefined,
 ): Buffer {
-  if (!allowed.includes(id)) throw new DesktopError("unsupported")
+  if (!previewKeys.some((key) => key === id)) throw new DesktopError("unsupported")
   const row = settings.find((item) => item.id === id)
   if (
     row?.type !== "boolean" ||
