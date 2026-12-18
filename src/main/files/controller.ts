@@ -13,6 +13,7 @@ import { type RuleDocument, rulesApi } from "../../shared/rules"
 import { choose, confirm } from "../dialogs"
 import { type bindWindow, DesktopError } from "../ipc"
 import { type Application, RulePreview } from "../omp/project-rules"
+import { projectSkills } from "../omp/project-skills"
 import { within } from "../paths"
 import type { Helper } from "../protection/mutation"
 import { assertOwner, type WorkspaceContext } from "../protection/records"
@@ -47,6 +48,7 @@ export class Files {
     (target) => this.context(target, this.generation),
     () => (this.korean() ? "ko" : "en"),
   )
+  private skillQuery?: WorkspaceContext
   private current?: Active
   private busy = false
   constructor(
@@ -59,8 +61,9 @@ export class Files {
   ) {
     this.storage = new DraftEncryption(safeStorage, helper, directory)
     this.drafts = new EditorDrafts(db, this.storage)
-    win.webContents.on("did-start-navigation", () => this.rules.reset())
-    win.webContents.on("render-process-gone", () => this.rules.reset())
+    const invalidate = () => this.resetPreview()
+    win.webContents.on("did-start-navigation", invalidate)
+    win.webContents.on("render-process-gone", invalidate)
     win.once("closed", () => {
       this.storage.close()
       this.release()
@@ -70,9 +73,14 @@ export class Files {
   get editing() {
     return this.busy || !!this.current
   }
+  private resetPreview() {
+    this.rules.reset()
+    // 진행 중인 확인도 다음 접근에서 중단하고, 정리가 끝날 때까지 점유를 유지한다.
+    if (this.skillQuery) this.skillQuery.generation = ""
+  }
   reset() {
     this.generation = randomUUID()
-    this.rules.reset()
+    this.resetPreview()
     for (const scan of this.scans.values()) scan.control.abort()
     this.scans.clear()
   }
@@ -330,6 +338,26 @@ export class Files {
     handle(rulesApi.read, (q) => this.preview.read(q))
     handle(rulesApi.compare, (q) => this.preview.compare(q))
     handle(rulesApi.close, ({ reviewId, planId }) => this.preview.close(reviewId, planId))
+    handle(filesApi.skills, async (target) => {
+      if (this.skillQuery) throw new DesktopError("busy")
+      const ctx = this.context(target, this.generation)
+      this.skillQuery = ctx
+      try {
+        const result = await projectSkills(ctx)
+        if (ctx.generation !== this.generation) throw new DesktopError("stale")
+        const now = this.context(target, this.generation)
+        if (
+          !same(now, ctx) ||
+          now.root.identity !== ctx.root.identity ||
+          now.repository?.identity !== ctx.repository?.identity
+        )
+          throw new DesktopError("stale")
+        ctx.assertAccess()
+        return result
+      } finally {
+        this.skillQuery = undefined
+      }
+    })
     handle(filesApi.list, (q) => this.scan(q))
     handle(filesApi.search, (q) => this.scan(q))
     handle(filesApi.cancel, (q) => {

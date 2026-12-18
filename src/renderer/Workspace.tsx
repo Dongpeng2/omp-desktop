@@ -30,6 +30,7 @@ import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
 import { ProjectList, ProjectPermission, useProjects } from "./ProjectControls"
 import { ProjectRules } from "./ProjectRules"
+import { ProjectSkills } from "./ProjectSkills"
 import { Report } from "./Report"
 import { RuntimeSetup } from "./RuntimeSetup"
 import { SessionList, sessionTitle } from "./SessionList"
@@ -185,6 +186,8 @@ export function Workspace({
         : null
   const newTask = ko ? "새 작업" : "New task"
   const { runtime: setup, ompSettings, catalog, diagnostics } = categoryNames(ko)
+  const ProjectPanel =
+    modal === "rules" ? ProjectRules : modal === "skills" ? ProjectSkills : undefined
   const sessionGroups = Map.groupBy(sessions.items, (item) => item.projectId)
   const known = new Map(selection.projects.map((project) => [project.projectId, project.name]))
   const detached = sessions.items.filter((item) => !known.has(item.projectId))
@@ -813,9 +816,9 @@ export function Workspace({
               </Suspense>
             ))}
           {modal === "catalog" && (storageWarning || <Catalog ko={ko} session={connected} />)}
-          {modal === "rules" &&
+          {ProjectPanel &&
             (storageWarning || (
-              <ProjectRules
+              <ProjectPanel
                 key={[
                   ko,
                   target?.projectId,
