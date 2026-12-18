@@ -151,6 +151,123 @@ test("R05-AC3·4 요청을 숨기고 세션을 바꿔도 다른 세션의 승인
   await page.screenshot({ path: info.outputPath("cancel-unsafe.png") })
   expect(chat.calls).toHaveLength(5)
 })
+
+test("R05-AC2·4 / AT05 세션을 바꿔도 원래 대화에서 거절한 파일은 새 요청을 승인해야 바뀐다", async ({
+  project: workspace,
+  ompEnv,
+  chat,
+  launch,
+}, info) => {
+  const path = "안내.txt"
+  const target = join(workspace, path)
+  const sibling = join(workspace, "기록.txt")
+  const before = "처음 안내"
+  const denied = "거절할 안내"
+  const approved = "최종 안내"
+  await writeFile(target, before)
+  await writeFile(sibling, "보존할 기록")
+  const app = await launch("ko", ompEnv)
+  const page = await connect(app, workspace)
+  const owner = "안내 수정"
+  const other = "기록 검토"
+  const draft = "다른 대화에만 남겨 둔 초안"
+  const input = page.getByRole("textbox", { name: "메시지", exact: true })
+  const tools = page.getByRole("combobox", { name: "도구 모드" })
+  const permission = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
+  const review = page.getByRole("dialog", { name: "Desktop 파일 덮어쓰기 확인" })
+  const pending = button(page, "응답 대기 · 1")
+  const done = page.getByRole("main").getByRole("status").filter({ hasText: "완료" })
+  await create(page, other)
+  await input.fill(draft)
+  await button(page, "새 작업").click()
+  await create(page, owner)
+  await tools.selectOption("implement")
+  await answer(await prompt(app, "이 세션에서 구현 도구를 켤까요?"), "구현 도구 켜기")
+  await expect(tools).toHaveValue("implement")
+
+  async function files(expected: string) {
+    expect(await readFile(target, "utf8")).toBe(expected)
+    expect(await readFile(sibling, "utf8")).toBe("보존할 기록")
+  }
+  async function request(index: number, text: string) {
+    const message = `${path} 내용을 ${text}로 바꿔 주세요`
+    await input.fill(message)
+    await button(page, "전송").click()
+    await expect.poll(() => chat.calls.length).toBe(index + 1)
+    expect(JSON.stringify(chat.calls[index]?.messages.at(-1)?.content)).toContain(message)
+    chat.tool(index, "desk_change", { path, before: hash("sha256", before), text })
+    await expect(permission).toContainText(path)
+    await expect(permission).toContainText(text)
+    await expect(button(page, "Approve desk_change for this session")).toBeDisabled()
+    await files(before)
+  }
+  async function visitOther() {
+    await button(page, other).click()
+    await expect(button(page, other)).toHaveAttribute("aria-current", "true")
+    await expect(input).toHaveValue(draft)
+    await expect(button(page, "전송")).toBeEnabled()
+    await expect(tools).toHaveValue("off")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(pending).toHaveCount(0)
+    await expect(button(page, "Approve")).toHaveCount(0)
+    await expect(button(page, "파일 덮어쓰기")).toHaveCount(0)
+    await expect(page.getByRole("main")).not.toContainText(path)
+  }
+  async function switchWhilePending(stage: string, calls: number) {
+    await page.keyboard.press("Escape")
+    await expect(pending).toBeVisible()
+    await visitOther()
+    await expect(button(page, owner)).toHaveAccessibleDescription(/^승인 대기/)
+    await files(before)
+    expect(chat.calls).toHaveLength(calls)
+    await page.screenshot({ path: info.outputPath(`other-during-${stage}.png`) })
+    await button(page, owner).click()
+  }
+
+  await request(0, denied)
+  await switchWhilePending("permission", 1)
+  await expect(permission).toContainText(path)
+  await expect(permission).toContainText(denied)
+  await button(page, "Deny").click()
+  await expect.poll(() => chat.calls.length).toBe(2)
+  await files(before)
+  chat.finish(1, "첫 요청을 거절했습니다")
+  await expect(done).toBeVisible()
+  await expect(pending).toHaveCount(0)
+  await files(before)
+
+  await request(2, approved)
+  await button(page, "Approve").click()
+  await expect(review).toContainText(approved)
+  await switchWhilePending("file-review", 3)
+  await expect(review).toContainText(path)
+  await expect(review.getByRole("region", { name: "변경 전" })).toContainText(before)
+  await expect(review.getByRole("region", { name: "변경 후" })).toContainText(approved)
+  await expect(review).not.toContainText(denied)
+  await button(page, "파일 덮어쓰기").click()
+  const disk = await prompt(app, "이 파일 변경을 적용할까요?")
+  await expect(field(disk, "세션")).toHaveText(owner)
+  await expect(field(disk, "작업 위치")).toHaveText(workspace)
+  await expect(field(disk, "파일")).toHaveText(path)
+  await expect(field(disk, "변경 전")).toHaveText(before)
+  await expect(field(disk, "변경 후")).toHaveText(approved)
+  await disk.screenshot({ path: info.outputPath("owner-file-review.png") })
+  await answer(disk, "덮어쓰기", true, () => files(before))
+  await expect.poll(() => chat.calls.length, { timeout: 15000 }).toBe(4)
+  expect(JSON.stringify(chat.calls[3]?.messages.at(-1))).toContain(hash("sha256", approved))
+  chat.finish(3, "안내를 수정했습니다")
+  await expect(done).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: /desk_change.*안내\.txt.*파일 수정됨/ }),
+  ).toBeVisible()
+  await expect(pending).toHaveCount(0)
+  await files(approved)
+  await page.screenshot({ path: info.outputPath("owner-file-applied.png") })
+  await visitOther()
+  expect(chat.calls).toHaveLength(4)
+  expect(JSON.stringify(chat.calls)).not.toContain(draft)
+})
+
 test("R05-AC2·4 / R14 종료를 취소하면 파일 승인이 유지되고 실제 중단 뒤에는 되살아나지 않는다", async ({
   launch,
   ompEnv,
