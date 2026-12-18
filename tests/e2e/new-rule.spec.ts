@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process"
+import { type ChildProcess, execFileSync } from "node:child_process"
 import { hash } from "node:crypto"
 import { lstat, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import type { ElectronApplication } from "playwright"
+import type { ElectronApplication, Page } from "playwright"
 import { button, chooseFolder } from "../omp/actions"
 import { answer, field, prompt } from "./consent"
 import { expect, test } from "./desktop"
@@ -321,6 +321,69 @@ for (const approve of [false, true]) {
   })
 }
 
+async function ruleClock(app: ElectronApplication, panel: Page) {
+  const win = await app.browserWindow(panel)
+  try {
+    return await win.evaluateHandle((approval) => {
+      const channel = process
+        .getBuiltinModule("node:diagnostics_channel")
+        .channel("tracing:child_process.spawn:start")
+      type Timing = {
+        kind: "config" | "object" | "publish" | "other"
+        startMs: number
+        endMs?: number
+        code?: number | null
+      }
+      const children: Timing[] = []
+      const pending = new Map<ChildProcess, (code: number | null) => void>()
+      let origin = -1
+      const closed = () => {
+        origin = performance.now()
+      }
+      const elapsed = () => Math.round(performance.now() - origin)
+      function kind(child: ChildProcess): Timing["kind"] {
+        if (/[\\/]mutation\.exe$/i.test(child.spawnfile)) return "publish"
+        if (/[\\/]git\.exe$/i.test(child.spawnfile)) {
+          if (child.spawnargs.includes("config")) return "config"
+          if (child.spawnargs.includes("cat-file")) return "object"
+        }
+        return "other"
+      }
+      function spawned(value: unknown) {
+        if (origin < 0) return
+        const { process: child } = value as { process: ChildProcess }
+        const timing: Timing = { kind: kind(child), startMs: elapsed() }
+        children.push(timing)
+        const finish = (code: number | null) => {
+          timing.endMs = elapsed()
+          timing.code = code
+          pending.delete(child)
+        }
+        pending.set(child, finish)
+        child.once("close", finish)
+      }
+      return {
+        start() {
+          approval.once("closed", closed)
+          channel.subscribe(spawned)
+          return channel.hasSubscribers
+        },
+        stop(failed: boolean) {
+          channel.unsubscribe(spawned)
+          for (const [child, finish] of pending) child.off("close", finish)
+          if (origin < 0) {
+            approval.off("closed", closed)
+            return null
+          }
+          return { elapsedMs: elapsed(), children: failed ? children : undefined }
+        },
+      }
+    })
+  } finally {
+    await win.dispose()
+  }
+}
+
 for (const lang of ["ko", "en"]) {
   for (const scale of [1, 1.5]) {
     test(`R12-AC9·10 격리된 최초 생성 ${lang} ${scale}`, async ({
@@ -499,10 +562,41 @@ for (const lang of ["ko", "en"]) {
       await panel.keyboard.press("Tab")
       await panel.keyboard.press("Tab")
       await expect(button(panel, action)).toBeFocused()
-      const accepted = panel.waitForEvent("close")
-      await Promise.race([accepted, panel.keyboard.down("Enter")])
-      await accepted
-      await result(ko ? "AGENTS.md · 문서를 만들었습니다." : "AGENTS.md · File created.")
+      async function observeResult(
+        approval: Page,
+        rule: "create" | "append",
+        run: (start: () => Promise<void>) => Promise<void>,
+      ) {
+        const clock = await ruleClock(app, approval)
+        let passed = false
+        try {
+          await run(async () => {
+            expect(await clock.evaluate((watch) => watch.start())).toBe(true)
+          })
+          passed = true
+        } finally {
+          const timing = await clock
+            .evaluate((watch, failed) => watch.stop(failed), !passed)
+            .catch(() => null)
+          await clock.dispose().catch(() => {})
+          if (!passed || !timing) {
+            // 첨부를 받을 수 없는 CI에서도 같은 기록만 남기고 원래 실패를 전달한다.
+            const body = JSON.stringify({ rule, timing })
+            console.error(body)
+            await info
+              .attach("rule-time", { body, contentType: "application/json" })
+              .catch(() => {})
+          }
+          if (passed) expect(timing).not.toBeNull()
+        }
+      }
+      await observeResult(panel, "create", async (start) => {
+        await start()
+        const accepted = panel.waitForEvent("close")
+        await Promise.race([accepted, panel.keyboard.down("Enter")])
+        await accepted
+        await result(ko ? "AGENTS.md · 문서를 만들었습니다." : "AGENTS.md · File created.")
+      })
       await shot("created")
       expect(await readFile(file)).toEqual(Buffer.from(text))
       await expect(readFile(join(folder, "WORKLOG.md"))).rejects.toMatchObject({ code: "ENOENT" })
@@ -530,10 +624,12 @@ for (const lang of ["ko", "en"]) {
       )
       const proposed = field(confirmation, ko ? "추가할 내용" : "Sections to add")
       expect(await proposed.textContent()).toBe(consentBody(section))
-      await answer(confirmation, ko ? "추가" : "Append")
-      await expect(settings.getByRole("status")).toHaveText(
-        ko ? "AGENTS.md · 구역을 추가했습니다." : "AGENTS.md · Sections added.",
-      )
+      await observeResult(confirmation, "append", async (start) => {
+        await answer(confirmation, ko ? "추가" : "Append", true, start)
+        await expect(settings.getByRole("status")).toHaveText(
+          ko ? "AGENTS.md · 구역을 추가했습니다." : "AGENTS.md · Sections added.",
+        )
+      })
       const appended = await readFile(file)
       expect(appended.subarray(0, external.length)).toEqual(external)
       expect(appended.toString()).toContain(tddHeading)
