@@ -129,6 +129,7 @@ const desktop = {
     inspect: () => call(runtimeApi.inspect, {}),
     settingsSource: method(runtimeApi.settingsSource),
     recordedSettings: method(runtimeApi.recordedSettings),
+    previewSetting: method(runtimeApi.previewSetting),
     settingRecord: method(runtimeApi.settingRecord),
     select: method(runtimeApi.select),
     check: method(runtimeApi.check),

@@ -271,6 +271,51 @@ test("R11-AC7 신뢰한 작업 위치에서 요청한 네 설정의 기록만 �
   expect(screen.queryByRole("table")).toBeNull()
 })
 
+test("R11-AC7 전역을 바꾸지 않고 비교하며 검색 후에는 늦게 도착한 후보를 보이지 않는다", async () => {
+  const late = Promise.withResolvers<unknown>()
+  const id = "colorBlindMode"
+  const target = { projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
+  const saved = {
+    colorBlindMode: true,
+    "tui.scrollbar": "unknown",
+    "model.loopGuard.checkAssistantContent": "absent",
+    symbolPreset: "ascii",
+  }
+  const runtime = {
+    settingsSource: vi.fn().mockResolvedValue(v0),
+    recordedSettings: vi.fn().mockResolvedValue({
+      ok: true,
+      data: { global: saved, project: { ...saved, colorBlindMode: "unknown" } },
+    }),
+    previewSetting: vi.fn().mockReturnValueOnce(late.promise),
+  }
+  vi.stubGlobal("desktop", { runtime })
+  const user = userEvent.setup()
+  render(<OmpSettings ko candidateId={first} target={target} />)
+  await user.click(await screen.findByRole("button", { name: "저장된 값 확인" }))
+  const open = screen.getAllByRole("button", { name: /전역 변경 비교/ })
+  expect(open).toHaveLength(1)
+  await user.click(open[0] as HTMLElement)
+  expect(screen.getByText(/프로젝트 기록이 우선할 수 있습니다/)).toBeTruthy()
+  expect(runtime.previewSetting).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("button", { name: "해제" }))
+  expect(runtime.previewSetting).toHaveBeenCalledWith({
+    candidateId: first,
+    ...target,
+    id,
+    value: null,
+  })
+  await user.type(screen.getByRole("searchbox"), "scrollbar")
+  await act(async () =>
+    late.resolve({
+      ok: true,
+      data: { id, before: true, after: "unset", changed: true, project: true },
+    }),
+  )
+  expect(screen.queryByRole("table")).toBeNull()
+  expect(screen.queryByText(/켬 → 미지정/)).toBeNull()
+})
+
 test("R11-AC7 위치나 설치본이 달라지면 이전 기록과 지연 응답을 버리고 닫기 뒤 값도 보관하지 않는다", async () => {
   const old = Promise.withResolvers<unknown>()
   const empty = {
