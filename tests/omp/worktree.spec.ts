@@ -1,19 +1,13 @@
 import { execFileSync } from "node:child_process"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { answer, field, prompt } from "../e2e/consent"
-import { button, connect } from "./actions"
-import { expect, expectedRuntime, test } from "./environment"
+import { button, connect, create } from "./actions"
+import { expect, test } from "./chat-fixture"
+import { expectedRuntime } from "./environment"
 
-test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하고 원래 작업 폴더와 분리한다", async ({
-  home,
-  project,
-  launch,
-  ompEnv,
-}, info) => {
-  test.setTimeout(180000)
-  const workspace = join(project, "main")
+async function repository(home: string, workspace: string) {
   await mkdir(workspace)
   const system = process.env.SystemRoot ?? "C:\\Windows"
   const gitPath = execFileSync(join(system, "System32", "where.exe"), ["git.exe"], {
@@ -39,6 +33,18 @@ test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하
   await writeFile(file, "initial")
   git("add", "hello.txt")
   git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "initial")
+  return { git, file }
+}
+
+test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하고 원래 작업 폴더와 분리한다", async ({
+  home,
+  project,
+  launch,
+  ompEnv,
+}, info) => {
+  test.setTimeout(180000)
+  const workspace = join(project, "main")
+  const { git, file } = await repository(home, workspace)
   await writeFile(file, "staged")
   git("add", "hello.txt")
   await writeFile(file, "local")
@@ -122,4 +128,146 @@ test("R03-AC2 Git 체크아웃 후 중단한 Worktree를 재시작 뒤 확인하
   await page.screenshot({ path: info.outputPath("changes-worktree.png") })
   expect(await readFile(file, "utf8")).toBe("local")
   expect(git("show", ":hello.txt")).toBe("staged")
+})
+
+test("R03-AC2·4·7 / AT03 같은 저장소의 Local과 Worktree에서 동시 작업한 뒤 원래 대화와 초안을 다시 연다", async ({
+  home,
+  project,
+  agent,
+  ompEnv,
+  chat,
+  launch,
+}, info) => {
+  const source = join(project, "source")
+  const { git } = await repository(home, source)
+  const env = { ...ompEnv, ProgramFiles: process.env.ProgramFiles ?? "C:\\Program Files" }
+  const app = await launch("ko", env)
+  let page = await connect(app, source)
+  const local = { name: "산책로", kind: "Local", branch: "main", path: source }
+  const branch = "topic/river"
+  await create(page, local.name)
+  await button(page, "새 작업").click()
+  await button(page, "Worktree 만들기").click()
+  await page.getByRole("textbox", { name: "새 브랜치" }).fill(branch)
+  await button(page, "만들고 시작").click()
+  const panel = await prompt(app, "새 Worktree를 만들고 신뢰할까요?")
+  expect(await field(panel, "원본 경로").textContent()).toBe(source)
+  expect(await field(panel, "브랜치").textContent()).toBe(branch)
+  expect(await field(panel, "시작 커밋").textContent()).toBe(git("rev-parse", "HEAD"))
+  const target = await field(panel, "대상 경로").textContent()
+  if (!target || dirname(target) !== project || !target.startsWith(join(project, "omp-")))
+    throw Error("격리된 새 작업 경로가 아닙니다.")
+  await answer(panel, "신뢰하고 만들기")
+  await expect(page.getByRole("main")).toContainText(target)
+  expect(git("worktree", "list", "--porcelain").split(/\r?\n/)).toContain(
+    `worktree ${target.replaceAll("\\", "/")}`,
+  )
+  const tree = { name: "강변", kind: "Worktree", branch, path: target }
+  await button(page, "새 세션 메뉴").click()
+  await page.getByRole("menuitem", { name: "이름 변경" }).click()
+  const title = page.getByRole("textbox", { name: "세션 이름" })
+  await title.fill(tree.name)
+  await title.press("Enter")
+
+  const input = () => page.getByRole("textbox", { name: "메시지", exact: true })
+  const history = () => page.getByRole("region", { name: "대화 이력" })
+  async function selected(item: typeof local) {
+    const main = page.getByRole("main")
+    await expect(button(page, item.name)).toHaveAttribute("aria-current", "true")
+    await expect(main.getByRole("heading", { level: 1 })).toHaveText(item.name)
+    await expect(main).toContainText(`${item.kind} · ${item.path}`)
+    await expect(page.getByRole("banner").getByText(item.branch, { exact: true })).toBeVisible()
+    await expect(main.getByRole("combobox", { name: "모델", exact: true })).toHaveAttribute(
+      "title",
+      "vllm/alpha",
+    )
+    return page.evaluate(async () => {
+      const reply = await window.desktop.project.list()
+      if (!reply.ok || !reply.data.selectedSessionId) throw Error("선택한 세션이 없습니다.")
+      return reply.data.selectedSessionId
+    })
+  }
+  async function send(item: typeof local, index: number) {
+    const id = await selected(item)
+    await expect(input()).toHaveValue("")
+    await input().fill(`${item.name} 질문`)
+    await button(page, "전송").click()
+    await expect.poll(() => chat.calls.length).toBe(index + 1)
+    const call = chat.calls[index]
+    expect(call?.model).toBe("alpha")
+    expect(call?.tools).toBeUndefined()
+    expect(JSON.stringify(call?.messages.at(-1)?.content)).toContain(`${item.name} 질문`)
+    await expect(input()).toHaveValue("")
+    chat.chunk(index, `${item.name} 답변`)
+    await expect(history()).toContainText(`${item.name} 답변`)
+    await input().fill(`${item.name} 초안`)
+    return { ...item, id }
+  }
+
+  const first = await send(tree, 0)
+  await button(page, local.name).click()
+  const second = await send(local, 1)
+  expect(first.id).not.toBe(second.id)
+  expect(JSON.stringify(chat.calls[1]?.messages)).not.toContain(tree.name)
+  await expect(button(page, tree.name)).toHaveAccessibleDescription(/^실행 중 · Worktree/)
+  await expect(button(page, local.name)).toHaveAccessibleDescription(/^실행 중 · Local/)
+  await expect(history()).not.toContainText(tree.name)
+  await page.screenshot({ path: info.outputPath("parallel-running.png") })
+
+  // 나중에 보낸 Local이 백그라운드에서 먼저 끝나도 보고 있는 Worktree는 계속 실행된다.
+  await button(page, tree.name).click()
+  await expect(input()).toHaveValue(`${tree.name} 초안`)
+  chat.finish(1, " 끝")
+  await expect(button(page, local.name)).toHaveAccessibleDescription(/^완료 · Local/)
+  await expect(button(page, "중단")).toBeEnabled()
+  await expect(history()).toContainText(`${tree.name} 답변`)
+  await expect(history()).not.toContainText(local.name)
+  chat.finish(0, " 끝")
+  await expect(button(page, tree.name)).toHaveAccessibleDescription(/^완료 · Worktree/)
+
+  async function verify(item: typeof first) {
+    expect(await selected(item)).toBe(item.id)
+    await expect(input()).toHaveValue(`${item.name} 초안`)
+    await expect(history().getByRole("article").locator(":scope > div")).toHaveText([
+      `${item.name} 질문`,
+      `${item.name} 답변 끝`,
+    ])
+  }
+  await verify(first)
+  await button(page, local.name).click()
+  await verify(second)
+  await app.close()
+
+  // Desktop의 선택 ID와 별개로 OMP 원본의 실제 cwd와 ID도 대조한다.
+  const store = join(agent, "sessions")
+  async function originals() {
+    const files = (await readdir(store, { recursive: true })).filter((f) => f.endsWith(".jsonl"))
+    expect(files).toHaveLength(2)
+    const ids = new Map<string, string>()
+    for (const file of files) {
+      const data = await readFile(join(store, file), "utf8")
+      const header = JSON.parse(data.split("\n", 2)[1] ?? "")
+      const item = header.cwd === source ? local : tree
+      expect(header).toMatchObject({ type: "session", cwd: item.path })
+      expect(file.endsWith(`${header.id}.jsonl`)).toBe(true)
+      expect(data).toContain(`${item.name} 질문`)
+      expect(data).toContain(`${item.name} 답변 끝`)
+      ids.set(item.kind, header.id)
+    }
+    expect(ids.size).toBe(2)
+    expect(ids.get("Local")).not.toBe(ids.get("Worktree"))
+    return ids
+  }
+  const saved = await originals()
+  const reopened = await launch("ko", env)
+  page = await reopened.firstWindow()
+  await expect(page.getByRole("contentinfo")).toContainText(expectedRuntime)
+  for (const item of [first, second]) {
+    await button(page, item.name).click()
+    await verify(item)
+    await page.screenshot({ path: info.outputPath(`parallel-reopened-${item.kind}.png`) })
+  }
+  await reopened.close()
+  expect(await originals()).toEqual(saved)
+  expect(chat.calls).toHaveLength(2)
 })
