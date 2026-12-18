@@ -1,7 +1,10 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
+import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import {
+  type BooleanChange,
+  previewKeys,
   type RecordedSettings,
+  type SettingComparison,
   type SettingRecord,
   type SettingVersion,
   singleRecord,
@@ -140,7 +143,7 @@ function Menu({ ko, version, candidateId, target }: Selected & { version: Settin
       </p>
       {target && (
         <SavedSettings
-          key={`${target.projectId}:${target.workspaceId}:${tableKey}`}
+          key={JSON.stringify([target.projectId, target.workspaceId, tableKey, query, tab])}
           clearItem={clearItem}
           ko={ko}
           candidateId={candidateId}
@@ -257,14 +260,7 @@ function MenuRow({
 }
 
 type FileRecords = RecordedSettings["global"]
-const fields = (
-  [
-    "colorBlindMode",
-    "tui.scrollbar",
-    "model.loopGuard.checkAssistantContent",
-    "symbolPreset",
-  ] as const
-).map((id) => {
+const fields = ([...previewKeys, "symbolPreset"] as const).map((id) => {
   const row = settings.find((item) => item.id === id)
   if (!row) throw Error("Missing setting")
   return { id, ko: row.ko, label: row.label }
@@ -405,7 +401,7 @@ function SavedSettings({
   clearItem,
 }: Required<Props> & { clearItem: () => void }) {
   const button = useRef<HTMLButtonElement>(null)
-  const [records, setRecords] = useState<RecordedSettings | "pending" | "failed">()
+  const [records, setRecords] = useState<RecordedSettings | "pending" | "failed" | "unsupported">()
   async function check() {
     clearItem()
     setRecords("pending")
@@ -455,11 +451,15 @@ function SavedSettings({
           </button>
         )}
       </div>
-      {records === "failed" && (
+      {(records === "failed" || records === "unsupported") && (
         <p className="feedback mt-2" role="alert">
-          {ko
-            ? "설치본과 프로젝트 선택, 설정 파일을 다시 확인하세요."
-            : "Check your installation, project selection and configuration files."}
+          {records === "unsupported"
+            ? ko
+              ? "이 파일 형식은 변경을 미리 볼 수 없습니다."
+              : "This change cannot be previewed in this file format."
+            : ko
+              ? "설치본과 프로젝트 선택, 설정 파일을 다시 확인하세요."
+              : "Check your installation, project selection and configuration files."}
         </p>
       )}
       {records && typeof records !== "string" && (
@@ -484,18 +484,136 @@ function SavedSettings({
                 <th scope="col">{ko ? "프로젝트 config.yml 기록" : "Project config.yml record"}</th>
               </tr>
             </thead>
-            <tbody>
-              {fields.map((row) => (
-                <tr key={row.id}>
-                  <th scope="row">{ko ? row.ko : row.label}</th>
-                  <td>{valueLabel(records.global[row.id], ko)}</td>
-                  <td>{valueLabel(records.project[row.id], ko)}</td>
-                </tr>
-              ))}
-            </tbody>
+            <RecordRows
+              ko={ko}
+              candidateId={candidateId}
+              target={target}
+              records={records}
+              fail={(reason) => {
+                button.current?.focus()
+                setRecords(reason)
+              }}
+            />
           </table>
         </>
       )}
     </div>
+  )
+}
+
+function RecordRows({
+  ko,
+  target,
+  candidateId,
+  records,
+  fail,
+}: Required<Props> & {
+  records: RecordedSettings
+  fail: (reason: "failed" | "unsupported") => void
+}) {
+  const [open, setOpen] = useState<BooleanChange["id"]>()
+  const [result, setResult] = useState<SettingComparison | "pending">()
+  const group = useRef<HTMLFieldSetElement>(null)
+  useLayoutEffect(() => {
+    if (open && result !== "pending") group.current?.scrollIntoView?.({ block: "nearest" })
+  }, [open, result])
+  const pending = result === "pending"
+  async function preview(value: boolean | null) {
+    if (!open || pending) return
+    setResult("pending")
+    try {
+      const response = await window.desktop.runtime.previewSetting({
+        candidateId,
+        ...target,
+        id: open,
+        value,
+      })
+      if (!group.current) return
+      if (response.ok) setResult(response.data)
+      else fail(response.error.code === "unsupported" ? "unsupported" : "failed")
+    } catch {
+      if (group.current) fail("failed")
+    }
+  }
+  return (
+    <tbody>
+      {fields.map((row) => {
+        const { id } = row
+        const label = ko ? row.ko : row.label
+        const saved = records.global[id]
+        return (
+          <Fragment key={id}>
+            <tr>
+              <th scope="row">
+                {id !== "symbolPreset" && saved !== "absent" && saved !== "unknown" ? (
+                  <button
+                    type="button"
+                    className="!p-0 text-(--accent) underline underline-offset-2"
+                    aria-expanded={open === id}
+                    aria-disabled={pending}
+                    aria-label={`${label} · ${ko ? "전역 변경 비교" : "Compare global changes"}`}
+                    onClick={() => {
+                      if (pending) return
+                      setResult(undefined)
+                      setOpen(open === id ? undefined : id)
+                    }}
+                  >
+                    {label}
+                  </button>
+                ) : (
+                  label
+                )}
+              </th>
+              <td>{valueLabel(saved, ko)}</td>
+              <td>{valueLabel(records.project[id], ko)}</td>
+            </tr>
+            {open === id && (
+              <tr>
+                <td colSpan={3}>
+                  <fieldset ref={group} className="grid min-w-0 gap-1" aria-label={label}>
+                    <div className="actions">
+                      <span className="hint">
+                        {ko ? "전역 변경 미리보기" : "Preview global changes"}
+                      </span>
+                      {[true, false, null].map((value) => (
+                        <button
+                          key={String(value)}
+                          type="button"
+                          className="secondary"
+                          aria-disabled={pending}
+                          onClick={() => void preview(value)}
+                        >
+                          {value === null ? (ko ? "해제" : "Unset") : valueLabel(value, ko)}
+                        </button>
+                      ))}
+                    </div>
+                    <p role="status">
+                      {pending
+                        ? ko
+                          ? "확인 중…"
+                          : "Checking…"
+                        : result && (
+                            <>
+                              {valueLabel(result.before, ko)} → {valueLabel(result.after, ko)}
+                              {!result.changed && (ko ? " · 변경 없음" : " · No change")} ·{" "}
+                              {ko ? "저장하지 않음" : "Not saved"}
+                            </>
+                          )}
+                    </p>
+                    {records.project[id] !== "absent" && records.project[id] !== "unset" && (
+                      <p className="hint">
+                        {ko
+                          ? "프로젝트 기록이 우선할 수 있습니다. 적용 여부는 확인하지 않았습니다."
+                          : "The project record may take precedence. Its effect is unverified."}
+                      </p>
+                    )}
+                  </fieldset>
+                </td>
+              </tr>
+            )}
+          </Fragment>
+        )
+      })}
+    </tbody>
   )
 }
