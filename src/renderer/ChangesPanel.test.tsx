@@ -328,6 +328,38 @@ test("R09-AC1 중간 줄바꿈만 바뀐 블록과 떨어진 두 번째 블록�
   expect(screen.getByText("last")).toBeTruthy()
 })
 
+test("R09-AC2 삭제한 빈 파일의 복구 미리보기는 인덱스 제거와 다르며 다시 열면 Stage가 기본이다", async () => {
+  const api = setup({ ...clean, files: [{ ...mixed, unstaged: "deleted" }] })
+  const empty = { text: "", mode: "100644" as const }
+  api.diff.mockResolvedValue(ok<GitDiff>({ ...diff, before: empty, after: null, blocks: [] }))
+  api.preview.mockResolvedValue(
+    ok({ path: mixed.path, action: "revert" as const, selection: "all" as const, result: empty }),
+  )
+  const user = userEvent.setup()
+  render(<ChangesPanel ko link={link} />)
+  await user.click(button("Git 변경"))
+  const entry = button("미스테이징: src/view.ts")
+  await user.click(entry)
+  await user.selectOptions(screen.getByRole("combobox", { name: "미리보기 대상" }), "revert")
+  await user.click(button("되돌리기 미리보기 · 파일 전체"))
+  expect(api.preview).toHaveBeenCalledExactlyOnceWith({
+    link,
+    revision: clean.revision,
+    id: mixed.id,
+    side: "unstaged",
+    comparisonId: diff.comparisonId,
+    action: "revert",
+    selection: "all",
+  })
+  expect(screen.getByRole("heading", { name: "되돌린 후 작업 파일" })).toBe(document.activeElement)
+  expect(screen.getByText("빈 파일")).toBeTruthy()
+  expect(screen.queryByText("인덱스에서 삭제")).toBeNull()
+  await user.keyboard("{Escape}")
+  expect(document.activeElement).toBe(entry)
+  await user.click(entry)
+  expect(button("스테이징 미리보기 · 파일 전체")).toBeTruthy()
+})
+
 test("R09-AC1 선택한 결과를 표시할 수 없으면 원문 비교가 아닌 선택을 줄이도록 안내한다", async () => {
   const api = setup({ ...clean, files: [mixed] })
   api.diff.mockResolvedValue(ok(diff))

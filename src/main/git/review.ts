@@ -222,7 +222,11 @@ export class Review {
     this.opened = undefined
     const generation = this.generation
     if (opened.id !== id || opened.side !== side) throw new DesktopError("stale")
-    if (action !== (side === "staged" ? "unstage" : "stage")) throw new DesktopError("invalid")
+    if (action === "revert") {
+      if (side === "staged") throw new DesktopError("invalid")
+      if (side === "unstaged" && !opened.before) throw new DesktopError("unsupported")
+    } else if (action !== (side === "staged" ? "unstage" : "stage"))
+      throw new DesktopError("invalid")
     if (selection !== "all" && opened.before?.mode !== opened.after?.mode)
       throw new DesktopError("unsupported")
     const blocks = opened.comparison.blocks
@@ -231,7 +235,9 @@ export class Review {
     const picked: GitPreview["selection"] = selection === "all" ? selection : [...selection]
     if (picked !== "all") Object.freeze(picked)
     const selected = { id, side, link: { ...request.link }, revision: request.revision }
-    const consume = () => opened.comparison.consume(comparisonId, picked, action)
+    // 되돌리기는 인덱스→디스크 비교에서 선택한 묶음만 역방향으로 읽는다.
+    const consume = () =>
+      opened.comparison.consume(comparisonId, picked, action === "revert" ? "unstage" : action)
     const verify = (desired?: Version) => this.verify(source, selected, opened, generation, desired)
     return { action, picked, generation, consume, verify, blocks, id, side, comparisonId }
   }
@@ -253,9 +259,10 @@ export class Review {
     return { path, action, selection: picked, result: display(desired) }
   }
 
-  async plan(source: Source, request: Request) {
+  async plan(source: Source, request: Request & { action: "stage" | "unstage" }) {
     const { action, picked, generation, consume, verify, blocks, id, side, comparisonId } =
       this.take(source, request)
+    if (action === "revert") throw new DesktopError("invalid")
     const desired = consume()
     const derive = async (refresh: boolean) => {
       const { result, current, path, before, after, comparison } = await verify(desired)

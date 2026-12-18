@@ -193,6 +193,7 @@ function Repository({
     file: GitEntry,
     side: GitSide,
     diff: GitDiff,
+    action: GitPreview["action"],
     selection: GitPreview["selection"],
   ) {
     const pending = { file, side, preparing: true }
@@ -205,7 +206,7 @@ function Repository({
         id: file.id,
         side,
         comparisonId: diff.comparisonId,
-        action: side === "staged" ? "unstage" : "stage",
+        action,
         selection,
       })
       const result = !reply.ok
@@ -345,7 +346,7 @@ function Repository({
             <bdi>{selected.file.path}</bdi>
           </h2>
           {selected.diff && selected.preview ? (
-            <IndexResult ko={ko} preview={selected.preview} diff={selected.diff} />
+            <PreviewResult ko={ko} preview={selected.preview} diff={selected.diff} />
           ) : selected.diff ? (
             <Comparison
               ko={ko}
@@ -358,10 +359,12 @@ function Repository({
                 side: selected.side,
               }}
               onComment={onComment}
-              onPreview={(source, blocks) => preview(selected.file, selected.side, source, blocks)}
+              onPreview={(source, action, blocks) =>
+                preview(selected.file, selected.side, source, action, blocks)
+              }
             />
           ) : selected.preparing ? (
-            <p role="status">{ko ? "인덱스 결과 확인 중…" : "Checking the index result…"}</p>
+            <p role="status">{ko ? "미리보기 확인 중…" : "Checking the preview…"}</p>
           ) : selected.limit || selected.unsupportedPreview ? (
             <p role="alert">
               {selected.limit
@@ -433,11 +436,12 @@ function rows(version: GitDiff["before"]) {
   return result
 }
 
-function IndexResult({ ko, preview, diff }: { ko: boolean; preview: GitPreview; diff: GitDiff }) {
+function PreviewResult({ ko, preview, diff }: { ko: boolean; preview: GitPreview; diff: GitDiff }) {
   const title = useRef<HTMLHeadingElement>(null)
   useLayoutEffect(() => title.current?.focus(), [])
   const { result, action, selection } = preview
   const unstage = action === "unstage"
+  const revert = action === "revert"
   const selected = useMemo(() => {
     if (selection === "all") return null
     const ids = new Set(selection)
@@ -447,13 +451,17 @@ function IndexResult({ ko, preview, diff }: { ko: boolean; preview: GitPreview; 
   return (
     <>
       <h3 className="changes-result-title" ref={title} tabIndex={-1}>
-        {unstage
+        {revert
           ? ko
-            ? "스테이징 해제 후 인덱스"
-            : "Index after Unstage"
-          : ko
-            ? "스테이징 후 인덱스"
-            : "Index after Stage"}
+            ? "되돌린 후 작업 파일"
+            : "Working file after Revert"
+          : unstage
+            ? ko
+              ? "스테이징 해제 후 인덱스"
+              : "Index after Unstage"
+            : ko
+              ? "스테이징 후 인덱스"
+              : "Index after Stage"}
       </h3>
       <p>
         {ko
@@ -462,6 +470,19 @@ function IndexResult({ ko, preview, diff }: { ko: boolean; preview: GitPreview; 
         {unstage &&
           selected &&
           (ko ? " 선택하지 않은 변경은 스테이징에 남습니다." : " Unselected changes stay staged.")}
+        {revert &&
+          (result
+            ? ko
+              ? " 인덱스 내용을 기준으로 되돌립니다."
+              : " Revert uses the index, not the last commit."
+            : ko
+              ? " 미추적 파일은 Git에 원본이 없습니다."
+              : " Git has no original for this untracked file.")}
+        {revert &&
+          selected &&
+          (ko
+            ? " 선택하지 않은 변경은 작업 파일에 남습니다."
+            : " Unselected changes stay in the working file.")}
       </p>
       {selected ? (
         <details>
@@ -479,7 +500,17 @@ function IndexResult({ ko, preview, diff }: { ko: boolean; preview: GitPreview; 
       ) : null}
       <div className="changes-result-meta">
         {!selected && <span>{scopeLabel(ko, 0, diff.blocks.length)}</span>}
-        <span>{result ? ending(result, ko) : ko ? "인덱스에서 삭제" : "Removed from index"}</span>
+        <span>
+          {result
+            ? ending(result, ko)
+            : revert
+              ? ko
+                ? "작업 파일 없음"
+                : "No working file"
+              : ko
+                ? "인덱스에서 삭제"
+                : "Removed from index"}
+        </span>
         {result && <code>{result.mode}</code>}
       </div>
       <Pages ko={ko} count={Math.ceil(lines.length / pageSize)}>
@@ -560,14 +591,22 @@ function Comparison({
     "kind" | "id" | "path" | "revision" | "side"
   >
   onComment?: Props["onComment"]
-  onPreview: (diff: GitDiff, selection: GitPreview["selection"]) => void
+  onPreview: (
+    diff: GitDiff,
+    action: GitPreview["action"],
+    selection: GitPreview["selection"],
+  ) => void
 }) {
   const [picked, setPicked] = useState(() => new Set<string>())
   const { side } = source
+  const [revert, setRevert] = useState(false)
   const [invalidSelection, setInvalidSelection] = useState(false)
   const partial = diff.blocks.length > 1 && diff.before?.mode === diff.after?.mode
-  const label =
-    side === "staged"
+  const label = revert
+    ? ko
+      ? "되돌리기 미리보기"
+      : "Preview Revert"
+    : side === "staged"
       ? ko
         ? "스테이징 해제 미리보기"
         : "Preview Unstage"
@@ -597,11 +636,23 @@ function Comparison({
   return (
     <>
       <div className="changes-preview actions">
+        {(side === "untracked" || (side === "unstaged" && diff.before)) && (
+          <select
+            aria-label={ko ? "미리보기 대상" : "Preview target"}
+            value={revert ? "revert" : "stage"}
+            onChange={(event) => setRevert(event.target.value === "revert")}
+          >
+            <option value="stage">{ko ? "인덱스" : "Index"}</option>
+            <option value="revert">{ko ? "작업 파일" : "Working file"}</option>
+          </select>
+        )}
         <button
           type="button"
+          className={revert ? undefined : "index-preview"}
           onClick={() =>
             onPreview(
               diff,
+              revert ? "revert" : side === "staged" ? "unstage" : "stage",
               picked.size && picked.size < diff.blocks.length
                 ? diff.blocks.filter((b) => picked.has(b.id)).map((b) => b.id)
                 : "all",
