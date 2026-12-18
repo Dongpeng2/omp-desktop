@@ -1,16 +1,16 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto"
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { promisify } from "node:util"
 import { seal } from "../package.mjs"
 import { packageImage } from "../package-image.mjs"
+import { compiler } from "./native.mjs"
 
 const run = promisify(execFile)
-const compiler = String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`
 const source = `using System;
 using System.IO;
 using OmpDesktop;
@@ -83,7 +83,7 @@ test("R17-AC3 후보 자료가 준비될 때까지 원본을 잠그고 다른 �
   assert.equal(result.stderr, "")
 })
 
-async function launcher(directory, version, options, execution) {
+async function launcher(directory, version, options, preparation) {
   const work = join(options.testRoot, version)
   await mkdir(work)
   const identity = { version, ...options }
@@ -114,7 +114,7 @@ async function launcher(directory, version, options, execution) {
       "Build.cs",
       resolve("native/package/*.cs"),
     ],
-    { ...execution, cwd: work },
+    { ...preparation, cwd: work },
   )
   return seal(join(work, "launcher.exe"), inventorySha256, identity)
 }
@@ -123,15 +123,19 @@ test("R17-AC3 전송 순서를 강제하고 후보 취소 후 같은 세대에�
   skip: process.platform !== "win32" || process.arch !== "x64",
 }, async (t) => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "omp-transfer-"))
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
+  // A failed assertion or timed-out launcher must leave the evidence intact.
+  let verified = false
+  t.after(async () => {
+    if (verified) await rm(root, { recursive: true, force: true, maxRetries: 3 })
+  })
   const directory = join(root, "client")
   await mkdir(join(directory, "resources"), { recursive: true })
   await writeFile(join(directory, "resources/app.asar"), "transfer test")
-  const execution = {
+  const preparation = {
     cwd: root,
     env: { SystemRoot: "C:\\Windows", TEMP: root, TMP: root },
     windowsHide: true,
-    timeout: 10000,
+    timeout: 10_000,
   }
   await run(
     compiler,
@@ -141,7 +145,7 @@ test("R17-AC3 전송 순서를 강제하고 후보 취소 후 같은 세대에�
       `/out:${join(directory, "OMP Desktop.exe")}`,
       resolve("scripts/package-tests/TransferClient.cs"),
     ],
-    execution,
+    preparation,
   )
   const options = {
     scope: `OMPDesktop-Test-${randomBytes(16).toString("hex")}`,
@@ -152,8 +156,9 @@ test("R17-AC3 전송 순서를 강제하고 후보 취소 후 같은 세대에�
     privateKey: generateKeyPairSync("ed25519").privateKey,
     inventoryKey: generateKeyPairSync("rsa", { modulusLength: 3072 }).privateKey,
   }
-  const current = await launcher(directory, "1.0.0", options, execution)
-  const next = await launcher(directory, "1.0.1", options, execution)
+  const current = await launcher(directory, "1.0.0", options, preparation)
+  const next = await launcher(directory, "1.0.1", options, preparation)
+  const execution = { ...preparation, timeout: 10_000 }
   await writeFile(join(root, "hashes"), `${next.sha256} ${next.inventorySha256}`)
   const slot = join(root, options.scope, options.target)
   async function exercise(scenario, expected, fatal = false) {
@@ -184,7 +189,8 @@ test("R17-AC3 전송 순서를 강제하고 후보 취소 후 같은 세대에�
   await rm(marker)
   await exercise("first", "first")
   assert.deepEqual(await readdir(join(data, original)), [])
-  assert.equal((await readdir(data)).length, 2)
+  const initial = await readdir(data)
+  assert.equal(initial.length, 2)
 
   await exercise("cancel", "restaged")
   assert.equal((await readdir(data)).filter((id) => id !== original).length, 1)
@@ -198,4 +204,66 @@ test("R17-AC3 전송 순서를 강제하고 후보 취소 후 같은 세대에�
   assert.deepEqual(await readFile(join(slot, "selected")), pointer)
   await exercise("restart", "staged check recovered")
   assert.deepEqual(await readFile(join(slot, "selected")), pointer)
+
+  await t.test("R17-AC3 예비 기동이 두 번 실패해도 원본 복귀·후보 보존", async () => {
+    const active = initial.find((id) => id !== original)
+    const probes = join(slot, "probes")
+    const prior = await readdir(probes)
+    assert.equal(prior.length, 1)
+    const log = join(root, "partial-boots")
+    await writeFile(log, "", { flag: "wx" })
+
+    async function identity(path, directory) {
+      const stat = await lstat(path, { bigint: true })
+      assert.ok(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1n)
+      return `${stat.dev}:${stat.ino}`
+    }
+
+    async function snapshot(id, hasSettings) {
+      assert.match(id, /^[a-f0-9]{32}$/)
+      const dir = join(data, id)
+      const folder = await identity(dir, true)
+      assert.deepEqual(await readdir(dir), hasSettings ? ["settings.json"] : [])
+      if (!hasSettings) return { folder }
+      const settings = join(dir, "settings.json")
+      const file = await identity(settings, false)
+      return { folder, file, bytes: await readFile(settings) }
+    }
+
+    // The interrupted reservation, active slot and earlier empty probe are distinct.
+    const saved = new Map()
+    for (const id of [original, active, prior[0]]) saved.set(id, await snapshot(id, false))
+    assert.equal(saved.size, 3)
+    assert.deepEqual((await readdir(data)).sort(), [...saved.keys()].sort())
+    await exercise("seed", "seed")
+    const baseline = await snapshot(active, true)
+    assert.equal(baseline.folder, saved.get(active).folder)
+    assert.deepEqual(baseline.bytes, Buffer.from('{"original":true}'))
+    saved.set(active, baseline)
+    assert.ok(pointer.equals(await readFile(join(slot, "selected"))))
+
+    // BOOT identifies the running slot, not the sealed Previous chain.
+    let expected = ""
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await exercise("partial-probe", "staged check recovered")
+      assert.ok(pointer.equals(await readFile(join(slot, "selected"))))
+      const entries = await readdir(data)
+      const fresh = entries.filter((id) => !saved.has(id))
+      assert.equal(fresh.length, 1)
+      const [candidate] = fresh
+      const failed = await snapshot(candidate, true)
+      assert.deepEqual(failed.bytes, Buffer.from('{"partial":true}'))
+      for (const [id, before] of saved) {
+        assert.deepEqual(await snapshot(id, "file" in before), before)
+        assert.notEqual(failed.folder, before.folder)
+        assert.notEqual(failed.file, before.file)
+      }
+      saved.set(candidate, failed)
+      prior.push(candidate)
+      assert.deepEqual((await readdir(probes)).sort(), prior.sort())
+      expected += `live ${active} - ${current.sha256}\ncheck ${candidate} ${active} ${next.sha256}\nrecovered ${active} - ${current.sha256}\n`
+      assert.equal(await readFile(log, "utf8"), expected)
+    }
+    verified = true
+  })
 })
