@@ -1,11 +1,14 @@
 import { type BigIntStats, lstatSync } from "node:fs"
 import { opendir } from "node:fs/promises"
 import { basename, dirname, join, relative } from "node:path"
+import type { DatabaseSync } from "node:sqlite"
 import { skillName } from "../../shared/files"
-import { assertDocument } from "../files/browse"
+import { assertDocument, assertDocumentPath } from "../files/browse"
 import { DesktopError } from "../ipc"
+import { inspectRoot, type Root } from "../paths"
 import { safeFile } from "../protection/objects"
 import type { WorkspaceContext } from "../protection/records"
+import { profileHome } from "./profile"
 
 const folder = ".agents/skills"
 
@@ -27,29 +30,40 @@ function observe(path: string) {
   }
 }
 
-export async function projectSkills(
-  ctx: WorkspaceContext,
-): Promise<{ names: string[]; hidden: number }> {
-  try {
-    return await discover(ctx)
-  } catch (error) {
-    if (error instanceof DesktopError) throw error
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === "EPERM" || code === "EACCES") throw new DesktopError("denied")
-    throw new DesktopError("io")
-  }
+function failure(error: unknown): never {
+  if (error instanceof DesktopError) throw error
+  const code = (error as NodeJS.ErrnoException).code
+  if (code === "EPERM" || code === "EACCES") throw new DesktopError("denied")
+  throw new DesktopError("io")
 }
 
-async function discover(ctx: WorkspaceContext) {
+export function profileSkills(root: Root, db: DatabaseSync, check: () => void) {
+  const location = { root, db }
+  return discover(root, (path) => {
+    check()
+    assertDocumentPath(location, path)
+  }).catch(failure)
+}
+
+export async function projectSkills(ctx: WorkspaceContext) {
   const { projectId, workspaceId, generation, root, repository } = ctx
   const rootIdentity = root.identity
-  for (const home of [process.env.USERPROFILE, process.env.HOME]) {
-    if (home && !relative(home, root.displayPath)) throw new DesktopError("denied")
+  function denyHome() {
+    for (const home of [process.env.USERPROFILE, process.env.HOME]) {
+      if (home && !relative(home, root.displayPath)) throw new DesktopError("denied")
+    }
+    let home: string
+    try {
+      home = profileHome(process.env)
+    } catch (error) {
+      if (error instanceof DesktopError && error.code === "unsupported")
+        throw new DesktopError("profile")
+      throw error
+    }
+    if (inspectRoot(home).identity === rootIdentity) throw new DesktopError("denied")
   }
-  const names: string[] = []
-  let hidden = 0
-
-  function authorize(path: string) {
+  denyHome()
+  const result = await discover(root, (path) => {
     if (ctx.sessionId !== null) throw new DesktopError("denied")
     if (
       ctx.projectId !== projectId ||
@@ -61,11 +75,17 @@ async function discover(ctx: WorkspaceContext) {
     )
       throw new DesktopError("stale")
     assertDocument(ctx, path)
-  }
+  }).catch(failure)
+  denyHome()
+  return result
+}
 
+async function discover(root: Root, authorize: (path: string) => void) {
+  const names: string[] = []
+  let hidden = 0
   authorize(".agents")
   const base = observe(root.displayPath)
-  if (base.identity !== rootIdentity) throw new DesktopError("stale")
+  if (base.identity !== root.identity) throw new DesktopError("stale")
   const agents = observe(join(root.displayPath, ".agents"))
   if (agents.identity) authorize(folder)
   const skills = agents.identity ? observe(join(root.displayPath, folder)) : undefined

@@ -41,17 +41,21 @@ export function commands(root: string, row: Pending, parentIdentity: string) {
   }
 }
 
+const faults = ["created", "receiving", "renamed", "post-rename-error"] as const
+export type IndexProbe = Helper & { fault?: (typeof faults)[number] }
+
 // INDEX_PROBE는 격리 시험의 명시적인 빌드만 사용한다. 제품 도우미로 대체하지 않는다.
 export async function send(
   base: string,
-  probe: Helper,
+  probe: IndexProbe,
   command: string,
   bytes: Buffer,
   check: () => void,
-  bind?: (identity: string) => void,
+  index?: { start(): void; bind(identity: string): void },
 ) {
   if (
     probe.path !== join(base, "probe", "mutation.exe") ||
+    (probe.fault !== undefined && !faults.includes(probe.fault)) ||
     snapshot(probe.path).sha256 !== probe.sha256
   )
     throw new DesktopError("denied")
@@ -59,7 +63,13 @@ export async function send(
     cwd: base,
     windowsHide: true,
     timeout: 30_000,
-    env: { SystemRoot: process.env.SystemRoot, TEMP: base, TMP: base, TMPDIR: base },
+    env: {
+      SystemRoot: process.env.SystemRoot,
+      TEMP: base,
+      TMP: base,
+      TMPDIR: base,
+      ...(index && probe.fault && { INDEX_PROBE_FAULT: probe.fault }),
+    },
   })
   const closed = once(child, "close").catch(() => [null, "error"])
   const stop = () => child.kill()
@@ -73,23 +83,24 @@ export async function send(
   }
   try {
     check()
+    index?.start()
     child.stdin.write(`${command}\n`)
     const ready = await take()
     const identity = ready.slice(6)
     check()
-    if (bind) {
+    if (index) {
       if (!ready.startsWith("READY ")) throw new DesktopError("conflict")
-      bind(identity)
+      index.bind(identity)
       child.stdin.write("DATA\n")
     } else if (ready !== "READY") throw new DesktopError("conflict")
     child.stdin.write(bytes)
-    if (bind) {
+    if (index) {
       if ((await take()) !== "PREPARED") throw new DesktopError("conflict")
       check()
       child.stdin.write("GO\n")
     }
     const result = await take()
-    if ((bind && result !== `PUBLISHED ${identity}`) || (await take()) !== "DONE")
+    if ((index && result !== `PUBLISHED ${identity}`) || (await take()) !== "DONE")
       throw new DesktopError("io")
     child.stdin.end()
     const [code, signal] = await closed

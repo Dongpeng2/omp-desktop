@@ -13,6 +13,7 @@ import {
 } from "../shared/agent-definitions"
 import { catalogApi } from "../shared/catalog"
 import type { ModelChoice } from "../shared/chat"
+import { filesApi } from "../shared/files"
 import type { ApprovalMode, Project } from "../shared/runtime"
 import {
   type Offer,
@@ -38,7 +39,8 @@ import {
   recheck,
   replace,
 } from "./omp/install"
-import { readProfile } from "./omp/profile"
+import { profileHome, readProfile } from "./omp/profile"
+import { profileSkills } from "./omp/project-skills"
 import { type Frame, Rpc, RpcError } from "./omp/rpc"
 import { settingsSource } from "./omp/settings-catalog"
 import { inspectRoot } from "./paths"
@@ -220,6 +222,63 @@ export class Runtime {
     }
   }
 
+  private async inspectProfileSkills() {
+    const selected = this.selected
+    if (!this.db || !selected || this.state !== "ready") throw new DesktopError("disconnected")
+    if (selected.protocol !== 2 || !verifiedChatBuild(selected.exe))
+      throw new DesktopError("unsupported")
+    const { exe } = selected
+    this.checkPath(exe)
+    const home = profileHome(process.env)
+    const root = inspectRoot(home)
+    if (root.displayPath !== home) throw new DesktopError("denied")
+    const ko = this.korean()
+    const contents = this.win.webContents
+    let stale = false
+    const invalidate = () => {
+      stale = true
+    }
+    const check = () => {
+      if (stale || this.selected !== selected || this.win.isDestroyed() || contents.isDestroyed())
+        throw new DesktopError("stale")
+    }
+    const recheck = () => {
+      check()
+      this.checkPath(exe)
+      if (profileHome(process.env) !== home || !isDeepStrictEqual(inspectRoot(home), root))
+        throw new DesktopError("stale")
+    }
+    contents.on("did-start-navigation", invalidate)
+    contents.on("render-process-gone", invalidate)
+    try {
+      await confirm(this.win, ko, {
+        title: ko
+          ? "사용자 프로필의 Skill 폴더를 확인할까요?"
+          : "Inspect Skill folders in your user profile?",
+        fields: [
+          ...installationFields(ko, exe, exe),
+          { label: ko ? "사용자 홈" : "User home", value: home, code: true },
+          {
+            label: ko ? "확인할 폴더" : "Folder to inspect",
+            value: join(home, ".agents", "skills"),
+            code: true,
+          },
+        ],
+        notice: ko
+          ? "이번 한 번만 바로 아래 폴더명과 SKILL.md 유무를 확인합니다. 본문·설정·인증은 읽지 않으며 상위 탐색·실행·저장은 하지 않습니다. .agent/skills, .omp/agent/skills, 플러그인과 관리형 Skill은 제외합니다. 폴더명은 실제 이름과 다를 수 있으며 활성·적용 여부는 알 수 없습니다."
+          : "Checks immediate folder names and the presence of SKILL.md once. Does not read contents, settings or credentials, search parents, run or save anything. Excludes .agent/skills, .omp/agent/skills, plugins and managed Skills. Names may differ from Skill names. Activation and use are unknown.",
+        action: ko ? "폴더 확인" : "Inspect folders",
+      })
+      recheck()
+      const result = await profileSkills(root, this.db, check)
+      recheck()
+      return result
+    } finally {
+      contents.off("did-start-navigation", invalidate)
+      contents.off("render-process-gone", invalidate)
+    }
+  }
+
   private definitionConsent(compare: boolean) {
     return (scope: "project" | "user", name: string) => {
       const ko = this.korean()
@@ -279,6 +338,7 @@ export class Runtime {
         return owner.settingRecord({ projectId, workspaceId }, version, id)
       }),
     )
+    handle(filesApi.profileSkills, () => this.exclusive(() => this.inspectProfileSkills()))
     handle(agentDefinitionsApi, () => this.definitions.list())
     handle(closeAgentDefinitionsApi, () => {
       this.definitions.close()
