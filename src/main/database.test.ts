@@ -597,6 +597,52 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   expect(readdirSync(dir).filter((name) => name.startsWith("desktop-v1-"))).toHaveLength(2)
 })
 
+test("AT15 · R15-AC1 v4 변환 실패 후 재시작해도 원본을 바꾸지 않고 이전 백업의 별도 사본만 복구한다", () => {
+  const dir = directory()
+  const prior = join(mkdtempSync(join(dir, "desktop-v4-")), "desktop.sqlite")
+  const rows = (db: DatabaseSync) =>
+    db
+      .prepare(`SELECT i.title, i.pinned, i.sortOrder, n.* FROM sessionIndex i
+        JOIN notifications n ON n.sessionId=i.sessionId ORDER BY n.createdAt`)
+      .all()
+  using old = openDatabase(dir)
+  versionFour(old)
+  old.exec(`${legacyInbox}
+    INSERT INTO notifications VALUES('${requestId}', 's', 'r', 'question', '${ticket}', 101, NULL);`)
+  const earlier = rows(old)
+  old.prepare("VACUUM INTO ?").run(prior)
+  const saved = readFileSync(prior)
+
+  // v4에서는 질문과 승인에 같은 대상을 쓸 수 있지만 v10 변환 중 고유 제약에 걸린다.
+  old.exec(`UPDATE sessionIndex SET title='새 제목', pinned=0, sortOrder=7;
+    INSERT INTO notifications VALUES('${ticket}', 's', 'r', 'approval', '${ticket}', 102, NULL);`)
+  const latest = rows(old)
+  old.close()
+  expectProtected(dir, /UNIQUE/)
+  expect(readFileSync(prior).equals(saved)).toBe(true)
+  const fresh = readdirSync(dir).find(
+    (name) => name.startsWith("desktop-v4-") && join(dir, name, "desktop.sqlite") !== prior,
+  )
+  expect(fresh).toBeDefined()
+  const backup = join(dir, String(fresh), "desktop.sqlite")
+  const snapshot = readFileSync(backup)
+
+  expectProtected(dir, /UNIQUE/)
+  expect(readFileSync(backup).equals(snapshot)).toBe(true)
+  using preserved = new DatabaseSync(backup, { readOnly: true })
+  expect(preserved.prepare("PRAGMA user_version").get()?.user_version).toBe(4)
+  expect(rows(preserved)).toEqual(latest)
+
+  const restored = directory()
+  copyFileSync(prior, join(restored, "desktop.sqlite"))
+  using migrated = openDatabase(restored)
+  expect(migrated.prepare("PRAGMA user_version").get()?.user_version).toBe(11)
+  migrated.close()
+  using reopened = openDatabase(restored)
+  expect(rows(reopened)).toEqual(earlier)
+  expect(readFileSync(prior).equals(saved)).toBe(true)
+})
+
 test("AT15 미래 버전의 미반영 WAL을 자동 체크포인트하거나 지우지 않는다", () => {
   const dir = directory()
   const file = join(dir, "desktop.sqlite")

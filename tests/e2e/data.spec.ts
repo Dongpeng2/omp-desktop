@@ -1,4 +1,6 @@
+import { once } from "node:events"
 import { readFile, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
 import { join } from "node:path"
 import { answer, field, prompt } from "./consent"
 import { expect, test } from "./desktop"
@@ -173,7 +175,7 @@ for (const lang of ["ko", "en"]) {
   })
 }
 
-test("R15-AC4·5 원본이 손상돼도 정제한 진단 미리보기와 복사·저장 결과만 제공한다", async ({
+test("R15-AC3·4·5 손상된 DB의 진단 미리보기·복사·저장과 실패 후 종료까지 로컬에서 처리한다", async ({
   home,
   launch,
 }, info) => {
@@ -183,6 +185,41 @@ test("R15-AC4·5 원본이 손상돼도 정제한 진단 미리보기와 복사�
   const file = join(home, "report.txt")
   const app = await launch()
   const page = await app.firstWindow()
+  // 앱 기동 이후의 기본 Chromium 세션과 main의 새 Node 연결만 관찰한다.
+  // 양쪽 모두 진단 전후에 빈 루프백 요청으로 검출을 확인하고 주소·내용은 기록하지 않는다.
+  await using server = createServer((_, response) => {
+    response.writeHead(204, { Connection: "close" }).end()
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("loopback required")
+  const log = join(home, "network-events.txt")
+  const probe = await app.evaluateHandle(
+    ({ app, session }, { log, url }) => {
+      const { appendFileSync } = process.getBuiltinModule("node:fs")
+      session.defaultSession.webRequest.onSendHeaders((details) => {
+        if (/^(https?|wss?):/.test(details.url)) appendFileSync(log, "chromium\n")
+      })
+      process.getBuiltinModule("node:diagnostics_channel").subscribe("net.client.socket", () => {
+        appendFileSync(log, "node\n")
+      })
+      app.once("quit", (_, code) => appendFileSync(log, `quit:${code}\n`))
+      return async () => {
+        const result = await session.defaultSession.fetch(url, { method: "POST" })
+        if (result.status !== 204) throw new Error("Chromium loopback failed")
+        const request = process.getBuiltinModule("node:http").get(url, { agent: false })
+        const [response] = await process.getBuiltinModule("node:events").once(request, "response")
+        response.resume()
+        if (response.statusCode !== 204) throw new Error("Node loopback failed")
+      }
+    },
+    { log, url: `http://127.0.0.1:${address.port}/probe` },
+  )
+  await probe.evaluate((run) => run())
+  const control = "chromium\nnode\n"
+  expect(await readFile(log, "utf8")).toBe(control)
+
   await expect(page.getByRole("alert")).toContainText("desktop.sqlite")
   await page.getByRole("button", { name: "OMP 준비" }).click()
   const recovery = page.getByRole("dialog")
@@ -222,8 +259,24 @@ test("R15-AC4·5 원본이 손상돼도 정제한 진단 미리보기와 복사�
   await page.getByRole("button", { name: "보고서 저장" }).click()
   await expect(page.getByRole("dialog").getByRole("alert")).toContainText("이름")
   expect(await readFile(file, "utf8")).toBe(report)
+  await expect(preview).toHaveValue(report)
+  await page.getByRole("dialog").getByRole("button", { name: "새로 고침" }).click()
+  await expect(preview).toHaveValue(/변경 내용 충돌 \(conflict\)/)
+  const refreshed = await preview.inputValue()
+  expect(refreshed).not.toContain(home)
+  expect(refreshed).not.toMatch(/Clipboard is not available|report\.txt/)
+  await probe.evaluate((run) => run())
   await app.close()
+  expect(await readFile(log, "utf8")).toBe(`${control}${control}quit:0\n`)
   expect(await readFile(db, "utf8")).toBe(invalid)
+  const history = JSON.parse(await readFile(join(home, "diagnostics.json"), "utf8"))
+  expect(history).toEqual(
+    expect.arrayContaining([
+      { area: "storage", code: "io", at: expect.any(Number) },
+      { area: "settings", code: "io", at: expect.any(Number) },
+      { area: "settings", code: "conflict", at: expect.any(Number) },
+    ]),
+  )
 })
 
 test("R15-AC2 TODO 선택을 내보내고 다른 탭에서 확인 후 복원한다", async ({
