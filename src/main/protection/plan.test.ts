@@ -86,6 +86,18 @@ function setup() {
   return { ctx, cwd, history, change }
 }
 
+test("R10-AC3 편집기로 막힌 경로에서 파일과 블록을 직접 선택해도 쓸 수 없다", async () => {
+  const { ctx, history, change } = setup()
+  await change("note", Buffer.from("before"), Buffer.from("after"))
+  ctx.db.prepare("INSERT INTO openEditor VALUES (?, 'NOTE')").run(ctx.root.identity)
+  const preview = await plan(ctx, history)
+  for (const block of ["file", preview.files[0]?.comparison.blocks[0]?.id ?? ""]) {
+    expect(block).not.toBe("")
+    const choice = { id: randomUUID(), relativePath: "note", block }
+    expect(() => selectedWrites(preview, randomUUID(), [choice])).toThrow("conflict")
+  }
+})
+
 test("R10-AC2 비Git 현재본을 별도 보존하고 외부 편집과 겹치지 않는 블록만 제안한다", async () => {
   const { ctx, history, change } = setup()
   const path = await change("기록", Buffer.from("원문\r\n고정\n끝"), Buffer.from("AI\r\n고정\n끝"))

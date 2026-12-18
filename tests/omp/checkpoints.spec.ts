@@ -14,7 +14,7 @@ import { publish } from "../../src/main/protection/writer"
 import type { Scope } from "../../src/shared/session"
 import { answer, field, prompt } from "../e2e/consent"
 import { desktopOptions } from "../e2e/desktop"
-import { button, chooseFolder, connect, expectConnected } from "./actions"
+import { button, chooseFolder, connect, create, expectConnected } from "./actions"
 import { test as chatTest } from "./chat-fixture"
 import { expect, expectedRuntime, expectedVersion, inReleasedWindow, test } from "./environment"
 
@@ -328,6 +328,72 @@ chatTest(
   },
 )
 
+chatTest(
+  "R10-AC2·3 같은 파일을 두 대화에서 수정하면 타 세션이 고치지 않은 블록만 복원한다",
+  async ({ launch, project, ompEnv, chat }, info) => {
+    const { path, file, before, after, index } = await stagedNotes(project)
+    const original = await readFile(index)
+    const app = await launch("ko", ompEnv)
+    const page = await connect(app, project)
+    await expect(button(page, expectedRuntime)).toBeVisible()
+    const input = page.getByRole("textbox", { name: "메시지", exact: true })
+    const mode = page.getByRole("combobox", { name: "도구 모드" })
+    async function change(name: string, prior: string, text: string) {
+      const n = chat.calls.length
+      await create(page, name)
+      await mode.selectOption("implement")
+      await answer(await prompt(app, "이 세션에서 구현 도구를 켤까요?"), "구현 도구 켜기")
+      await expect(mode).toHaveValue("implement")
+      await expect(input).toHaveValue("")
+      await input.fill(`${name}의 두 줄을 변경해 줘`)
+      await button(page, "전송").click()
+      await expect.poll(() => chat.calls.length).toBe(n + 1)
+      chat.tool(n, "desk_change", { path, text, before: hash("sha256", prior) })
+      const permission = page.getByRole("dialog", { name: "OMP 도구 실행 승인" })
+      await expect(permission).toContainText(path)
+      await button(page, "Approve").click()
+      await button(page, "파일 덮어쓰기").click()
+      const disk = await prompt(app, "이 파일 변경을 적용할까요?")
+      await expect(field(disk, "파일")).toHaveText(path)
+      await expect(field(disk, "변경 전 · SHA-256")).toHaveText(hash("sha256", prior))
+      await expect(field(disk, "변경 후 · SHA-256")).toHaveText(hash("sha256", text))
+      await answer(disk, "덮어쓰기")
+      await expect.poll(() => chat.calls.length).toBe(n + 2)
+      chat.finish(n + 1, `${name} 수정 완료`)
+      await expect(button(page, name)).toHaveAccessibleDescription(/^완료 · Local/)
+      expect(await readFile(file, "utf8")).toBe(text)
+      expect(await readFile(index)).toEqual(original)
+      await input.fill(`${name} 초안`)
+    }
+    await change("원고", before, after)
+    await button(page, "새 작업").click()
+    const edited = "stage\n다른 대화\nsecond\n추가 수정\nfourth\nTWO\n"
+    await change("교정", after, edited)
+    await button(page, "원고").click()
+    await expect(input).toHaveValue("원고 초안")
+    const panel = await sessionCheckpoints(page)
+    await panel.getByRole("button", { name: /체크포인트.*파일 1개/ }).click()
+    await expect(panel).toContainText("전체 복원 불가")
+    await expect(panel).toContainText("비교만 가능")
+    const only = panel.getByRole("checkbox")
+    await expect(only).toHaveCount(1)
+    await expect(only).toHaveAccessibleName("블록 2: notes.txt")
+    await only.check()
+    await panel.screenshot({ path: info.outputPath("other-session.png") })
+    await button(page, "복원 검토").click()
+    const approval = await prompt(app, "선택한 변경을 되돌릴까요?")
+    await expect(field(approval, "변경 후 시작 행: 6")).toHaveText(path)
+    await answer(approval, "선택 복원")
+    await expect(panel.getByRole("status")).toHaveText([/^적용\s*notes\.txt$/], { timeout: 16000 })
+    expect(await readFile(file, "utf8")).toBe("stage\n다른 대화\nsecond\n추가 수정\nfourth\nlast\n")
+    expect(await readFile(index)).toEqual(original)
+    await expect(input).toHaveValue("원고 초안")
+    await button(page, "교정").click()
+    await expect(input).toHaveValue("교정 초안")
+    expect(chat.calls).toHaveLength(4)
+  },
+)
+
 restored(
   "R10-AC2·3·4 Git Local의 한 블록만 복원하고 부분 스테이징과 다른 편집을 유지한 채 복원을 취소한다",
   async ({ home, ompEnv, assertActive }, info) => {
@@ -380,6 +446,59 @@ restored(
       const refresh = panel.getByRole("button", { name: "새로 고침" })
       await refresh.click()
       await expect(refresh).toBeEnabled()
+      const files = page.getByRole("tab", { name: "파일", exact: true })
+      await files.click()
+      await button(page, path).click()
+      const editor = page.getByRole("dialog", { name: "파일 편집기" })
+      const content = editor.getByRole("textbox", { name: "파일 내용" })
+      const close = editor.getByRole("button", { name: "닫기", exact: true })
+      await expect(content).toHaveValue(after)
+      const draft = "보관한 편집본"
+      await content.fill(draft)
+      await close.click()
+      const recover = button(page, "편집본 복구: " + path)
+      await expect(recover).toBeVisible()
+      await sessionCheckpoints(page)
+      await panel.getByRole("button", { name: /체크포인트.*파일 1개/ }).click()
+      const current = panel.getByRole("article").filter({ hasText: path })
+      await expect(current).toBeVisible()
+      await page.screenshot({ path: info.outputPath("editing-light.png") })
+      await page.keyboard.press("Control+Comma")
+      await page.getByRole("combobox", { name: "테마" }).selectOption("dark")
+      await page.getByRole("combobox", { name: "언어" }).selectOption("en")
+      await page.keyboard.press("Escape")
+      const main = await app.browserWindow(page)
+      const bounds = await main.evaluate((window) => window.getBounds())
+      await main.evaluate((window) => window.setContentSize(640, 440))
+      const article = page.getByRole("article").filter({ hasText: path })
+      const warning = article.getByText("Check the Files tab, then compare again.", {
+        exact: false,
+      })
+      await warning.scrollIntoViewIfNeeded()
+      await expect(warning).toBeInViewport({ ratio: 1 })
+      await page.screenshot({ path: info.outputPath("editing-dark.png") })
+      await page.emulateMedia({ forcedColors: "active" })
+      await page.screenshot({ path: info.outputPath("editing-contrast.png") })
+      await page.emulateMedia({ forcedColors: null })
+      await expect(article.getByRole("checkbox")).toHaveCount(0)
+      await expect(article).not.toContainText(draft)
+      await main.evaluate((window, bounds) => window.setBounds(bounds), bounds)
+      await main.dispose()
+      await page.keyboard.press("Control+Comma")
+      await page.getByRole("combobox", { name: "Language" }).selectOption("ko")
+      await page.keyboard.press("Escape")
+      await expect(current).toContainText("파일 탭에서 확인한 뒤 다시 비교하세요.")
+      await expect(panel.getByRole("button", { name: "복원 검토" })).toBeDisabled()
+      await files.click()
+      await recover.click()
+      await answer(await prompt(app, "미저장 편집을 복구할까요?"), "복구")
+      await expect(content).toHaveValue(draft)
+      await editor.getByRole("button", { name: "변경 사항 폐기" }).click()
+      await answer(await prompt(app, "미저장 편집을 폐기할까요?"), "폐기")
+      await expect(recover).toHaveCount(0)
+      expect(await readFile(file, "utf8")).toBe(after)
+      expect(await readFile(index)).toEqual(original)
+      await sessionCheckpoints(page)
       await panel.screenshot({ path: info.outputPath("checkpoint-list.png") })
       await panel.getByRole("button", { name: /체크포인트.*파일 1개/ }).click()
       const block = panel.getByRole("checkbox", { name: "블록 1: notes.txt" })

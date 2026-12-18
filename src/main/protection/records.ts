@@ -34,6 +34,13 @@ export type Context = {
 }
 export type WorkspaceContext = Omit<Context, "sessionId"> & { sessionId: null }
 export type OwnerContext = Context | WorkspaceContext
+
+export function editorOccupancy(db: DatabaseSync) {
+  return db.prepare(`SELECT 1 WHERE
+    EXISTS (SELECT 1 FROM editorDrafts WHERE rootIdentity=$root AND pathKey=$path) OR
+    EXISTS (SELECT 1 FROM openEditor WHERE rootIdentity=$root AND pathKey=$path)`)
+}
+
 export const expected = z.discriminatedUnion("exists", [
   z.strictObject({ exists: z.literal(false) }),
   z.strictObject({ exists: z.literal(true), sha256: hash, size: z.int().nonnegative() }),

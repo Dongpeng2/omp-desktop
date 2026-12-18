@@ -30,6 +30,7 @@ const excerpt = z
 const change = z.strictObject({
   path,
   id: id.optional(),
+  editorBlocked: z.literal(true).optional(),
   before: revision,
   after: revision,
   current: revision,

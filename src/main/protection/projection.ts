@@ -25,18 +25,20 @@ export function project({ history, files, index }: Plan, previewId: string) {
     changes: [],
     conflicts: [],
   }
-  for (const [i, { relativePath, current, bytes, comparison }] of files.entries()) {
+  for (const [i, { relativePath, current, bytes, comparison, editorBlocked }] of files.entries()) {
     const source = history.files[i]
     if (source?.relativePath !== relativePath) throw new DesktopError("conflict")
     function choice(block: string) {
+      if (editorBlocked) return
       const id = randomUUID()
       choices.set(id, { id, relativePath, block })
       return { id }
     }
-    if (!comparison.file || comparison.blocks.some((block) => !block.eligible))
+    if (editorBlocked || !comparison.file || comparison.blocks.some((block) => !block.eligible))
       view.conflicts.push(relativePath)
     const change: Changes["changes"][number] = {
       path: relativePath,
+      ...(editorBlocked && { editorBlocked }),
       ...(comparison.file && choice("file")),
       before: revision(source.before),
       after: revision(source.after),
