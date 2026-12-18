@@ -12,7 +12,7 @@ import { type NoticeDisplay, notificationApi } from "../shared/notifications"
 import { checkpointApi, type RecoverySession } from "../shared/recovery"
 import { rulesApi } from "../shared/rules"
 import type { ApprovalMode } from "../shared/runtime"
-import type { BooleanChange, SettingVersion } from "../shared/runtime-api"
+import type { SettingChange, SettingVersion } from "../shared/runtime-api"
 import {
   type Edit,
   type Page,
@@ -36,7 +36,11 @@ import { type Original, SessionSource } from "./omp/original"
 import { readProfile } from "./omp/profile"
 import type { Application } from "./omp/project-rules"
 import { type Rpc, RpcError } from "./omp/rpc"
-import { previewBoolean, readRecordedSettings, readSettingRecord } from "./omp/settings-boolean"
+import {
+  previewGlobalSetting,
+  readRecordedSettings,
+  readSettingRecord,
+} from "./omp/settings-boolean"
 import { readResult } from "./omp/transcript"
 import { inspectRoot } from "./paths"
 import type { Projects } from "./projects"
@@ -920,9 +924,9 @@ export class Sessions {
       }
       return {
         records: readRecordedSettings(cwd, fingerprint),
-        preview: (change: BooleanChange) => {
+        preview: (change: SettingChange) => {
           check()
-          const result = previewBoolean(cwd, fingerprint, change)
+          const result = previewGlobalSetting(cwd, fingerprint, change)
           check()
           return result
         },

@@ -1,13 +1,14 @@
 import { Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import type { ErrorCode } from "../shared/ipc"
 import {
-  type BooleanChange,
-  previewKeys,
+  booleanPreviewKeys,
   type RecordedSettings,
+  type SettingChange,
   type SettingComparison,
   type SettingRecord,
   type SettingVersion,
   singleRecord,
+  symbolPresets,
 } from "../shared/runtime-api"
 import { recordDefinition } from "../shared/setting-record"
 import { findSettings } from "../shared/settings-catalog"
@@ -260,11 +261,16 @@ function MenuRow({
 }
 
 type FileRecords = RecordedSettings["global"]
-const fields = ([...previewKeys, "symbolPreset"] as const).map((id) => {
+const fields = ([...booleanPreviewKeys, "symbolPreset"] as const).map((id) => {
   const row = settings.find((item) => item.id === id)
   if (!row) throw Error("Missing setting")
   return { id, ko: row.ko, label: row.label }
 })
+
+function options(id: SettingChange["id"]): SettingChange[] {
+  if (id === "symbolPreset") return [...symbolPresets, null].map((value) => ({ id, value }))
+  return [true, false, null].map((value) => ({ id, value }))
+}
 
 function valueLabel(value: FileRecords[keyof FileRecords], ko: boolean) {
   switch (value) {
@@ -511,22 +517,21 @@ function RecordRows({
   records: RecordedSettings
   fail: (reason: "failed" | "unsupported") => void
 }) {
-  const [open, setOpen] = useState<BooleanChange["id"]>()
+  const [open, setOpen] = useState<SettingChange["id"]>()
   const [result, setResult] = useState<SettingComparison | "pending">()
   const group = useRef<HTMLFieldSetElement>(null)
   useLayoutEffect(() => {
     if (open && result !== "pending") group.current?.scrollIntoView?.({ block: "nearest" })
   }, [open, result])
   const pending = result === "pending"
-  async function preview(value: boolean | null) {
+  async function preview(change: SettingChange) {
     if (!open || pending) return
     setResult("pending")
     try {
       const response = await window.desktop.runtime.previewSetting({
         candidateId,
         ...target,
-        id: open,
-        value,
+        ...change,
       })
       if (!group.current) return
       if (response.ok) setResult(response.data)
@@ -545,7 +550,7 @@ function RecordRows({
           <Fragment key={id}>
             <tr>
               <th scope="row">
-                {id !== "symbolPreset" && saved !== "absent" && saved !== "unknown" ? (
+                {saved !== "absent" && saved !== "unknown" ? (
                   <button
                     type="button"
                     className="!p-0 text-(--accent) underline underline-offset-2"
@@ -575,15 +580,19 @@ function RecordRows({
                       <span className="hint">
                         {ko ? "전역 변경 미리보기" : "Preview global changes"}
                       </span>
-                      {[true, false, null].map((value) => (
+                      {options(id).map((change) => (
                         <button
-                          key={String(value)}
+                          key={String(change.value)}
                           type="button"
                           className="secondary"
                           aria-disabled={pending}
-                          onClick={() => void preview(value)}
+                          onClick={() => void preview(change)}
                         >
-                          {value === null ? (ko ? "해제" : "Unset") : valueLabel(value, ko)}
+                          {change.value === null
+                            ? ko
+                              ? "해제"
+                              : "Unset"
+                            : valueLabel(change.value, ko)}
                         </button>
                       ))}
                     </div>

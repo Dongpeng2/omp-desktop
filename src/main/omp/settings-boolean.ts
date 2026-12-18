@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from "node:util"
 import { isMap, isScalar, type YAMLMap } from "yaml"
-import { type BooleanChange, previewKeys, type SettingVersion } from "../../shared/runtime-api"
+import {
+  booleanPreviewKeys,
+  type SettingChange,
+  type SettingVersion,
+  symbolPresets,
+} from "../../shared/runtime-api"
 import { recordDefinition } from "../../shared/setting-record"
 import { settings } from "../../shared/settings-definitions"
 import { DesktopError } from "../ipc"
@@ -95,7 +100,14 @@ export function readSettingRecord(
 
 // 요약표와 쓰기 허용 목록은 개별 항목 판독과 무관하다.
 type Status = "absent" | "unset" | "unknown"
-type Preset = "unicode" | "nerd" | "ascii"
+type Preset = (typeof symbolPresets)[number]
+
+function presetQuote(value: unknown, raw: string) {
+  if (!symbolPresets.some((item) => item === value)) return
+  if (raw === value) return ""
+  if (raw === `'${value}'`) return "'"
+  if (raw === `"${value}"`) return '"'
+}
 
 function projectSettings(file: RecordedFile | undefined) {
   function read(path: "symbolPreset"): Preset | Status
@@ -107,8 +119,7 @@ function projectSettings(file: RecordedFile | undefined) {
     if (typeof node === "string") return node
     if (path !== "symbolPreset") return flag(node)
     const { value, raw } = node
-    if (value !== "unicode" && value !== "nerd" && value !== "ascii") return "unknown"
-    return raw === value || raw === `'${value}'` || raw === `"${value}"` ? value : "unknown"
+    return presetQuote(value, raw) === undefined ? "unknown" : value
   }
   return {
     colorBlindMode: read("colorBlindMode"),
@@ -126,31 +137,32 @@ export function readRecordedSettings(
   return readRecordedProfile(cwd, expectedFingerprint, env, projectSettings)
 }
 
-export function previewBoolean(
+export function previewGlobalSetting(
   cwd: string,
   fingerprint: string,
-  { id, value }: BooleanChange,
+  { id, value }: SettingChange,
   env: NodeJS.ProcessEnv = process.env,
 ) {
   const files: Recorded = {}
   if (readProfile(cwd, env, files).fingerprint !== fingerprint) throw new DesktopError("conflict")
-  const before = projectSettings(files.global)[id]
-  if (!files.global || before === "absent" || before === "unknown")
-    throw new DesktopError("unsupported")
-  const candidate = globalBooleanCandidate(files.global.bytes, id, value ?? undefined)
-  const after = projectSettings(parse(candidate))[id]
-  if (after === "absent" || after === "unknown" || after !== (value ?? "unset"))
-    throw new DesktopError("unsupported")
+  const global = files.global
+  if (!global) throw new DesktopError("unsupported")
+  const before = projectSettings(global)
+  if (before[id] === "absent" || before[id] === "unknown") throw new DesktopError("unsupported")
+  const candidate = globalSettingCandidate(global.bytes, id, value ?? undefined)
+  const after = projectSettings(parse(candidate))
+  const project = projectSettings(files.project)
+  if (after[id] !== (value ?? "unset")) throw new DesktopError("unsupported")
   return {
     id,
-    before,
-    after,
-    changed: before !== after,
-    project: projectSettings(files.project)[id],
+    before: before[id],
+    after: after[id],
+    changed: before[id] !== after[id],
+    project: project[id],
   }
 }
 
-function change(text: string, parent: YAMLMap, key: string, value: boolean | undefined) {
+function change(text: string, parent: YAMLMap, key: string, value: boolean | Preset | undefined) {
   const pair = parent.items.find((item) => isScalar(item.key) && item.key.value === key)
   if (!pair) {
     if (value === undefined) return
@@ -163,12 +175,18 @@ function change(text: string, parent: YAMLMap, key: string, value: boolean | und
   }
 
   const { key: field, value: node } = pair
-  if (!isScalar(node) || !node.range || typeof node.value !== "boolean")
-    throw new DesktopError("unsupported")
+  if (!isScalar(node) || !node.range) throw new DesktopError("unsupported")
   const [start, end] = node.range
-  if (text.slice(start, end) !== String(node.value)) throw new DesktopError("unsupported")
+  const raw = text.slice(start, end)
+  const quote =
+    key === "symbolPreset"
+      ? presetQuote(node.value, raw)
+      : flag({ value: node.value, raw }) === "unknown"
+        ? undefined
+        : ""
+  if (quote === undefined) throw new DesktopError("unsupported")
   if (value === node.value) return
-  if (value !== undefined) return { start, end, replacement: String(value) }
+  if (value !== undefined) return { start, end, replacement: `${quote}${value}${quote}` }
 
   const line = text.lastIndexOf("\n", start - 1) + 1
   const newline = text.indexOf("\n", end)
@@ -185,19 +203,25 @@ function change(text: string, parent: YAMLMap, key: string, value: boolean | und
   return { start: line, end: newline + 1, replacement: "" }
 }
 
-export function globalBooleanCandidate(
+export function globalSettingCandidate(
   bytes: Buffer,
   id: string,
-  value: boolean | undefined,
+  value: boolean | Preset | undefined,
 ): Buffer {
-  if (!previewKeys.some((key) => key === id)) throw new DesktopError("unsupported")
   const row = settings.find((item) => item.id === id)
-  if (
-    row?.type !== "boolean" ||
-    row.secret ||
-    row.only ||
-    row.condition ||
-    row.evidence !== "static" ||
+  if (!row || row.secret || row.only || row.condition || row.evidence !== "static")
+    throw new DesktopError("unsupported")
+  if (id === "symbolPreset") {
+    if (
+      row.type !== "enum" ||
+      (value !== undefined &&
+        (!symbolPresets.some((item) => item === value) ||
+          !row.choices?.some(([key]) => key === value)))
+    )
+      throw new DesktopError("unsupported")
+  } else if (
+    !booleanPreviewKeys.some((key) => key === id) ||
+    row.type !== "boolean" ||
     (value !== undefined && typeof value !== "boolean")
   )
     throw new DesktopError("unsupported")

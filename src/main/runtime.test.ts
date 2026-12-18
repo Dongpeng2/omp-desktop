@@ -474,9 +474,39 @@ test("R11-AC7 승인한 표가 없거나 다른 항목을 읽은 뒤에는 전�
   expect(await run(op, input)).toEqual(data)
   expect(preview).toHaveBeenCalledWith(change)
   const requestId = randomUUID()
-  for (const extra of [{ id: "symbolPreset" }, { value: "true" }, { scope: "project" }])
+  const preset = { ...input, id: "symbolPreset", value: "nerd" }
+  const expected = {
+    id: preset.id,
+    before: "ascii",
+    after: "nerd",
+    changed: true,
+    project: "unicode",
+  }
+  expect(op.request.safeParse({ requestId, input: preset }).success).toBe(true)
+  expect(op.response.safeParse({ requestId, ok: true, data: expected }).success).toBe(true)
+  for (const extra of [
+    { before: false },
+    { after: true },
+    { project: "custom" },
+    { project: false },
+  ])
+    expect(
+      op.response.safeParse({ requestId, ok: true, data: { ...expected, ...extra } }).success,
+    ).toBe(false)
+  for (const extra of [
+    { id: "symbolPreset" },
+    { value: "true" },
+    { scope: "project" },
+    { value: "nerd" },
+    { id: "symbolPreset", value: "custom" },
+  ])
     expect(op.request.safeParse({ requestId, input: { ...input, ...extra } }).success).toBe(false)
-  for (const extra of [{ before: "absent" }, { project: "raw" }, { path: "config.yml" }])
+  for (const extra of [
+    { before: "absent" },
+    { project: "raw" },
+    { path: "config.yml" },
+    { after: "nerd" },
+  ])
     expect(
       op.response.safeParse({ requestId, ok: true, data: { ...data, ...extra } }).success,
     ).toBe(false)

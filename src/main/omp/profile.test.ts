@@ -17,7 +17,7 @@ import { expect, onTestFinished, test } from "vitest"
 import { DesktopError } from "../ipc"
 import { readRecordedRoles } from "./model-roles"
 import { profileHome, readProfile } from "./profile"
-import { previewBoolean, readRecordedSettings, readSettingRecord } from "./settings-boolean"
+import { previewGlobalSetting, readRecordedSettings, readSettingRecord } from "./settings-boolean"
 
 function isolated() {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-profile-"))
@@ -27,6 +27,31 @@ function isolated() {
   const env = { HOME: home, USERPROFILE: home }
   return { home, cwd, env, agent: join(home, ".omp", "agent") }
 }
+
+test("R11-AC7 기호 프리셋 비교는 두 원본을 구분하고 변경된 프로젝트 지문을 거절한다", () => {
+  const { agent, cwd, env } = isolated()
+  mkdirSync(agent, { recursive: true })
+  mkdirSync(join(cwd, ".omp"))
+  const config = join(agent, "config.yml")
+  const other = join(cwd, ".omp", "config.yml")
+  const original = "symbolPreset: 'ascii'\ncolorBlindMode: false\n"
+  writeFileSync(config, original)
+  writeFileSync(other, "symbolPreset: nerd\n")
+  const proof = readProfile(cwd, env).fingerprint
+  const id = "symbolPreset"
+  expect(previewGlobalSetting(cwd, proof, { id, value: "unicode" }, env)).toEqual({
+    id,
+    before: "ascii",
+    after: "unicode",
+    changed: true,
+    project: "nerd",
+  })
+  expect(previewGlobalSetting(cwd, proof, { id, value: "ascii" }, env).changed).toBe(false)
+  expect(previewGlobalSetting(cwd, proof, { id, value: null }, env).after).toBe("unset")
+  writeFileSync(other, "symbolPreset: nerd\n# 변경\n")
+  expect(() => previewGlobalSetting(cwd, proof, { id, value: "nerd" }, env)).toThrow("conflict")
+  expect(readFileSync(config, "utf8")).toBe(original)
+})
 
 test("R11-AC7 전역 미리보기에서 프로젝트 값을 복사하지 않고 이웃 변경도 거절한다", () => {
   const { agent, cwd, env } = isolated()
@@ -38,7 +63,7 @@ test("R11-AC7 전역 미리보기에서 프로젝트 값을 복사하지 않고 
   writeFileSync(join(cwd, ".omp", "config.yml"), "colorBlindMode: true\n")
   const inspect = () => readProfile(cwd, env).fingerprint
   const preview = (proof: string, value: boolean | null) =>
-    previewBoolean(cwd, proof, { id, value }, env)
+    previewGlobalSetting(cwd, proof, { id, value }, env)
   expect(() => preview(inspect(), true)).toThrow("unsupported")
   writeFileSync(config, bytes)
   const proof = inspect()
