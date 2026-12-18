@@ -597,6 +597,50 @@ test("AT15 구버전 변환 커밋이 실패하면 원본과 백업을 보존하
   expect(readdirSync(dir).filter((name) => name.startsWith("desktop-v1-"))).toHaveLength(2)
 })
 
+test("AT15 · R15-AC1 변환 실패 뒤 구버전에서 계속 작업한 경우 WAL의 최신 내용으로 백업하고 재개한다", () => {
+  const dir = directory()
+  versionOne(dir)
+  const file = join(dir, "desktop.sqlite")
+  using old = new DatabaseSync(file)
+  old.exec("BEGIN; SELECT id FROM projects")
+  expectProtected(dir, /database is locked/)
+  old.exec("ROLLBACK")
+
+  const first = readdirSync(dir).find((name) => name.startsWith("desktop-v1-"))
+  expect(first).toBeDefined()
+  const prior = join(dir, String(first), "desktop.sqlite")
+  const saved = readFileSync(prior)
+
+  // 구버전 연결을 열어 둬서 최신 커밋은 본 파일이 아니라 WAL에만 남긴다.
+  old.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0")
+  const base = readFileSync(file)
+  old.exec(`BEGIN IMMEDIATE;
+    UPDATE sessionIndex SET title='바꾼 제목', pinned=0, sortOrder=7 WHERE sessionId='s';
+    INSERT INTO recovery(sessionId, kind, itemKey, revision, body, updatedAt)
+      VALUES('s', 'composer', 'input', 3, '새 초안', 102);
+    COMMIT;`)
+  expect(readFileSync(file).equals(base)).toBe(true)
+
+  const selection = `SELECT i.title, i.pinned, i.sortOrder, d.body FROM appState a
+    JOIN sessionIndex i ON i.sessionId=a.selectedSessionId
+    JOIN recovery d ON d.sessionId=i.sessionId WHERE d.kind='composer' AND d.itemKey='input'`
+  const latest = { title: "바꾼 제목", pinned: 0, sortOrder: 7, body: "새 초안" }
+  using migrated = openDatabase(dir)
+  expect(migrated.prepare("PRAGMA user_version").get()?.user_version).toBe(11)
+  expect(migrated.prepare(selection).get()).toEqual(latest)
+  old.close()
+  migrated.close()
+
+  using reopened = openDatabase(dir)
+  expect(reopened.prepare(selection).get()).toEqual(latest)
+  expect(readFileSync(prior).equals(saved)).toBe(true)
+  const fresh = readdirSync(dir).find((name) => name.startsWith("desktop-v1-") && name !== first)
+  expect(fresh).toBeDefined()
+  using backup = new DatabaseSync(join(dir, String(fresh), "desktop.sqlite"), { readOnly: true })
+  expect(backup.prepare("PRAGMA user_version").get()?.user_version).toBe(1)
+  expect(backup.prepare(selection).get()).toEqual(latest)
+})
+
 test("AT15 · R15-AC1 v4 변환 실패 후 재시작해도 원본을 바꾸지 않고 이전 백업의 별도 사본만 복구한다", () => {
   const dir = directory()
   const prior = join(mkdtempSync(join(dir, "desktop-v4-")), "desktop.sqlite")
