@@ -821,12 +821,15 @@ export function Workspace({
               <ProjectPanel
                 key={[
                   ko,
+                  modal === "skills" && runtime.state,
+                  modal === "skills" && runtime.current?.candidateId,
                   target?.projectId,
                   target?.workspaceId,
                   current?.revision,
                   view?.generation,
                 ].join(":")}
                 ko={ko}
+                connected={runtime.state === "ready"}
                 project={current?.name}
                 target={target}
                 worktree={view?.workspace.kind === "worktree"}

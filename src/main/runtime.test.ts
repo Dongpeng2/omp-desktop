@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto"
+import { EventEmitter } from "node:events"
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { BrowserWindow } from "electron"
 import { expect, onTestFinished, test, vi } from "vitest"
+import { filesApi } from "../shared/files"
 import { runtimeApi } from "../shared/runtime-api"
 import { openDatabase } from "./database"
 import * as dialogs from "./dialogs"
@@ -95,8 +97,9 @@ async function connected(version = "19.6.0", protocol = 2, sha256 = v0) {
     } as unknown as Rpc
   })
   const updates = new OmpUpdates(vi.fn(), vi.fn().mockRejectedValue(new DesktopError("io")))
+  const webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false })
   const runtime = new Runtime(
-    { isDestroyed: () => false } as BrowserWindow,
+    { isDestroyed: () => false, webContents } as unknown as BrowserWindow,
     db,
     data,
     () => true,
@@ -106,8 +109,33 @@ async function connected(version = "19.6.0", protocol = 2, sha256 = v0) {
   await run(runtimeApi.select)
   const open = (receive: (frame: Frame) => void = vi.fn()) =>
     runtime.startSession(cwd, "always-ask", randomUUID(), vi.fn(), receive)
-  return { runtime, run, open, launch, cwd, exe, config, updates }
+  return { runtime, run, open, launch, cwd, exe, config, updates, webContents, home: data }
 }
+
+test("R12-AC1 프로필은 매번 승인받고 창을 떠났거나 홈이 바뀌면 결과를 보내지 않는다", async () => {
+  const { run, webContents, home, cwd, config, launch } = await connected()
+  const path = join(home, ".agents", "skills", "winter")
+  mkdirSync(path, { recursive: true })
+  writeFileSync(join(path, "SKILL.md"), "문서 내용은 반환하지 않는다")
+  writeFileSync(config, "읽으면 실패하는 잘못된 설정: [")
+  const confirm = vi.mocked(dialogs.confirm)
+  confirm.mockClear()
+  launch.mockClear()
+  const inspect = () => run(filesApi.profileSkills)
+  confirm.mockRejectedValueOnce(new DesktopError("cancelled"))
+  await expect(inspect()).rejects.toThrow("cancelled")
+  await expect(inspect()).resolves.toStrictEqual({ names: ["winter"], hidden: 0 })
+  const pending = inspect()
+  await expect(inspect()).rejects.toThrow("busy")
+  webContents.emit("did-start-navigation")
+  await expect(pending).rejects.toThrow("stale")
+  confirm.mockImplementationOnce(async () => {
+    process.env.HOME = process.env.USERPROFILE = cwd
+  })
+  await expect(inspect()).rejects.toThrow("stale")
+  expect(confirm).toHaveBeenCalledTimes(4)
+  expect(launch).not.toHaveBeenCalled()
+})
 
 test("R04-AC5 세션마다 기동 중과 연결 후의 이벤트를 구분하고 저장 실패는 먼저 차단한다", async () => {
   const { open, launch } = await connected()

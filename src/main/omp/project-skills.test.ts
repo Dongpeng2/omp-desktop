@@ -19,14 +19,26 @@ import type { BrowserWindow } from "electron"
 import { expect, onTestFinished, test, vi } from "vitest"
 import { openDatabase } from "../database"
 import { Files } from "../files/controller"
+import { DesktopError } from "../ipc"
 import { inspectRoot } from "../paths"
 import { Projects } from "../projects"
 import { Objects } from "../protection/objects"
 import type { WorkspaceContext } from "../protection/records"
-import { projectSkills } from "./project-skills"
+import { profileSkills, projectSkills } from "./project-skills"
 
-function setup() {
+function stubHome(path: string) {
+  vi.stubEnv("USERPROFILE", path)
+  vi.stubEnv("HOME", path)
+  vi.stubEnv("HOMEDRIVE", path.slice(0, 2))
+  vi.stubEnv("HOMEPATH", path.slice(2))
+}
+
+function isolated() {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "desktop-project-skills-")))
+  stubHome(base)
+  onTestFinished(() => {
+    vi.unstubAllEnvs()
+  })
   const cwd = join(base, "한글 작업")
   const data = join(base, "data")
   mkdirSync(cwd)
@@ -36,6 +48,11 @@ function setup() {
     db.close()
     rmSync(base, { recursive: true, force: true })
   })
+  return { base, cwd, data, db }
+}
+
+function setup() {
+  const { base, cwd, data, db } = isolated()
   const projects = new Projects(db)
   const { projectId, workspaceId } = projects.accept(projects.candidate(cwd).candidateId)
   const helper = { path: join(base, "absent.exe"), sha256: "0".repeat(64) }
@@ -57,8 +74,38 @@ function setup() {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, "SKILL.md"), bytes)
   }
-  return { base, cwd, ctx, skills, add }
+  const profile = () =>
+    profileSkills(ctx.root, db, () => {
+      if (inspectRoot(cwd).identity !== ctx.root.identity) throw new DesktopError("stale")
+    })
+  return { base, cwd, ctx, skills, add, profile }
 }
+
+test("R12-AC1 프로젝트 없이 프로필의 직하 폴더만 확인하고 연결이 바뀌면 결과를 버린다", async () => {
+  const { base, db } = isolated()
+  const root = inspectRoot(base)
+  let connected = true
+  const query = () =>
+    profileSkills(root, db, () => {
+      if (!connected) throw new DesktopError("stale")
+    })
+  await expect(query()).resolves.toEqual({ names: [], hidden: 0 })
+  for (const name of [
+    ".agents/skills/my-skill",
+    ".agents/skills/숨김",
+    ".agents/skills/nested/other",
+    ".agent/skills/single",
+    ".omp/agent/skills/native",
+  ]) {
+    const dir = join(base, name)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "SKILL.md"), "---\nname: not-the-folder\n---\nprivate")
+  }
+  await expect(query()).resolves.toStrictEqual({ names: ["my-skill"], hidden: 1 })
+  const pending = query()
+  connected = false
+  await expect(pending).rejects.toMatchObject({ code: "stale" })
+})
 
 test("R12-AC1 같은 위치 재선택·새로고침·프로세스 종료는 이전 확인을 무효화한다", async () => {
   const { ctx, base, add } = setup()
@@ -122,7 +169,7 @@ test("R12-AC1 한 단계의 문서만 확인하고 안전한 이름과 제외 �
 })
 
 test("R12-AC1 문서 본문 읽기가 거부돼도 폴더 이름을 확인한다", async () => {
-  const { ctx, skills, add } = setup()
+  const { ctx, skills, add, profile } = setup()
   add("metadata-only")
   const file = join(skills, "metadata-only", "SKILL.md")
   const acl = (...args: string[]) =>
@@ -137,6 +184,7 @@ test("R12-AC1 문서 본문 읽기가 거부돼도 폴더 이름을 확인한다
   try {
     expect(() => readFileSync(file)).toThrow(/EACCES|EPERM/)
     await expect(projectSkills(ctx)).resolves.toEqual({ names: ["metadata-only"], hidden: 0 })
+    await expect(profile()).resolves.toEqual({ names: ["metadata-only"], hidden: 0 })
   } finally {
     acl("/remove:d", "*S-1-1-0")
   }
@@ -146,27 +194,36 @@ test("R12-AC1 사용자 홈을 프로젝트로 선택해도 전역 폴더를 탐
   const { ctx, cwd, add } = setup()
   add("global")
   vi.stubEnv("USERPROFILE", cwd)
-  try {
-    await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
-  } finally {
-    vi.unstubAllEnvs()
-  }
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+})
+
+test("R12-AC1 홈의 정션 표기로도 프로젝트 확인에서 프로필 목록을 얻을 수 없다", async () => {
+  const { ctx, base, cwd, add } = setup()
+  add("profile-only")
+  const alias = join(base, "home")
+  symlinkSync(cwd, alias, "junction")
+  const pending = projectSkills(ctx)
+  stubHome(alias)
+  await expect(pending).rejects.toMatchObject({ code: "denied" })
+  await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
 })
 
 test("R12-AC1 문서가 아닌 항목도 128개 한도에 포함하고 초과하면 부분 결과를 버린다", async () => {
-  const { ctx, skills, add } = setup()
+  const { ctx, skills, add, profile } = setup()
   add("one")
   for (let i = 0; i < 127; i++) writeFileSync(join(skills, String(i)), "")
   await expect(projectSkills(ctx)).resolves.toEqual({ names: ["one"], hidden: 0 })
   writeFileSync(join(skills, "extra"), "")
   await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "unsupported" })
+  await expect(profile()).rejects.toMatchObject({ code: "unsupported" })
 })
 
 test("R12-AC1 이름을 제외하는 문서도 256 KiB 및 전체 2 MiB 한도를 지킨다", async () => {
-  const { ctx, add } = setup()
+  const { ctx, add, profile } = setup()
   const limit = 256 * 1024
   add("hidden-name-", Buffer.alloc(limit + 1))
   await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "unsupported" })
+  await expect(profile()).rejects.toMatchObject({ code: "unsupported" })
   const bytes = Buffer.alloc(limit)
   add("hidden-name-", bytes)
   for (let i = 0; i < 7; i++) add(String(i), bytes)
@@ -176,6 +233,7 @@ test("R12-AC1 이름을 제외하는 문서도 256 KiB 및 전체 2 MiB 한도�
   })
   add("extra", "x")
   await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "unsupported" })
+  await expect(profile()).rejects.toMatchObject({ code: "unsupported" })
 })
 
 test("R12-AC1 빈 목록도 확인 중 세대·신뢰·작업 위치가 달라지면 반환하지 않는다", async () => {
@@ -195,12 +253,16 @@ test("R12-AC1 빈 목록도 확인 중 세대·신뢰·작업 위치가 달라�
 })
 
 test("R12-AC1 조회 중 같은 경로에 새 Skills 폴더가 생기거나 루트가 달라지면 무효다", async () => {
-  const { base, cwd, ctx, skills, add } = setup()
+  const { base, cwd, ctx, skills, add, profile } = setup()
   add("one")
   const pending = projectSkills(ctx)
+  const personal = profile()
   renameSync(skills, join(base, "이전"))
   add("one")
-  await expect(pending).rejects.toMatchObject({ code: "stale" })
+  await Promise.all([
+    expect(pending).rejects.toMatchObject({ code: "stale" }),
+    expect(personal).rejects.toMatchObject({ code: "stale" }),
+  ])
   const changed = projectSkills(ctx)
   utimesSync(cwd, 1000, 1000)
   await expect(changed).rejects.toMatchObject({ code: "stale" })
@@ -228,7 +290,7 @@ test("R12-AC1 문서 표기가 다르거나 확인 중 같은 크기로 바뀌�
 })
 
 test("R12-AC1 어느 단계의 junction도 따라가지 않고 하드 링크 문서도 거부한다", async () => {
-  const { base, cwd, ctx, skills } = setup()
+  const { base, cwd, ctx, skills, profile } = setup()
   const outside = join(base, "외부")
   mkdirSync(outside)
   const file = join(outside, "SKILL.md")
@@ -236,26 +298,30 @@ test("R12-AC1 어느 단계의 junction도 따라가지 않고 하드 링크 문
   for (const path of [join(cwd, ".agents"), skills, join(skills, "one")]) {
     symlinkSync(outside, path, "junction")
     await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+    await expect(profile()).rejects.toMatchObject({ code: "denied" })
     rmSync(path, { recursive: true })
     mkdirSync(path)
   }
   linkSync(file, join(skills, "one", "SKILL.md"))
   await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+  await expect(profile()).rejects.toMatchObject({ code: "denied" })
 })
 
 test("R12-AC1 중첩 저장소와 별도 등록된 작업 위치는 탐색하지 않는다", async () => {
-  const { cwd, ctx, skills, add } = setup()
+  const { cwd, ctx, skills, add, profile } = setup()
   add("one")
   const nested = join(skills, "one")
   for (const path of [join(cwd, ".agents"), skills, nested]) {
     const git = join(path, ".git")
     writeFileSync(git, "gitdir: private")
     await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+    await expect(profile()).rejects.toMatchObject({ code: "denied" })
     rmSync(git)
   }
   const projects = new Projects(ctx.db)
   projects.accept(projects.candidate(nested).candidateId)
   await expect(projectSkills(ctx)).rejects.toMatchObject({ code: "denied" })
+  await expect(profile()).rejects.toMatchObject({ code: "denied" })
 })
 
 test("R12-AC1 Worktree에서 상위·Local 목록은 읽지 않고 연결이 사라지면 거부한다", async () => {

@@ -42,7 +42,9 @@ function authorize(ctx: OwnerContext, signal?: AbortSignal) {
   }
 }
 
-function entry(ctx: OwnerContext, parent: string, name: string, volume: bigint) {
+type Location = Pick<OwnerContext, "root" | "db">
+
+function entry(ctx: Location, parent: string, name: string, volume: bigint) {
   const path = join(parent, name)
   const stat = lstatSync(path, { bigint: true })
   if (!stat.ino || stat.dev !== volume || stat.isSymbolicLink()) return
@@ -61,7 +63,7 @@ function entry(ctx: OwnerContext, parent: string, name: string, volume: bigint) 
   return stat
 }
 
-function directory(ctx: OwnerContext, folder: string) {
+function directory(ctx: Location, folder: string) {
   let path = ctx.root.displayPath
   let stat = lstatSync(path, { bigint: true })
   if (identity(stat) !== ctx.root.identity || !stat.isDirectory()) throw new DesktopError("stale")
@@ -86,15 +88,20 @@ function failure(error: unknown): never {
   throw new DesktopError("io")
 }
 
+// 호출자가 루트 접근을 승인한 뒤 경로·중첩 작업 위치만 검사한다.
+export function assertDocumentPath(ctx: Location, path: string) {
+  const slash = path.lastIndexOf("/")
+  if (slash === 0) throw new DesktopError("invalid")
+  const parent = directory(ctx, slash < 0 ? "" : path.slice(0, slash))
+  const name = path.slice(slash + 1)
+  checkName(name, join(parent.path, name))
+}
+
 // 게시 중에는 대상이 분리될 수 있다. 파일 자체는 읽기·게시 담당자가 검증한다.
 export function assertDocument(ctx: OwnerContext, path: string): void {
   try {
     authorize(ctx)
-    const slash = path.lastIndexOf("/")
-    if (slash === 0) throw new DesktopError("invalid")
-    const parent = directory(ctx, slash < 0 ? "" : path.slice(0, slash))
-    const name = path.slice(slash + 1)
-    checkName(name, join(parent.path, name))
+    assertDocumentPath(ctx, path)
   } catch (error) {
     failure(error)
   }
