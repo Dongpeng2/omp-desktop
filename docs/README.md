@@ -1,8 +1,8 @@
 # OMP Desktop 인수인계
 
-**현재 상태**: [S07 · 기존 PR 한 건의 재개](work-log/2026-12-18.md#s07--기존-pr-한-건의-재개)는 열린 PR이 없어 건너뛰었다. [작업 추적표](development/task-tracker.md)의 제품 인수 상태는 그대로다.
+**현재 상태**: [S08–S12](work-log/2026-12-18.md#s08s12--로컬-검증)는 번호별 한 경로씩만 확인했다. S09는 별도 로컬 전용이다. 제품 기능 추가·병합이나 [작업별 전체 인수](development/task-tracker.md)는 아니다.
 
-**다음 행동**: 새 세션의 [S08 · 프로젝트와 앱 설정](development/session-prompts.md#s08--프로젝트와-앱-설정--t01t03t15)에서 창·언어·단축키와 설정 탐색부터 기존 인수 근거를 대조해 첫 미검증 흐름 하나를 고른다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
+**다음 행동**: 새 세션의 [S13 · 코드 의견·터미널 공유](development/session-prompts.md#s13--코드-의견터미널-공유--t08)에서 #50의 합성 초안 근거와 실제 OMP 인수를 구분하고 편집기 선택을 지정한 대화의 초안에 넣는 경로부터 확인한다. 전송은 별도 승인이다. [검사 기준](testing/test-strategy.md#windows-ci-선택) · [자율 개발 규칙](development/autonomous-development.md) · [전체 개발 프롬프트](development/start.md)
 
 ## 목적별로 읽을 문서
 
