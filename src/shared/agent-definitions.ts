@@ -59,6 +59,12 @@ export const compareAgentDefinitionApi = operation(
   diff,
 )
 
+export const previewAgentDefinitionDeleteApi = operation(
+  "runtime:preview-agent-definition-delete",
+  z.strictObject({ id: z.uuid() }),
+  z.strictObject({ userSameName: z.boolean() }),
+)
+
 export const closeAgentDefinitionsApi = operation(
   "runtime:close-agent-definitions",
   z.strictObject({}),

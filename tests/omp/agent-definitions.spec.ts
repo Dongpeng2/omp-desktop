@@ -320,7 +320,28 @@ for (const ko of [true, false]) {
     const edit = button(page, ko ? "수정안 작성" : "Draft changes")
     await expect(edit).toBeVisible()
     await page.screenshot({ path: info.outputPath("original-only.png") })
+    const impact = button(page, ko ? "삭제 시 영향 확인" : "Preview removal")
+    const impactTitle = ko ? "삭제 시 영향을 확인할까요?" : "Preview removal?"
+    const preview = ko ? "영향 확인" : "Preview impact"
+    const none = page.getByText(
+      ko ? /두 폴더에 같은 이름의 정의가 남지 않습니다/ : /Neither checked folder would have/,
+    )
+    await impact.press("Enter")
+    const notice = await prompt(app, impactTitle)
+    await expect(notice.getByRole("alertdialog")).toContainText("editor")
+    await expect(notice.getByRole("alertdialog")).not.toContainText(/private|second|project-note/)
+    await notice.screenshot({ path: info.outputPath("impact-consent.png") })
+    await answer(notice, preview, false)
+    await expect(edit).toBeEnabled()
+    await expect(none).toHaveCount(0)
+    await impact.press("Enter")
+    await answer(await prompt(app, impactTitle), preview)
+    await expect(none).toBeInViewport({ ratio: 1 })
+    await expect(none).toContainText(ko ? "삭제하지 않았습니다" : "saved or deleted")
+    expect(await readFile(file, "utf8")).toBe(original)
+    await page.screenshot({ path: info.outputPath("impact-alone.png") })
     await edit.press("Enter")
+    await expect(none).toHaveCount(0)
     const proposal = page.getByRole("dialog", {
       name: ko ? "수정안 작성" : "Draft changes",
       exact: true,
@@ -419,6 +440,43 @@ for (const ko of [true, false]) {
     await expect(proposal).toHaveCount(0)
     await expect(page.getByRole("listitem").filter({ hasText: "editor" })).toHaveCount(0)
     await expect(button(page, ko ? "다시 시도" : "Retry")).toBeFocused()
+    expect(await readFile(file, "utf8")).toBe(original)
+    const peerFile = join(elsewhere, "editor.md")
+    const peer = original
+      .replace("original # private-comment", "other")
+      .replace("second", "private-user-body")
+    await writeFile(peerFile, peer)
+    await button(page, ko ? "다시 시도" : "Retry").click()
+    await button(
+      page,
+      ko ? "본문 보기 · 프로젝트 · editor" : "View text · Project · editor",
+    ).click()
+    await answer(
+      await prompt(app, ko ? "정의 본문을 열까요?" : "View definition text?"),
+      ko ? "본문 보기" : "View text",
+    )
+    await impact.press("Enter")
+    await answer(await prompt(app, impactTitle), preview)
+    const remains = page.getByText(
+      ko
+        ? /사용자 폴더에 같은 이름의 정의가 남습니다/
+        : /A user definition with this name would remain/,
+    )
+    await expect(remains).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole("dialog")).not.toContainText(/private|project-note|editor\.md/)
+    await page.screenshot({ path: info.outputPath("impact-remains.png") })
+    expect(await readFile(peerFile, "utf8")).toBe(peer)
+    await impact.press("Enter")
+    const waiting = await prompt(app, impactTitle)
+    const external = peer.replace("other", "external")
+    await writeFile(peerFile, external)
+    await answer(waiting, preview)
+    await expect(button(page, ko ? "다시 시도" : "Retry")).toBeFocused()
+    await expect(remains).toHaveCount(0)
+    await expect(impact).toHaveCount(0)
+    await expect(page.getByRole("alert")).toContainText(ko ? "바뀌" : "changed")
+    await page.screenshot({ path: info.outputPath("impact-conflict.png") })
+    expect(await readFile(peerFile, "utf8")).toBe(external)
     expect(await readFile(file, "utf8")).toBe(original)
   })
 }

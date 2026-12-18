@@ -5,6 +5,7 @@ import {
   agentDefinitionsApi,
   closeAgentDefinitionsApi,
   compareAgentDefinitionApi,
+  previewAgentDefinitionDeleteApi,
 } from "../shared/agent-definitions"
 import { catalogApi, recordedRolesApi } from "../shared/catalog"
 import { changesApi } from "../shared/changes"
@@ -139,6 +140,7 @@ const desktop = {
     agentDefinitions: method(agentDefinitionsApi),
     agentDefinitionBody: method(agentDefinitionBodyApi),
     compareAgentDefinition: method(compareAgentDefinitionApi),
+    previewAgentDefinitionDelete: method(previewAgentDefinitionDeleteApi),
     closeAgentDefinitions: method(closeAgentDefinitionsApi),
   },
   changes: {

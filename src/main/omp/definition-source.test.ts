@@ -238,6 +238,48 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")(
       )
     }
 
+    test("R06-AC5 삭제 전 영향은 직접 본 프로젝트 정의만 동의 후 대조하고 한 값만 돌려준다", async () => {
+      const review = definitions()
+      const [row, other] = await review.list()
+      assert(row && other)
+      const seen: string[] = []
+      const allow = async (scope: string, name: string) => {
+        seen.push(scope + ":" + name)
+      }
+      await expect(review.deletionImpact(row.id, allow)).rejects.toMatchObject({ code: "conflict" })
+      await review.body(other.id, allow)
+      await expect(review.deletionImpact(other.id, allow)).rejects.toMatchObject({
+        code: "conflict",
+      })
+      expect(seen).toEqual(["user:drylab"])
+      await review.body(row.id, allow)
+      await expect(review.deletionImpact(row.id, allow)).resolves.toEqual({ userSameName: true })
+      expect(seen).toEqual(["user:drylab", "project:drylab", "project:drylab"])
+      const peer = join(user, "another.md")
+      writeFileSync(peer, source.replace("drylab", "peer"))
+      const [current] = await review.list()
+      assert(current)
+      await review.body(current.id, allow)
+      await expect(review.deletionImpact(current.id, allow)).resolves.toEqual({
+        userSameName: false,
+      })
+      await expect(
+        review.deletionImpact(current.id, async () => {
+          writeFileSync(peer, source)
+        }),
+      ).rejects.toMatchObject({ code: "conflict" })
+      expect(readFileSync(target, "utf8")).toBe(source)
+      writeFileSync(target, source.replace("tools: []\n", ""))
+      const [implicit] = await review.list()
+      assert(implicit)
+      await review.body(implicit.id, allow)
+      const count = seen.length
+      await expect(review.deletionImpact(implicit.id, allow)).rejects.toMatchObject({
+        code: "conflict",
+      })
+      expect(seen).toHaveLength(count)
+    })
+
     test("R06-AC5 제안은 같은 목록에서 직접 연 항목만 다시 확인하며 유효하지 않은 변경도 목록을 지우지 않는다", async () => {
       const review = definitions()
       const [row, another] = await review.list()

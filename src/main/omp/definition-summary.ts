@@ -8,6 +8,7 @@ import { type Helper, startHelper } from "../protection/mutation"
 import {
   agentDefinitionBody,
   compareAgentDefinition,
+  previewAgentDefinition,
   summarizeAgentDefinitions,
 } from "./agent-definitions"
 import { readProfile } from "./profile"
@@ -231,7 +232,14 @@ export async function readDefinitions(
   }
 }
 
-type Choice = { scope: Source["scope"]; name: string; sha256: string; index: number; opened?: true }
+type Choice = {
+  scope: Source["scope"]
+  name: string
+  sha256: string
+  index: number
+  opened?: true
+  canPreviewRemoval: boolean
+}
 type Consent = (scope: Choice["scope"], name: string) => Promise<void>
 
 export class DefinitionReview {
@@ -257,7 +265,13 @@ export class DefinitionReview {
       if (row.status !== "listed" && row.status !== "shadows" && row.status !== "shadowed") continue
       const file = files[index]
       if (!file) conflict()
-      choices.set(row.id, { index, scope: row.scope, name: row.name, sha256: file.sha256 })
+      choices.set(row.id, {
+        index,
+        scope: row.scope,
+        name: row.name,
+        sha256: file.sha256,
+        canPreviewRemoval: row.scope === "project" && row.declaresEmptyTools,
+      })
     }
     this.latest = { binding, choices }
     return rows
@@ -277,6 +291,15 @@ export class DefinitionReview {
       const diff = compareAgentDefinition(files, { ...selected, description, body })
       if (!diff) throw new DesktopError("invalid")
       return diff
+    })
+  }
+
+  async deletionImpact(id: string, consent: Consent) {
+    if (!this.latest?.choices.get(id)?.canPreviewRemoval) conflict()
+    return this.disclose(id, consent, true, (files, selected) => {
+      const preview = previewAgentDefinition(files, { kind: "delete", ...selected })
+      if (!preview) conflict()
+      return { userSameName: preview.status === "shadows" }
     })
   }
 
