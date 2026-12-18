@@ -60,12 +60,62 @@ class TransferClient
         Activation(false);
     }
 
+    static void PartialProbe(string[] boot, bool seed)
+    {
+        const string id = @"\A[0-9a-f]{32}\z";
+        Check(boot.Length == 9 && boot[0] == "BOOT" && boot[4] == "Portable" &&
+            Regex.IsMatch(boot[7], id), "probe boot");
+        string mode = boot[3], slot = boot[7], source = boot[8];
+        var scope = Directory.GetParent(Environment.CurrentDirectory).Name;
+        Check(Regex.IsMatch(scope, @"\AOMPDesktop-Test-[0-9a-f]{32}\z") &&
+            Path.Combine(Root, scope, "Portable") == Environment.CurrentDirectory, "probe scope");
+        bool probe = mode == "check";
+        if (probe) Check(!seed && Regex.IsMatch(source, id) && source != slot, "probe source");
+        else Check((mode == "live" || (!seed && mode == "recovered")) && source == "-", "original boot");
+        var args = Environment.GetCommandLineArgs();
+        var profile = probe ? Path.Combine("probes", slot) : "profile";
+        Check(args.Length == 2 && args[1] == "--user-data-dir=" +
+            Path.Combine(Environment.CurrentDirectory, profile), "boot profile");
+        if (seed || probe)
+        {
+            // The launcher pins this data slot for the lifetime of the child.
+            string dir = Path.Combine(Environment.CurrentDirectory, "data", slot);
+            Check((File.GetAttributes(dir) & FileAttributes.ReparsePoint) == 0 &&
+                Directory.GetFileSystemEntries(dir).Length == 0, "empty slot");
+            using (var file = File.Open(Path.Combine(dir, "settings.json"), FileMode.CreateNew, FileAccess.Write))
+            {
+                var bytes = Encoding.ASCII.GetBytes(seed ? "{\"original\":true}" : "{\"partial\":true}");
+                file.Write(bytes, 0, bytes.Length);
+            }
+            if (seed)
+            {
+                var acl = new System.Security.AccessControl.FileSecurity();
+                using (var user = WindowsIdentity.GetCurrent()) acl.SetOwner(user.User);
+                File.SetAccessControl(Path.Combine(dir, "settings.json"), acl);
+                return;
+            }
+        }
+
+        string log = Path.Combine(Root, "partial-boots");
+        Check((File.GetAttributes(log) & FileAttributes.ReparsePoint) == 0, "probe log");
+        using (var file = File.Open(log, FileMode.Open, FileAccess.Write))
+        {
+            file.Seek(0, SeekOrigin.End);
+            var bytes = Encoding.ASCII.GetBytes(mode + " " + slot + " " + source + " " + boot[6] + "\n");
+            file.Write(bytes, 0, bytes.Length);
+        }
+    }
+
     static int Main()
     {
         Console.Out.NewLine = "\n";
+        bool partialProbe = false;
         try
         {
             var boot = Console.ReadLine().Split(' ');
+            string scenario = File.ReadAllText(Path.Combine(Root, "scenario"));
+            partialProbe = scenario == "partial-probe" || scenario == "seed";
+            if (partialProbe) PartialProbe(boot, scenario == "seed");
             token = boot[1];
             string prepare = "PREPARE " + token + " ";
             string drop = "DROP " + token + " ";
@@ -90,13 +140,12 @@ class TransferClient
                 Console.WriteLine("CLOSE " + token);
                 return 0;
             }
-            string scenario = File.ReadAllText(Path.Combine(Root, "scenario"));
-            if (scenario == "first")
+            if (scenario == "first" || scenario == "seed")
             {
                 // Wait for the owner to expose the verified process before completing the session.
                 Request(prepare + Name, "PREPARED");
                 Request(drop + Name, "DROPPED");
-                File.WriteAllText(trace,"first");
+                File.WriteAllText(trace, scenario);
                 Console.WriteLine("CLOSE " + token);
                 return 0;
             }
@@ -106,7 +155,7 @@ class TransferClient
                 File.WriteAllText(trace, "pending");
                 return 0;
             }
-            if (scenario == "restart" || scenario == "fatal")
+            if (scenario == "restart" || scenario == "fatal" || partialProbe)
             {
                 Stage();
                 File.WriteAllText(trace, "staged");
@@ -150,7 +199,8 @@ class TransferClient
         }
         catch (Exception error)
         {
-            File.WriteAllText(Path.Combine(Root, "failure"), error.ToString());
+            string detail = error is InvalidDataException ? error.Message : error.GetType().Name;
+            File.WriteAllText(Path.Combine(Root, "failure"), partialProbe ? detail : error.ToString());
             return 1;
         }
     }
