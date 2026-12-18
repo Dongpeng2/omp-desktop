@@ -29,6 +29,7 @@ import { Close, Palette, type RenderPalette } from "./Palette"
 import { Panels } from "./Panels"
 import { actionNames, binding, Preferences, Shortcuts } from "./Preferences"
 import { ProjectList, ProjectPermission, useProjects } from "./ProjectControls"
+import { ProjectMcp } from "./ProjectMcp"
 import { ProjectRules } from "./ProjectRules"
 import { ProjectSkills } from "./ProjectSkills"
 import { Report } from "./Report"
@@ -192,7 +193,13 @@ export function Workspace({
   const newTask = ko ? "새 작업" : "New task"
   const { runtime: setup, ompSettings, catalog, diagnostics } = categoryNames(ko)
   const ProjectPanel =
-    modal === "rules" ? ProjectRules : modal === "skills" ? ProjectSkills : undefined
+    modal === "rules"
+      ? ProjectRules
+      : modal === "skills"
+        ? ProjectSkills
+        : modal === "mcp"
+          ? ProjectMcp
+          : undefined
   const sessionGroups = Map.groupBy(sessions.items, (item) => item.projectId)
   const known = new Map(selection.projects.map((project) => [project.projectId, project.name]))
   const detached = sessions.items.filter((item) => !known.has(item.projectId))
@@ -828,6 +835,8 @@ export function Workspace({
               <ProjectPanel
                 key={[
                   ko,
+                  modal,
+                  modal === "mcp" && (sessions.pending || projectState.pending),
                   modal === "skills" && runtime.state,
                   modal === "skills" && runtime.current?.candidateId,
                   target?.projectId,
@@ -838,7 +847,9 @@ export function Workspace({
                 ko={ko}
                 connected={runtime.state === "ready"}
                 project={current?.name}
-                target={target}
+                target={
+                  modal === "mcp" && (sessions.pending || projectState.pending) ? undefined : target
+                }
                 worktree={view?.workspace.kind === "worktree"}
                 openSkill={
                   target && !editingFile && !sessions.pending && !projectState.pending

@@ -3,6 +3,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } fro
 import { join, normalize, parse, relative, sep } from "node:path"
 import { type Document, isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit } from "yaml"
 import { DesktopError } from "../ipc"
+import { inspectRoot, type Root } from "../paths"
 
 const windows = process.platform === "win32"
 const device = /^(?:con|conin\$|conout\$|prn|aux|nul|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i
@@ -287,6 +288,24 @@ function profileEnvironment(env: NodeJS.ProcessEnv, recorded?: Recorded) {
 
 export function profileHome(env: NodeJS.ProcessEnv): string {
   return profileEnvironment(env).home
+}
+
+// 기록의 크기 제한과 사용자 홈을 확정할 수 없는 경우를 구분한다.
+export function projectHome(root: Root) {
+  for (const home of [process.env.USERPROFILE, process.env.HOME]) {
+    if (home && !relative(home, root.displayPath)) throw new DesktopError("denied")
+  }
+  let home: string
+  let identity: string
+  try {
+    home = profileHome(process.env)
+    identity = inspectRoot(home).identity
+  } catch (error) {
+    if (error instanceof DesktopError) throw new DesktopError("profile")
+    throw error
+  }
+  if (identity === root.identity) throw new DesktopError("denied")
+  return home
 }
 
 export function readProfile(

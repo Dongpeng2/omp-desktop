@@ -6,6 +6,7 @@ import {
   Download,
   Keyboard,
   Library,
+  Network,
   Package,
   Search,
   SlidersHorizontal,
@@ -30,6 +31,7 @@ export function categoryNames(ko: boolean) {
     rules: ko ? "프로젝트 규칙" : "Project rules",
     agents: ko ? "에이전트" : "Agents",
     skills: "Skills",
+    mcp: "MCP",
     updates: ko ? "업데이트" : "Updates",
     diagnostics: ko ? "진단 센터" : "Diagnostics",
   }
@@ -83,6 +85,7 @@ export function SettingsDialog({
         (ko ? "초기화 문서 작업 기록 인수인계" : "Setup templates work log handoff documentation"),
     ],
     ["skills", Library, "스킬 SKILL.md .agents/skills"],
+    ["mcp", Network, ko ? "프로젝트 서버 선언 mcp.json" : "Project server declarations mcp.json"],
     [
       "updates",
       Download,
